@@ -101,6 +101,13 @@ const CATALOGUE_COLUMNS = [
 
 const CATALOGUE_OPTIONAL_COLUMNS = [
   {
+    header: 'MOQ',
+    key: 'moq',
+    aliases: ['Minimum Order Quantity', 'Minimum Order Qty', 'Min Order Qty', 'Primary MOQ'],
+    mandatory: false,
+    description: 'Minimum order quantity for the part. Use MOQ-only import mode to update this field without changing prices.'
+  },
+  {
     header: 'Superceeded By',
     key: 'superceededBy',
     aliases: ['Superceded By', 'Superseeded By', 'Superseded By'],
@@ -149,12 +156,15 @@ function normalizeCatalogueImportMode(value = '') {
   const mode = cleanText(value).toLowerCase().replace(/_/g, '-');
   if (['add-missing', 'missing', 'missing-only', 'insert-missing', 'new-only'].includes(mode)) return 'add-missing';
   if (['price-only', 'prices-only', 'price', 'prices', 'mrp-dlc', 'mrp-dlc-only', 'update-prices'].includes(mode)) return 'price-only';
+  if (['moq-only', 'moq', 'minimum-order-quantity', 'update-moq'].includes(mode)) return 'moq-only';
   if (['replace', 'delete-reupload', 'delete-and-reupload'].includes(mode)) return 'replace';
   return 'upsert';
 }
 
 function requiredCatalogueKeysForMode(mode) {
-  if (normalizeCatalogueImportMode(mode) === 'price-only') return new Set(['partNumber', 'mrp', 'dlc']);
+  const normalizedMode = normalizeCatalogueImportMode(mode);
+  if (normalizedMode === 'price-only') return new Set(['partNumber', 'mrp', 'dlc']);
+  if (normalizedMode === 'moq-only') return new Set(['partNumber', 'moq']);
   return new Set(CATALOGUE_FIELD_DEFINITIONS.filter((column) => column.mandatory).map((column) => column.key));
 }
 
@@ -181,6 +191,7 @@ function splitCsvLine(line) {
   const cells = [];
   let current = '';
   let quoted = false;
+  const delimiter = line.includes('\t') ? '\t' : ',';
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     const next = line[index + 1];
@@ -189,7 +200,7 @@ function splitCsvLine(line) {
       index += 1;
     } else if (char === '"') {
       quoted = !quoted;
-    } else if (char === ',' && !quoted) {
+    } else if (char === delimiter && !quoted) {
       cells.push(current);
       current = '';
     } else {
@@ -248,7 +259,11 @@ function buildParsedRows(headers, rawRows, sourceSheetName = '', options = {}) {
 }
 
 function parseCsv(buffer, options = {}) {
-  const lines = String(buffer || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(String(buffer || ''));
+  const text = bytes.subarray(0, 2).equals(Buffer.from([0xFF, 0xFE]))
+    ? bytes.subarray(2).toString('utf16le')
+    : bytes.toString('utf8');
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return buildParsedRows([], [], '', options);
   const headers = splitCsvLine(lines[0]);
@@ -354,6 +369,7 @@ function canonicalCatalogueFailureReason(reason) {
   if (normalized.startsWith('MISSING PART NUMBER') || normalized.startsWith('PART NUMBER IS MANDATORY')) return 'Missing Part Number';
   if (normalized.startsWith('BLANK MANDATORY FIELDS') || normalized.startsWith('BLANK ROW')) return 'Blank mandatory fields';
   if (normalized.startsWith('INVALID MRP/DLC')) return 'Invalid MRP/DLC';
+  if (normalized.startsWith('INVALID MOQ')) return 'Invalid MOQ';
   if (normalized.startsWith('DUPLICATE CONFLICT') || normalized.startsWith('DUPLICATE PART NUMBER')) return 'Duplicate conflict';
   if (normalized.startsWith('PART ALREADY EXISTS')) return 'Already exists in part master';
   if (normalized.startsWith('PART NOT FOUND')) return 'Part not found in master catalogue';
@@ -396,11 +412,40 @@ function betterCatalogueRow(existing = null, candidate = null) {
   return { winner: existing, loser: candidate };
 }
 
+function positivePrice(value) {
+  const number = Number(String(value === undefined || value === null || value === '' ? 0 : value).replace(/,/g, '').trim());
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+// A zero MRP/DLC in a supplier file represents an unavailable price, not a
+// valid replacement price. Preserve the last verified value independently for
+// each field so a partial supplier update cannot erase a usable MRP or DLC.
+// This runs before both the Part Master and its price-history row are written.
+function preserveVerifiedPrices(rows = [], existingRows = []) {
+  const existingByPart = new Map(existingRows
+    .map((row) => [normalizePartNumber(row.normalizedPartNumber || row.partNumber || ''), row])
+    .filter(([partNumber]) => Boolean(partNumber)));
+  let protectedFieldsCount = 0;
+  rows.forEach((row) => {
+    const existing = existingByPart.get(normalizePartNumber(row?.mapped?.normalizedPartNumber || row?.mapped?.partNumber || ''));
+    if (!existing || !row?.mapped) return;
+    ['mrp', 'dlc'].forEach((field) => {
+      const incoming = positivePrice(row.mapped[field]);
+      const established = positivePrice(existing[field]);
+      if (!incoming && established) {
+        row.mapped[field] = established;
+        protectedFieldsCount += 1;
+      }
+    });
+  });
+  return protectedFieldsCount;
+}
+
 function validateCatalogueRows(parsed, sourceFileName = '', options = {}) {
   const onProgress = typeof options === 'function' ? options : options.onProgress;
   const emit = createUploadProgressReporter(onProgress);
   const importMode = normalizeCatalogueImportMode(options.mode);
-  const requireDescription = importMode !== 'price-only';
+  const requireDescription = !['price-only', 'moq-only'].includes(importMode);
   const acceptedRows = [];
   const failedRows = [];
   const duplicateRows = [];
@@ -433,14 +478,19 @@ function validateCatalogueRows(parsed, sourceFileName = '', options = {}) {
       const partNumber = normalizePartNumber(row.values.partNumber);
       const partDescription = upper(row.values.partDescription);
       const mrp = parseNumeric(row.values.mrp, 'MRP', {
-        required: true,
+        required: importMode !== 'moq-only',
         blankError: 'Blank mandatory fields',
         invalidError: 'Invalid MRP/DLC'
       });
       const dlc = parseNumeric(row.values.dlc, 'DLP', {
-        required: true,
+        required: importMode !== 'moq-only',
         blankError: 'Blank mandatory fields',
         invalidError: 'Invalid MRP/DLC'
+      });
+      const moq = parseNumeric(row.values.moq, 'MOQ', {
+        required: importMode === 'moq-only',
+        blankError: 'Blank mandatory fields',
+        invalidError: 'Invalid MOQ'
       });
       let failureReason = '';
       if (!partNumber) {
@@ -449,6 +499,8 @@ function validateCatalogueRows(parsed, sourceFileName = '', options = {}) {
         failureReason = 'Blank mandatory fields';
       } else if (mrp.error || dlc.error) {
         failureReason = 'Invalid MRP/DLC';
+      } else if (moq.error) {
+        failureReason = 'Invalid MOQ';
       }
       if (failureReason) missingMandatoryFieldsCount += 1;
       if (failureReason) {
@@ -477,6 +529,7 @@ function validateCatalogueRows(parsed, sourceFileName = '', options = {}) {
           splitFlag: upper(row.values.splitFlag),
           mrp: mrp.value,
           dlc: dlc.value,
+          moq: moq.value,
           sourceFileName,
           uploadedAt: new Date()
         };
@@ -829,6 +882,7 @@ function summaryFrom(validation, successfulRows, persistenceFailures, existingSe
   const missingPartNumberCount = Number(failureReasons['Missing Part Number'] || 0);
   const blankMandatoryFieldsCount = Number(failureReasons['Blank mandatory fields'] || 0);
   const invalidMrpDlcCount = Number(failureReasons['Invalid MRP/DLC'] || 0);
+  const invalidMoqCount = Number(failureReasons['Invalid MOQ'] || 0);
   const duplicateConflictCount = Number(failureReasons['Duplicate conflict'] || 0);
   const databaseInsertErrorCount = Number(failureReasons['Database insert error'] || 0);
   const missingMandatoryFieldsCount = missingPartNumberCount + blankMandatoryFieldsCount;
@@ -851,6 +905,7 @@ function summaryFrom(validation, successfulRows, persistenceFailures, existingSe
     missingPartNumberCount,
     blankMandatoryFieldsCount,
     invalidMrpDlcCount,
+    invalidMoqCount,
     duplicateConflictCount,
     databaseInsertErrorCount,
     priceHistoryRowsCount,
@@ -943,6 +998,31 @@ async function importCatalogue(file, options = {}) {
   }
 
   const partNumbers = validation.acceptedRows.map((row) => row.mapped.normalizedPartNumber);
+  // Read established prices before any replacement upload removes the old
+  // catalogue. This is deliberately independent of MOQ preservation: prices
+  // are protected only when the incoming field is unavailable (zero/blank).
+  const existingPriceRows = partNumbers.length
+    ? await MasterCatalogue.find({ normalizedPartNumber: { $in: partNumbers } })
+      .select('normalizedPartNumber partNumber mrp dlc').lean()
+    : [];
+  const protectedPriceFieldsCount = preserveVerifiedPrices(validation.acceptedRows, existingPriceRows);
+  // Replacement uploads first remove the catalogue. Capture established MOQ
+  // values before that happens so neither an administrator nor a user can
+  // alter MOQ by using the replace workflow.
+  const establishedMoqByPart = new Map();
+  if (options.replaceExisting && partNumbers.length) {
+    const existingMoqRows = await MasterCatalogue.find({ normalizedPartNumber: { $in: partNumbers } })
+      .select('normalizedPartNumber moq').lean();
+    existingMoqRows.forEach((record) => {
+      const partNumber = String(record.normalizedPartNumber || '').trim();
+      if (partNumber) establishedMoqByPart.set(partNumber, record.moq);
+    });
+    validation.acceptedRows.forEach((row) => {
+      if (establishedMoqByPart.has(row.mapped.normalizedPartNumber)) {
+        row.mapped.moq = establishedMoqByPart.get(row.mapped.normalizedPartNumber);
+      }
+    });
+  }
   const existingSet = options.replaceExisting ? new Set() : await loadExistingPartNumbers(partNumbers);
   let masterRows = validation.acceptedRows;
   let modeSkippedRows = [];
@@ -996,7 +1076,7 @@ async function importCatalogue(file, options = {}) {
     }
   }
 
-  const masterRowLabel = importMode === 'price-only' ? 'MRP/DLC rows' : (importMode === 'add-missing' ? 'missing master rows' : 'master rows');
+  const masterRowLabel = importMode === 'price-only' ? 'MRP/DLC rows' : (importMode === 'moq-only' ? 'MOQ rows' : (importMode === 'add-missing' ? 'missing master rows' : 'master rows'));
   if (emit) {
     emit({
       stage: 'writing-master',
@@ -1030,10 +1110,22 @@ async function importCatalogue(file, options = {}) {
         }
       };
     }
+    if (importMode === 'moq-only') {
+      return {
+        updateOne: {
+          filter: { normalizedPartNumber: row.mapped.normalizedPartNumber },
+          update: { $set: { moq: row.mapped.moq, sourceFileName: row.mapped.sourceFileName, uploadedAt: row.mapped.uploadedAt } },
+          upsert: false
+        }
+      };
+    }
+    // MOQ is fixed once a Part Master record exists. New records retain the
+    // imported value, while ordinary catalogue edits cannot overwrite it.
+    const { moq, ...updateWithoutMoq } = row.mapped;
     return {
       updateOne: {
         filter: { normalizedPartNumber: row.mapped.normalizedPartNumber },
-        update: { $set: row.mapped },
+        update: { $set: updateWithoutMoq, $setOnInsert: { moq } },
         upsert: true
       }
     };
@@ -1044,10 +1136,10 @@ async function importCatalogue(file, options = {}) {
     progressStart: 52,
     progressSpan: 28,
     startMessage: `Saving ${masterRows.length.toLocaleString('en-IN')} ${masterRowLabel}...`,
-    completeMessage: importMode === 'price-only' ? 'MRP/DLC rows saved' : 'Master rows saved'
+    completeMessage: importMode === 'price-only' ? 'MRP/DLC rows saved' : (importMode === 'moq-only' ? 'MOQ rows saved' : 'Master rows saved')
   });
   const successfulPartSet = new Set(masterResult.successfulRows.map((row) => row.mapped.normalizedPartNumber));
-  const priceRows = masterResult.successfulRows.map((row) => ({
+  const priceRows = importMode === 'moq-only' ? [] : masterResult.successfulRows.map((row) => ({
     ...row,
     price: {
       partNumber: row.mapped.partNumber,
@@ -1141,9 +1233,11 @@ async function importCatalogue(file, options = {}) {
     sourceFileName,
     sourceSheetName: validation.sourceSheetName,
     ...summary,
+    protectedPriceFieldsCount,
     failureReasons: failureReasonCounts(nonImportedRows),
     priceHistoryFailureReasons: failureReasonCounts(priceResult.failedRows.map(({ row, reason }) => ({ ...row, reason })))
   });
+  summary.protectedPriceFieldsCount = protectedPriceFieldsCount;
   return summary;
 }
 
@@ -1162,5 +1256,6 @@ module.exports = {
   importCatalogue,
   purgeFailureFiles,
   parseCatalogueUpload,
+  preserveVerifiedPrices,
   validateCatalogueRows
 };

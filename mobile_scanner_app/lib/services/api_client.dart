@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import '../models/dealer.dart';
 import '../models/scan_record.dart';
 import '../models/session.dart';
 import 'settings_store.dart';
 
-const mobileAppVersionName = 'Daksh Scan Lite v1.2.20';
+const mobileAppVersionName = 'Daksh Scan Lite v1.2.37';
 
 class ApiException implements Exception {
   ApiException(this.message,
@@ -21,17 +25,23 @@ class ApiException implements Exception {
   @override
   String toString() => message;
 }
+
 class ApiClient {
   ApiClient(this.settings, {http.Client? client})
-      : _client = client ?? _defaultClient;
+      : _client = client ?? _defaultClient,
+        _usesInjectedClient = client != null;
 
   static final http.Client _defaultClient = http.Client();
 
   final SettingsStore settings;
   final http.Client _client;
+  final bool _usesInjectedClient;
 
   static List<String> candidateBaseUrls({
     required String savedBaseUrl,
+    String remoteServerUrl = '',
+    String pairedLocalServerUrl = '',
+    bool preferRemote = false,
     String localServerUrl = SettingsStore.localServerUrl,
     String productionServerUrl = SettingsStore.productionServerUrl,
   }) {
@@ -47,11 +57,36 @@ class ApiClient {
       candidates.add(normalized);
     }
 
+    final normalizedRemote = SettingsStore.normalizeServerUrl(remoteServerUrl);
+    if (preferRemote) {
+      addCandidate(normalizedRemote);
+      // Android reports the hotspot owner as using "mobile" connectivity,
+      // even though a PC connected to that hotspot is reachable on its paired
+      // private LAN address. A QR-scanned LAN endpoint is trusted only for a
+      // short, single fallback attempt when no remote endpoint was supplied.
+      if (candidates.isEmpty) addCandidate(pairedLocalServerUrl);
+      // Cellular networks cannot reach .local or RFC1918 LAN endpoints. Do
+      // not use an unpaired private address or replace a useful remote error
+      // with a misleading daksh.local host lookup failure.
+      if (candidates.isEmpty &&
+          SettingsStore.normalizeRemoteServerUrl(normalizedSaved).isNotEmpty) {
+        addCandidate(normalizedSaved);
+      }
+      if (candidates.isEmpty &&
+          SettingsStore.normalizeRemoteServerUrl(productionServerUrl)
+              .isNotEmpty) {
+        addCandidate(productionServerUrl);
+      }
+      return candidates;
+    }
+    addCandidate(pairedLocalServerUrl);
     addCandidate(normalizedSaved);
+    addCandidate(normalizedRemote);
     if (normalizedSaved.isEmpty) {
       addCandidate(productionServerUrl);
       addCandidate(localServerUrl);
-    } else if (SettingsStore.isLocalNetworkServerUrl(normalizedSaved)) {
+    } else if (SettingsStore.isLocalNetworkServerUrl(normalizedSaved) &&
+        SettingsStore.normalizeServerUrl(pairedLocalServerUrl).isEmpty) {
       addCandidate(productionServerUrl);
       addCandidate(localServerUrl);
     }
@@ -68,46 +103,87 @@ class ApiClient {
   }) async {
     final savedBaseUrl =
         SettingsStore.normalizeServerUrl(await settings.savedServerUrl);
-    // Saved server identity -> daksh.local for LAN. Cloud is used only before a
-    // server is saved, or when cloud is the saved server.
-    final availableCandidates = candidateBaseUrls(savedBaseUrl: savedBaseUrl);
+    final remoteServerUrl = await settings.remoteServerUrl;
+    final pairedLocalServerUrl = await settings.pairedLocalServerUrl;
+    final preferRemote = await _isUsingMobileData();
+    // A public HTTPS endpoint is preferred on cellular data. The LAN URL
+    // remains the first choice on Wi-Fi, preserving fast offline operation.
+    final availableCandidates = candidateBaseUrls(
+      savedBaseUrl: savedBaseUrl,
+      remoteServerUrl: remoteServerUrl,
+      pairedLocalServerUrl: pairedLocalServerUrl,
+      preferRemote: preferRemote,
+    );
     final candidates =
         fast ? availableCandidates.take(1).toList() : availableCandidates;
     ApiException? lastApiError;
     Object? lastError;
 
     for (final baseUrl in candidates) {
-      for (var attempt = 0; attempt < (fast ? 1 : 2); attempt++) {
+      final hotspotLanFallback = preferRemote &&
+          remoteServerUrl.isEmpty &&
+          SettingsStore.isLocalNetworkServerUrl(baseUrl);
+      final attemptCount = fast || hotspotLanFallback ? 1 : 2;
+      final requestTimeout = hotspotLanFallback && timeout.inSeconds > 4
+          ? const Duration(seconds: 4)
+          : timeout;
+      for (var attempt = 0; attempt < attemptCount; attempt++) {
         try {
           final data = await _requestOnce(baseUrl, path,
-              method: method, body: body, auth: auth, timeout: timeout);
-          if (baseUrl != savedBaseUrl) await settings.saveServerUrl(baseUrl);
+              method: method, body: body, auth: auth, timeout: requestTimeout);
+          if (!preferRemote && baseUrl != savedBaseUrl) {
+            await settings.saveServerUrl(baseUrl);
+          }
           return data;
         } on ApiException catch (error) {
           lastApiError = error;
           if (!error.retryable) rethrow;
-          if (fast || attempt == 1) break;
+          if (fast || hotspotLanFallback || attempt == attemptCount - 1) break;
           await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
         } catch (error) {
           lastError = error;
-          if (fast || attempt == 1) break;
+          if (fast || hotspotLanFallback || attempt == attemptCount - 1) break;
           await Future.delayed(Duration(milliseconds: 400 * (attempt + 1)));
         }
       }
     }
 
     if (lastApiError != null) throw lastApiError;
-    throw ApiException(_transportFailureMessage(candidates, lastError),
+    throw ApiException(
+        _transportFailureMessage(candidates, lastError,
+            usingMobileData: preferRemote,
+            hasRemoteEndpoint: remoteServerUrl.isNotEmpty,
+            hasPairedLocalEndpoint: pairedLocalServerUrl.isNotEmpty),
         retryable: true);
   }
 
+  Future<bool> _isUsingMobileData() async {
+    try {
+      return await Connectivity().checkConnectivity() ==
+          ConnectivityResult.mobile;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static String _transportFailureMessage(
-      List<String> candidates, Object? error) {
+    List<String> candidates,
+    Object? error, {
+    bool usingMobileData = false,
+    bool hasRemoteEndpoint = false,
+    bool hasPairedLocalEndpoint = false,
+  }) {
     final target = candidates.isEmpty
         ? 'the configured Daksh server'
         : candidates.join(', ');
     final detail = error == null ? '' : ' Last error: ${error.toString()}';
-    return 'Cannot reach Daksh server at $target. Make sure the Daksh PC app is running, the phone and PC are on the same WiFi/hotspot, and Windows Firewall allows port ${SettingsStore.localServerPort}.$detail';
+    if (usingMobileData && !hasRemoteEndpoint) {
+      if (hasPairedLocalEndpoint) {
+        return 'Cannot reach the paired Daksh PC over this phone hotspot. Keep the PC connected to this hotspot and allow connected devices, then try again. For login away from the PC, configure a secure remote URL on the Daksh PC and refresh its pairing QR.$detail';
+      }
+      return 'This Daksh PC has no secure remote URL in its pairing QR. Configure remote access on the PC, refresh the QR, and scan it again to log in over mobile data.';
+    }
+    return 'Cannot reach Daksh server at $target. Make sure the Daksh PC app is running and the configured network endpoint is available.$detail';
   }
 
   Future<Map<String, dynamic>> _requestOnce(
@@ -120,7 +196,10 @@ class ApiClient {
   }) async {
     var uri = Uri.parse('$baseUrl$path');
     if (auth && !uri.path.startsWith('/api/auth/')) {
-      final dealer = (body?['dealerCode'] ?? uri.queryParameters['dealerCode'] ?? await settings.dealerCode).toString();
+      final dealer = (body?['dealerCode'] ??
+              uri.queryParameters['dealerCode'] ??
+              await settings.dealerCode)
+          .toString();
       if (dealer.isNotEmpty) {
         uri = uri.replace(queryParameters: {
           ...uri.queryParameters,
@@ -165,13 +244,38 @@ class ApiClient {
     Map<String, dynamic>? body,
     required Duration timeout,
   }) async {
+    final pinnedLanClient = await _pairedLanClient(uri);
     try {
-      return await _sendWithClient(_client, uri,
+      return await _sendWithClient(pinnedLanClient ?? _client, uri,
               method: method, headers: headers, body: body)
           .timeout(timeout);
-    } catch (error) {
-      rethrow;
+    } finally {
+      pinnedLanClient?.close();
     }
+  }
+
+  // A local PC uses a private certificate. It is accepted only after scanning
+  // that PC's pairing QR and only when the presented SHA-256 matches the QR.
+  // Public/remote HTTPS endpoints always use Android's normal trust store.
+  Future<http.Client?> _pairedLanClient(Uri uri) async {
+    if (_usesInjectedClient || uri.scheme.toLowerCase() != 'https') return null;
+    final pairedUrl =
+        SettingsStore.normalizeServerUrl(await settings.pairedLocalServerUrl);
+    final fingerprint = await settings.pairedLocalTlsCertificateSha256;
+    final pairedUri = Uri.tryParse(pairedUrl);
+    if (fingerprint.isEmpty || pairedUri == null ||
+        pairedUri.host.toLowerCase() != uri.host.toLowerCase() ||
+        pairedUri.port != uri.port ||
+        !SettingsStore.isLocalNetworkServerUrl(pairedUrl)) {
+      return null;
+    }
+    final client = HttpClient();
+    client.badCertificateCallback = (certificate, host, port) {
+      final presented = sha256.convert(certificate.der).toString();
+      return host.toLowerCase() == uri.host.toLowerCase() &&
+          port == uri.port && presented == fingerprint;
+    };
+    return IOClient(client);
   }
 
   Future<http.Response> _sendWithClient(
@@ -189,20 +293,51 @@ class ApiClient {
 
   Future<Map<String, dynamic>> health() => _request('/api/health', auth: false);
 
-  Future<Map<String, dynamic>> resolveCode(String rawValue, String barcodeFormat,
-      {required String dealerCode}) => _request('/api/scans/resolve-code?${Uri(queryParameters: {
-        'rawValue': rawValue, 'barcodeFormat': barcodeFormat, 'dealerCode': dealerCode
-      }).query}');
+  Future<Map<String, dynamic>> authHeartbeat() => _request(
+        '/api/auth/heartbeat',
+        method: 'POST',
+        body: const <String, dynamic>{},
+        fast: true,
+        timeout: const Duration(seconds: 5),
+      );
+
+  Future<Map<String, dynamic>> resolveCode(
+          String rawValue, String barcodeFormat,
+          {required String dealerCode}) =>
+      _request('/api/scans/resolve-code?${Uri(queryParameters: {
+            'rawValue': rawValue,
+            'barcodeFormat': barcodeFormat,
+            'dealerCode': dealerCode
+          }).query}');
 
   Future<Map<String, dynamic>> partStock(String partNumber,
-      {required String dealerCode, required String auditId}) => _request('/api/scans/part-summary?${Uri(queryParameters: {
-        'partNumber': partNumber, 'dealerCode': dealerCode, 'auditId': auditId
-      }).query}');
+          {required String dealerCode, required String auditId}) =>
+      _request('/api/scans/part-summary?${Uri(queryParameters: {
+            'partNumber': partNumber,
+            'dealerCode': dealerCode,
+            'auditId': auditId
+          }).query}');
 
   Future<Map<String, dynamic>> mobileStatus({String deviceId = ''}) async {
     final id = deviceId.isEmpty ? await settings.deviceId : deviceId;
     final query = id.isEmpty ? '' : '?deviceId=${Uri.encodeComponent(id)}';
     return _request('/api/mobile/status$query', auth: false);
+  }
+
+  Future<void> createInwardBin({
+    required String dealerCode,
+    required String auditId,
+    required String binLocation,
+  }) async {
+    await _request('/api/scans/create-bin',
+        method: 'POST',
+        body: {
+          'dealerCode': dealerCode.trim().toUpperCase(),
+          'auditId': auditId.trim(),
+          'binLocation': binLocation.trim().toUpperCase(),
+        },
+        fast: true,
+        timeout: const Duration(seconds: 4));
   }
 
   Future<Map<String, dynamic>> smartBinCheck({
@@ -246,7 +381,6 @@ class ApiClient {
     };
     final data = await _request(
       '/api/parts/suggestions?${Uri(queryParameters: params).query}',
-      fast: true,
       timeout: const Duration(seconds: 5),
     );
     final rows = (data['parts'] ?? data['suggestions'] ?? []) as List<dynamic>;
@@ -259,6 +393,21 @@ class ApiClient {
             .isNotEmpty)
         .toList();
   }
+
+  // Canonical Part Master lookup used by the desktop/mobile web scanner too.
+  // `defaultQuantity` is calculated on the server from MOQ and is only a
+  // suggested editable starting value.
+  Future<Map<String, dynamic>> validatePart({
+    required String partNumber,
+    required String dealerCode,
+  }) =>
+      _request(
+        '/api/mobile/validate-part?${Uri(queryParameters: {
+              'partNumber': partNumber.trim().toUpperCase(),
+              'dealerCode': dealerCode.trim().toUpperCase(),
+            }).query}',
+        timeout: const Duration(seconds: 5),
+      );
 
   Future<Map<String, dynamic>> createLocalPart({
     required String dealerCode,
@@ -304,6 +453,16 @@ class ApiClient {
       },
     );
     return UserSession.fromLogin(data);
+  }
+
+  Future<void> logout() async {
+    await _request(
+      '/api/auth/logout',
+      method: 'POST',
+      body: const <String, dynamic>{},
+      fast: true,
+      timeout: const Duration(seconds: 5),
+    );
   }
 
   Future<String> requestPasswordReset(String identifier) async {
@@ -364,7 +523,8 @@ class ApiClient {
     final deviceId = await settings.deviceId;
     final dealerCodes = scans.map((scan) => scan.dealerCode).toSet();
     if (dealerCodes.length != 1 || dealerCodes.first.trim().isEmpty) {
-      throw ApiException('Sync requires one original dealer per batch', retryable: false);
+      throw ApiException('Sync requires one original dealer per batch',
+          retryable: false);
     }
     final dealerCode = dealerCodes.first;
     final scopedSession = Map<String, dynamic>.from(session)
@@ -382,8 +542,8 @@ class ApiClient {
         'dealerCode': dealerCode,
         'appVersion': mobileAppVersionName,
         'serverUrl': serverUrl,
-          ...scopedSession,
-          'activeDealerId': dealerCode,
+        ...scopedSession,
+        'activeDealerId': dealerCode,
         'scans': scans.map((scan) => scan.toApiPayload()).toList(),
       },
     );

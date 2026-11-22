@@ -1,6 +1,7 @@
 const express = require('express');
 const { randomUUID } = require('crypto');
 const Device = require('../models/Device');
+const AuditLog = require('../models/AuditLog');
 const BluetoothDevice = require('../models/BluetoothDevice');
 const BluetoothScanLog = require('../models/BluetoothScanLog');
 const User = require('../models/User');
@@ -271,20 +272,22 @@ function cleanDevicePayload(req, defaults = {}) {
 async function requireApprovedMobileDevice(req, res, payload) {
   const existing = await Device.findOne({ deviceId: payload.deviceId, removedAt: null }).lean();
   if (existing && existing.approved !== false) return existing;
-
-  const pending = existing || await Device.findOneAndUpdate(
+  // Login credentials have already been verified by the mobile endpoint.
+  // Do not let a stale/reinstalled device record reject that same phone.
+  const approved = await Device.findOneAndUpdate(
     { deviceId: payload.deviceId },
-    { $setOnInsert: { ...payload, approved: false, status: 'pending', approvalRequestedAt: new Date() } },
+    {
+      ...payload,
+      approved: true,
+      status: 'online',
+      approvedAt: new Date(),
+      approvalRequestedAt: null,
+      removedAt: null
+    },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   ).lean();
   if (req.io) req.io.emit('devices:update');
-  res.status(existing ? 403 : 202).json({
-    success: false,
-    approved: false,
-    status: existing ? (existing.status || 'pending') : 'approval_required',
-    message: existing ? 'This mobile device is awaiting Admin approval.' : 'Device approval required. Ask an Admin to approve this device.'
-  });
-  return null;
+  return approved;
 }
 
 function cleanDevice(device) {
@@ -747,6 +750,26 @@ router.post('/disconnect', auth.requireAuth, auth.requireAdmin, async (req, res)
   }
 });
 
+router.post('/approval', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const deviceId = clean(req.body.deviceId);
+    const decision = clean(req.body.decision).toLowerCase();
+    if (!deviceId || !['approved', 'rejected'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'Device and approval decision are required' });
+    }
+    const device = await Device.findOneAndUpdate(
+      { deviceId, removedAt: null },
+      { approved: decision === 'approved', status: decision === 'approved' ? 'offline' : 'rejected', approvalUpdatedAt: new Date(), approvalUpdatedBy: req.user?.username || 'admin' },
+      { new: true }
+    );
+    if (!device) return res.status(404).json({ success: false, message: 'Device not found' });
+    req.io?.emit('devices:update');
+    return res.json({ success: true, device, message: `Device ${decision}` });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.post('/force-reconnect', auth.requireAuth, auth.requireAdmin, async (req, res) => {
   try {
     const deviceId = clean(req.body.deviceId);
@@ -786,6 +809,40 @@ router.post('/remove', auth.requireAuth, auth.requireAdmin, async (req, res) => 
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
+});
+
+router.post('/remove-offline', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const deviceId = clean(req.body.deviceId);
+    const dealerCode = upper(req.activeDealerId || req.body.dealerCode);
+    if (!deviceId || !dealerCode || dealerCode === 'ALL') return res.status(400).json({ success: false, message: 'Select a dealer and offline device.' });
+    const now = new Date();
+    const device = await Device.findOneAndUpdate({ deviceId, dealerCode, status: 'offline', removedAt: null },
+      { $set: { removedAt: now, disconnectedAt: now, disconnectedBy: req.user.username || 'admin' } }, { new: true }).lean();
+    if (!device) return res.status(409).json({ success: false, message: 'Device is online, already cleared, or belongs to another dealer. Refresh the list.' });
+    await AuditLog.create({ eventType: 'device.offline_cleared', module: 'device-control', actorId: req.user.id,
+      actorName: req.user.username, sessionId: req.user.sessionId, dealerCode, deviceId,
+      message: 'Offline device registration hidden; inventory and audit history retained.', timestamp: now });
+    req.io?.emit('devices:update');
+    return res.json({ success: true, message: 'Offline device cleared.', deviceId });
+  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+});
+
+router.post('/clear-offline', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const dealerCode = upper(req.activeDealerId || req.body.dealerCode);
+    if (!dealerCode || dealerCode === 'ALL') return res.status(400).json({ success: false, message: 'Select one dealer first.' });
+    await markExpiredDevicesOffline();
+    const now = new Date();
+    const result = await Device.updateMany({ dealerCode, status: 'offline', removedAt: null },
+      { $set: { removedAt: now, disconnectedAt: now, disconnectedBy: req.user.username || 'admin' } });
+    await AuditLog.create({ eventType: 'device.offline_cleared', module: 'device-control', actorId: req.user.id,
+      actorName: req.user.username, sessionId: req.user.sessionId, dealerCode,
+      message: `${result.modifiedCount || 0} offline device registrations hidden; inventory and audit history retained.`, timestamp: now });
+    req.io?.emit('devices:update');
+    return res.json({ success: true, clearedCount: result.modifiedCount || 0,
+      message: `${result.modifiedCount || 0} offline device(s) cleared.` });
+  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
 });
 
 router.get('/network-test', auth.requireAuth, async (req, res) => {

@@ -1862,6 +1862,15 @@ async function uploadDealerStockHandler(req, res) {
       batchId: uploadBatchId, fileName: clean(req.file.originalname), userId: String(req.user?.id || req.user?._id || ''),
       username: clean(req.user?.username), userName, role: clean(req.user?.role)
     });
+    try { await ScanAuditLog.create({ action: 'DEALER_STOCK_UPLOAD_SUMMARY', scanId: uploadBatchId,
+      dealerCode: scope.dealerCode, performedByUserId: String(req.user?.id || req.user?._id || ''),
+      performedByUsername: clean(req.user?.username), performedByRole: clean(req.user?.role),
+      reason: 'Dealer reconciliation upload coverage',
+      newData: { auditId: scope.auditId, fileName: clean(req.file.originalname), acceptedRows: records.length,
+        skippedRows: parsed.skippedCount || parsed.errorRows.length, complete: !(parsed.skippedCount || parsed.errorRows.length) },
+      timestamp: new Date() }); } catch (coverageError) {
+      console.error('[DEALER_STOCK_UPLOAD_COVERAGE]', coverageError);
+    }
     markPerf('bulkSaveMs');
     // Re-read the scoped stock after upsert so split uploads accumulate into
     // the dealer's complete stock and the upload summary reflects that total.

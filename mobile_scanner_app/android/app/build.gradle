@@ -56,9 +56,11 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig signingConfigs.debug
-            minifyEnabled true
-            shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Flutter AOT and ABI splitting provide the meaningful size win.
+            // Disabling R8 avoids its very slow optimisation pass and keeps
+            // the release build reliable on the local deployment machine.
+            minifyEnabled false
+            shrinkResources false
         }
     }
 }

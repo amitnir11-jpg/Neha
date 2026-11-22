@@ -39,7 +39,9 @@ assert.ok(!scanJs.includes("api('/api/mobile/process'"), 'Legacy mobile process 
 assert.ok(!scanJs.includes("api('/api/mobile/sync-batch'"), 'Legacy mobile batch API must not be used');
 assert.ok(scanJs.includes("await saveRecord(record, { silent: true, deferSync: false })"), 'Scanner must queue decoded scans locally before sync');
 assert.ok(!scanJs.includes('pendingDecodeQueue'), 'Legacy pending decode queue should not be used');
-assert.ok(scanJs.includes('function saveBinAndStartCamera({ openCapture = true } = {})'), 'Saving a bin must start the scanner from a user gesture');
+assert.ok(scanJs.includes('function saveBinAndStartCamera({ openCapture = true, createNew = false } = {})'), 'Saving or creating a bin must start the scanner from a user gesture');
+assert.ok(scanJs.includes("api('/api/scans/create-bin'"), 'New bins must use the separately authorized creation endpoint');
+assert.ok(scanJs.includes("api(`/api/scans/validate-bin?"), 'Set Bin must validate an existing bin');
 assert.ok(scanJs.includes('function hasLiveCameraApi()'), 'Scanner must prefer live in-box camera when the browser exposes getUserMedia');
 assert.ok(/function shouldUseCaptureScanner\(\)\s*{\s*return false;\s*}/.test(scanJs), 'Visible scanner controls must not open the phone photo capture picker');
 assert.strictEqual((scanJs.match(/startCaptureScan\(/g) || []).length, 1, 'Capture picker helper must not be called by visible scanner controls');

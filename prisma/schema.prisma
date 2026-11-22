@@ -123,6 +123,36 @@ model ScanAuditLog {
   @@map("scanauditlogs")
 }
 
+model AuditCountEvent {
+  id                 String   @id @default(cuid())
+  data               Json     @default("{}")
+  eventKey           String   @unique(map: "audit_count_events_eventKey_key")
+  dealerCode         String
+  auditId            String
+  partNumber         String
+  binLocation        String
+  eventType          String
+  countMode          String
+  uniqueItemKey      String?
+  quantity           Float
+  dlcSnapshot        Float
+  pricePolicy        String
+  reason             String
+  userId             String
+  username           String
+  userRole           String
+  approvedByUserId   String?
+  approvedByUsername String?
+  approvedAt         DateTime?
+  timestamp          DateTime @default(now())
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([dealerCode, auditId, uniqueItemKey], map: "audit_count_events_item_scope_key")
+  @@index([dealerCode, auditId, partNumber, binLocation, timestamp], map: "audit_count_events_scope_time_idx")
+  @@map("audit_count_events")
+}
+
 model AuditRestoreLog {
   id                   String    @id @default(cuid())
   data                 Json      @default("{}")
@@ -836,6 +866,10 @@ model MasterCatalogue {
   @@index([partNumber])
   @@index([normalizedPartNumber])
   @@index([dealerCode])
+  @@index([dealerCode, normalizedPartNumber])
+  @@index([upiCode])
+  @@index([binLocation])
+  @@index([scanStatus])
   @@index([createdAt])
   @@map("mastercatalogues")
 }
@@ -880,6 +914,8 @@ model MasterPart {
   @@index([partNumber])
   @@index([normalizedPartNumber])
   @@index([binLocation])
+  @@index([scanStatus])
+  @@index([createdAt])
   @@index([dealerCode, partNumber])
   @@index([dealerCode, normalizedPartNumber])
   @@map("masterparts")

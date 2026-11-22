@@ -9,7 +9,7 @@
   <title>Daksh Scan</title>
   <link rel="icon" href="/brand/favicon.ico" type="image/x-icon">
   <link rel="apple-touch-icon" sizes="512x512" href="/brand/app-icon.png">
-  <link rel="stylesheet" href="/scan.css?v=20261011-camera-decode-recovery-v1">
+  <link rel="stylesheet" href="/scan.css?v=20261112-moq-v1">
   <link rel="stylesheet" href="/css/select-system.css?v=20260908-enterprise-select-v3">
 </head>
 <body class="scan-page">
@@ -91,6 +91,7 @@
 
       <div class="mode-row" role="group" aria-label="Scan mode">
         <button class="mode-btn active" type="button" data-mode="INWARD">Inward</button>
+        <button class="mode-btn" type="button" data-mode="AUDIT_COUNT">Audit Count</button>
         <button class="mode-btn" type="button" data-mode="OUTWARD">Outward</button>
         <button class="mode-btn" type="button" data-mode="FITTED">Fitted</button>
         <button class="mode-btn" type="button" data-mode="DAMAGE">Damage</button>
@@ -100,14 +101,15 @@
       <section id="binPanel" class="bin-panel">
         <label id="activeBinField" class="field">
           <span>Source Bin Location *</span>
-          <input id="activeBinLocation" list="activeBinOptions" autocapitalize="characters" autocomplete="off" placeholder="Enter bin (created automatically if new)">
+          <input id="activeBinLocation" list="activeBinOptions" autocapitalize="characters" autocomplete="off" placeholder="Enter an existing source bin">
           <datalist id="activeBinOptions"></datalist>
         </label>
         <div class="bin-actions">
-          <button id="saveBinBtn" class="btn btn-primary" type="button">Set Bin</button>
+          <button id="saveBinBtn" class="btn btn-primary" type="button">Use Existing Bin</button>
+          <button id="createBinBtn" class="btn btn-secondary" type="button">Create Bin</button>
           <button id="clearBinBtn" class="btn btn-secondary" type="button">Clear</button>
         </div>
-        <p id="binPanelMessage" class="field-message">Enter a source bin and tap Set Bin. New bins are created automatically.</p>
+        <p id="binPanelMessage" class="field-message">Choose an existing source bin and tap Use Existing Bin. To add a missing bin, tap Create Bin.</p>
       </section>
 
       <section class="scanner-grid">
@@ -235,6 +237,11 @@
       <p id="manualPartDetails" class="field-message" aria-live="polite"></p>
 
       <div class="field-grid narrow">
+        <label id="manualMoqWrap" class="field">
+          <span>Part Master MOQ</span>
+          <input id="manualMoq" name="moq" type="number" readonly aria-readonly="true" placeholder="—">
+          <small id="manualMoqHint">Auto-filled from Part Master. You can change the quantity before saving.</small>
+        </label>
         <label id="manualQtyWrap" class="field">
           <span>Quantity</span>
           <input id="manualQty" name="qty" inputmode="numeric" type="number" min="1" value="1">
@@ -248,6 +255,10 @@
           <input id="manualDlc" name="dlc" inputmode="decimal" type="number" min="0" step="0.01" placeholder="From Part Master" readonly>
         </label>
       </div>
+      <label id="auditCountCorrectionWrap" class="field hidden">
+        <span>Admin correction reason</span>
+        <input id="auditCountCorrectionReason" name="auditCountCorrectionReason" maxlength="300" placeholder="Required when changing an existing count">
+      </label>
 
       <div class="field-grid narrow">
         <label id="manualRegWrap" class="field">
@@ -332,12 +343,13 @@
 
   <script src="/config.js"></script>
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/scan-parser.js?v=20261011-camera-decode-recovery-v1"></script>
+  <script src="/js/scan-parser.js?v=20261102-bin-selection-guidance-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <link rel="stylesheet" href="/sku-bin-picker.css?v=20261008-sku-v10">
   <script src="/js/sku-bin-picker.js?v=20261008-sku-v10"></script>
   <link rel="stylesheet" href="/smart-part-search.css?v=20261011-smart-part-search-v1">
   <script src="/js/smart-part-search.js?v=20261011-smart-part-search-v1"></script>
-  <script src="/scan.js?v=20261011-camera-decode-recovery-v1"></script>
+  <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
+  <script src="/scan.js?v=20261112-moq-v1"></script>
 </body>
 </html>

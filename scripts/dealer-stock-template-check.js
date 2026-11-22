@@ -31,10 +31,13 @@ assert.ok(routeSource.includes("'Daksh_Dealer_Stock_Upload_Template.xlsx'"), 'Do
 assert.ok(routeSource.includes('fs.promises.readFile(DEALER_STOCK_TEMPLATE_PATH)'), 'Download route must serve the uploaded workbook bytes');
 assert.ok(!routeSource.includes('DEALER_STOCK_TEMPLATE_COLUMNS'), 'Download route must not regenerate a different template');
 
-const previewTable = htmlSource.match(/<table id="dealerStockPreviewTable">([\s\S]*?)<\/table>/)?.[1] || '';
-const previewColumns = Array.from(previewTable.matchAll(/<th>([^<]+)<\/th>/g), (match) => match[1].trim());
-assert.deepStrictEqual(previewColumns, expectedColumns, 'Dealer-stock preview must contain the same seven columns as the template');
-assert.ok(previewTable.includes('colspan="7"'), 'Empty dealer-stock preview must span seven columns');
+assert.ok(expectedColumns.every(column => htmlSource.includes(column)), 'Dealer-stock upload must retain the template field labels');
+assert.ok(htmlSource.includes('id="dealerStockReviewTable"'), 'Dealer-stock upload review must remain available for corrections');
+const reviewHead = htmlSource.match(/<table id="dealerStockReviewTable"><thead>([\s\S]*?)<\/thead>/)?.[1] || '';
+assert.ok(!reviewHead.includes('Bin Loc'), 'Dealer-stock upload review must omit bin-location columns');
+assert.ok(!uiSource.includes('data-stock-field="binLoc${index}"'), 'Dealer-stock upload review must not render bin-location inputs');
+assert.ok(!htmlSource.includes('id="dealerStockPreviewTable"'), 'Dealer-stock upload must not show a duplicate stock preview table');
+assert.ok(!htmlSource.includes('dealerStockInvalidOnly'), 'Dealer-stock upload must not show the redundant invalid-stock filter');
 assert.ok(htmlSource.includes('id="dealerStockUploadedLineCount"'), 'Dealer-stock upload tab must show uploaded part-line count');
 assert.ok(htmlSource.includes('id="dealerStockUploadedLineRange"'), 'Dealer-stock upload tab must show uploaded part-line range');
 assert.ok(htmlSource.includes('id="dealerStockUploadedSystemValue"'), 'Dealer-stock upload tab must show uploaded system stock value');
@@ -44,11 +47,7 @@ assert.ok(htmlSource.includes('id="reconUploadTab"'), 'Reconciliation page must 
 assert.ok(htmlSource.includes('data-recon-tab="reconSummaryTab"'), 'Reconciliation page must keep Final Summary');
 assert.ok(htmlSource.includes('id="reconReportCount"'), 'Dealer Stock Upload screen must include the merged part-wise report table');
 
-assert.ok(
-  uiSource.includes("enhanceDataTable($('#dealerStockPreviewTable'), 'daksh_table_dealer_stock_preview')"),
-  'Dealer-stock preview must use persisted drag-to-move and resize behavior'
-);
-assert.ok(uiSource.includes("colspan=\"7\""), 'Rendered empty dealer-stock preview must span seven columns');
+assert.ok(uiSource.includes('function renderDealerStockPreview'), 'Dealer-stock preview response must still update stock totals');
 assert.ok(uiSource.includes('function setDealerStockUploadSummary'), 'Dealer-stock upload UI must populate the uploaded stock summary strip');
 assert.ok(uiSource.includes('dashboardDealerStockLineCount'), 'Dashboard UI must render uploaded dealer-stock line count');
 assert.ok(routeSource.includes('dealerStockSummaryFromPublicRows'), 'Reconciliation API must include uploaded dealer-stock summary totals');
@@ -89,7 +88,7 @@ async function verifyTemplateDownloadHandler() {
 }
 
 verifyTemplateDownloadHandler()
-  .then(() => console.log('Uploaded dealer-stock workbook, live download handler, and adjustable preview checks passed.'))
+  .then(() => console.log('Uploaded dealer-stock workbook, live download handler, and single review table checks passed.'))
   .catch((error) => {
     console.error(error);
     process.exitCode = 1;

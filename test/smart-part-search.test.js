@@ -83,6 +83,31 @@ test('web, mobile web and Android all call canonical suggestions with no stock s
   assert.ok(scoped.includes("'/api/parts'"));
 });
 
+test('regular manual entry fetches MOQ without overwriting a same-part manual quantity', () => {
+  const html = fs.readFileSync('public/Daksh.html', 'utf8');
+  const ui = fs.readFileSync('public/ui.js', 'utf8');
+  assert.match(html, /name="moq" id="barcodePartMoq"[^>]*readonly/);
+  assert.match(html, /name="qty" type="number" min="1" step="1"/);
+  assert.match(ui, /function scheduleBarcodeManualMoqLookup\(\)/);
+  assert.match(ui, /if \(form\.dataset\.manualQuantityPart !== partNumber\) form\.elements\.qty\.value = String\(moq\)/);
+  assert.match(ui, /requestId !== state\.barcodeManualMoqLookupRequestId/);
+  assert.match(ui, /positive whole-number quantity/);
+});
+
+test('MOQ is locked in the application while manual part entry stays readable', () => {
+  const html = fs.readFileSync('public/Daksh.html', 'utf8');
+  const css = fs.readFileSync('public/barcode-workspace.css', 'utf8');
+  const ui = fs.readFileSync('public/ui.js', 'utf8');
+  const route = fs.readFileSync('routes/masterCatalogue.js', 'utf8');
+  assert.match(html, /name="moq" id="barcodePartMoq"[^>]*readonly[^>]*aria-readonly="true"/);
+  assert.match(html, /name="moq" type="number"[^>]*readonly[^>]*MOQ is locked/);
+  assert.doesNotMatch(html, /id="updateCatalogueMoqBtn"/);
+  assert.match(route, /MOQ is locked and cannot be changed from the application/);
+  assert.match(css, /grid-template-columns: minmax\(280px, 2\.3fr\).*minmax\(118px, \.82fr\)/);
+  assert.match(css, /has-long-part-number/);
+  assert.match(ui, /function updateBarcodeManualPartWidth/);
+});
+
 test('scan edit reason checklist keeps a single selected reason and preserves the save field', () => {
   const html = fs.readFileSync('public/Daksh.html', 'utf8');
   const editForm = html.slice(html.indexOf('id="scanEditForm"'), html.indexOf('id="smartBinSuggestionModal"'));

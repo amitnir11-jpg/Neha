@@ -24,12 +24,13 @@ const { decorateScanValue } = require('../utils/inventoryValueEngine');
 const { uniqueReportScans, reportScanIdentity } = require('../utils/reportScanIdentity');
 const { applyMovementCountRules, reportTotals, signedScanQuantity } = require('../utils/reportTotals');
 const { getPriceFromPartMaster, getPricesFromPartMaster, pickBestPriceRecord, scanWithSavedAuditPrice } = require('../utils/partMasterPrice');
+const { defaultQuantityFromMoq } = require('../utils/partMoq');
 const { applyCacheHeaders, getCachedResponse } = require('../utils/safeCache');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.17';
-const WEB_SCANNER_BUILD = '20261011-camera-decode-recovery-v1';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.37';
+const WEB_SCANNER_BUILD = '20261112-moq-v1';
 const INVALID_PART_MESSAGE = 'Invalid part number - not found in master catalogue';
 const MOBILE_SCAN_SELECT = [
   'uniqueScanId scanId syncKey qrFingerprint rawUpiHash',
@@ -213,7 +214,11 @@ async function withCurrentMasterPrices(scans = [], dealerCode = '') {
   );
   return scans.map((scan) => {
     const partNumber = normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part);
-    return scanWithSavedAuditPrice(scan, priceByPart.get(partNumber) || null);
+    const price = priceByPart.get(partNumber) || null;
+    return {
+      ...scanWithSavedAuditPrice(scan, price),
+      moq: Number(price?.moq || price?.masterRecord?.moq || 0)
+    };
   });
 }
 
@@ -243,6 +248,10 @@ function reportRow(scan) {
     partNumber: scan.partNumber || scan.part || '',
     qty: Number(scan.qty || scan.quantity || 0),
     mrp: Number(valued.valuationMRP || 0),
+    dlc: Number(scan.currentCatalogueDLC ?? scan.dlc ?? 0),
+    moq: Number(scan.moq || 0),
+    currentCatalogueMRP: Number(scan.currentCatalogueMRP ?? valued.valuationMRP ?? 0),
+    currentCatalogueDLC: Number(scan.currentCatalogueDLC ?? scan.dlc ?? 0),
     valuationSource: valued.valuationSource || '',
     finalInventoryValue: Number(valued.finalInventoryValue || 0),
     binLocation: scan.binLocation || scan.bin || '',
@@ -342,7 +351,7 @@ router.post('/login', auth.mobileLoginHandler);
 router.get('/dealers', auth.requireAuth, async (req, res) => {
   try {
     const userAccess = auth.normalizeDealerAccess(req.user.dealerAccess);
-    const canSeeAll = auth.isAdminRole(req.user.role);
+    const canSeeAll = auth.canSeeAllDealers(req.user);
     const filter = canSeeAll ? {} : userAccess.length ? { dealerCode: { $in: userAccess } } : { dealerCode: '__none__' };
     const dealersList = await Dealer.find(filter).sort({ dealerName: 1, dealerCode: 1 }).limit(1000).lean();
     return res.json({ success: true, count: dealersList.length, dealers: dealersList.map(compactDealer) });
@@ -582,6 +591,8 @@ router.get('/validate-part', auth.requireAuth, async (req, res) => {
         productCategory: master ? master.category || master.productCategory || '' : '',
         mrp: master ? Number(master.mrp || 0) : 0,
         dlc: master ? Number(master.dlc || 0) : 0,
+        moq: master ? Number(master.moq || master.masterRecord?.moq || master.sourceRecord?.moq || 0) : 0,
+        defaultQuantity: master ? defaultQuantityFromMoq(master.moq || master.masterRecord?.moq || master.sourceRecord?.moq) : 1,
         category: master ? master.category || master.productCategory || '' : '',
         model: master ? master.model || '' : '',
         productGroup: master ? master.productGroup || '' : '',

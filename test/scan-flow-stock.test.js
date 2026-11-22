@@ -7,6 +7,7 @@ const { stockQuantitySummary, stockMovementQuantity, stockAvailableQuantity, sto
 const { summarizeMovementBucket } = require('../utils/inventoryValueEngine');
 const { reportTotals, applyMovementCountRules } = require('../utils/reportTotals');
 const { movementQty } = require('../utils/inventoryMovementState');
+const { stockEligibility } = require('../services/SkuStockService');
 function row(id, scanType, binLocation, extra = {}) {
   return { _id: id, scanId: id, uniqueScanId: id, partNumber: 'ABC123', dealerCode: 'D01', auditId: 'AUD1',
     scanType, binLocation, qty: 1, quantity: 1, scanStatus: 'ACCEPTED', syncStatus: 'synced', masterFound: true, ...extra };
@@ -65,6 +66,26 @@ test('shared stock bin attribution uses source bins for deductions and returned 
   assert.equal(stockMovementBin({ scanType: 'OUTWARD', binLocation: 'A2', stockDeductedFromBin: 'A1' }), 'A1');
   assert.equal(stockMovementBin({ scanType: 'DAMAGE', binLocation: 'A2', sourceBin: 'A1' }), 'A1');
   assert.equal(stockMovementBin({ scanType: 'FITTED_RETURN', binLocation: 'A2', returnedToBin: 'A1' }), 'A1');
+});
+
+test('part-only eligibility separates manual SKU stock from UPI-tracked physical stock', () => {
+  const eligibility = stockEligibility([
+    row('manual-in', 'INWARD', 'A1', { qty: 3, quantity: 3 }),
+    row('upi-in', 'INWARD', 'B1', { upiNo: 'UPI001' }),
+    row('upi-out', 'OUTWARD', 'B1', { upiNo: 'UPI001' }),
+    row('upi-live', 'INWARD', 'C1', { upiNo: 'UPI002' })
+  ]);
+  assert.deepEqual(eligibility.binOptions, [{ binLocation: 'A1', availableQty: 3 }]);
+  assert.equal(eligibility.manualAvailableQty, 3);
+  assert.equal(eligibility.physicalAvailableQty, 4);
+  assert.equal(eligibility.upiTrackedAvailableQty, 1);
+  assert.equal(eligibility.requiresUpi, false);
+
+  const trackedOnly = stockEligibility([row('upi-only', 'INWARD', 'A1', { upiNo: 'UPI003' })]);
+  assert.deepEqual(trackedOnly.binOptions, []);
+  assert.equal(trackedOnly.physicalAvailableQty, 1);
+  assert.equal(trackedOnly.upiTrackedAvailableQty, 1);
+  assert.equal(trackedOnly.requiresUpi, true);
 });
 function extract(file, start, end) {
   const source = fs.readFileSync(file, 'utf8');

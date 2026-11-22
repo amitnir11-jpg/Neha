@@ -16,6 +16,7 @@ const { isLocalhostUrl, serverInfo } = require('../utils/network');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
 const { normalizePartNumber: normalizePartNo } = require('../utils/normalize');
 const MasterCatalogue = require('../models/MasterCatalogue');
+const ScanAuditLog = require('../models/ScanAuditLog');
 const { cataloguePayload } = require('../utils/catalogue');
 const { makeQrFingerprint, isDuplicateKeyError } = require('../utils/scanIdentity');
 const masterValidation = require('../utils/masterValidation');
@@ -30,6 +31,7 @@ const {
   recordPartBinLocationFromScan,
   recordPartBinLocationsForScans
 } = require('../services/PartBinLocationService');
+const { ensureActiveDealerBin } = require('../services/DealerBinService');
 const {
   activeInventoryValue,
   movementTypeValue,
@@ -511,8 +513,12 @@ async function prepareUpiSourceLocation(scan = {}, options = {}) {
   // OUTWARD always requires a barcode/UPI that resolves to this dealer's valid
   // physical scan history. Part master/DMS stock is not sufficient evidence.
   if (!upiCodeValue(scan) && isManualEntry(scan)) return null;
+  const requestedBin = upper(scan.binLocation || scan.bin || scan.sourceBin || '');
   const location = await resolveUpiCurrentLocation(scan);
   if (!location) return scan.scanType === 'OUTWARD' ? OUTWARD_SCANNED_STOCK_REQUIRED_MESSAGE : UPI_LOCATION_REQUIRED_MESSAGE;
+  if (isManualEntry(scan) && requestedBin && location.binLocation && requestedBin !== upper(location.binLocation)) {
+    return `Selected bin ${requestedBin} does not match this UPI's current bin ${upper(location.binLocation)}.`;
+  }
   scan.upiNo = location.upiCode;
   scan.upiId = location.upiCode;
   // A standalone serial consumes its stored pack; an encoded pack must agree.
@@ -629,7 +635,7 @@ function roleScanError(role, scanType) {
 
 function scanPermissionError(user, scanType) {
   const role = auth.normalizeRole(user?.role);
-  if (!user || ['admin', 'super_admin'].includes(role)) return '';
+  if (!user || role === 'super_admin') return '';
 
   const permissionByType = {
     INWARD: 'canScanInward',
@@ -955,6 +961,53 @@ async function confirmedDuplicateUpdate(policy = {}, scan = {}, req = {}) {
 function valuationFields({ masterPrice = null, master = null, qty = 0 } = {}) {
   const price = masterPrice || priceFromPartMasterRecord(master);
   return masterPriceScanFields(price, qty);
+}
+
+function zeroMasterBarcodePrice(scan, validation) {
+  const amount = Number(scan.barcodeMRP);
+  if (!validation?.price || Number(validation.price.dlc || 0) > 0
+    || !Number.isFinite(amount) || amount <= 0 || amount > 10000000) return null;
+  const parsed = require('../utils/scanParser').parseScannedCode(scan.rawScanString);
+  if (!parsed.success || !['UPI', 'HERO_QR'].includes(parsed.type)
+    || normalizePartNo(parsed.partNumber) !== normalizePartNo(scan.partNumber)
+    || parsed.mrp !== amount) return null;
+  return Math.round(amount * 100) / 100;
+}
+
+async function fillZeroMasterPriceFromBarcode(scan, validation, req) {
+  const amount = zeroMasterBarcodePrice(scan, validation);
+  if (amount === null) return null;
+  const partNumber = normalizePartNo(scan.partNumber);
+  const dealerCode = upper(scan.dealerCode);
+  const scope = { $and: [
+    { $or: [{ normalizedPartNumber: partNumber }, { partNumber }] },
+    { $or: [{ dealerCode }, { dealerCode: null }, { dealerCode: '' }, { dealerCode: 'ALL' }] },
+    { activeStatus: { $ne: false } },
+    { dlc: { $in: [0, '0', '', null] } }
+  ] };
+  const updated = await withDatabaseTransaction(async () => {
+    const matches = await MasterCatalogue.find(scope).sort({ updatedAt: -1 }).limit(25).lean();
+    const target = matches.find((row) => upper(row.dealerCode) === dealerCode) || matches[0];
+    if (!target) return null;
+    const mrp = Number(target.mrp) > 0 ? Number(target.mrp) : amount;
+    const row = await MasterCatalogue.findOneAndUpdate({ _id: target._id, ...scope, mrp: target.mrp ?? null },
+      { $set: { mrp, dlc: amount, dlcPriceSource: 'UPI_SCAN_FALLBACK', dlcSourceBarcode: scan.rawScanString } }, { new: true }).lean();
+    if (row) await ScanAuditLog.create({
+      action: 'AUTO_FILL_ZERO_MASTER_PRICE', scanId: scan.uniqueScanId,
+      dealerCode, partNumber, deviceId: scan.deviceId || '',
+      performedByUserId: req.user?.id || req.user?._id || '',
+      performedByUsername: req.user?.username || '',
+      reason: 'Missing Part Master DLC filled from verified UPI price; existing MRP preserved.',
+      oldData: { mrp: target.mrp ?? 0, dlc: target.dlc ?? 0 },
+      newData: { mrp, dlc: amount, source: 'UPI_SCAN_FALLBACK', rawBarcode: scan.rawScanString }
+    });
+    return row;
+  });
+  if (updated) {
+    invalidateCache({ tags: ['master', 'catalogue', 'search', 'report', 'dashboard'] });
+    req.io?.emit('master:update', { dealerCode, partNumber });
+  }
+  return getPriceFromPartMaster(partNumber, dealerCode, { exact: true });
 }
 
 async function backfillDuplicateMrp(existing = {}, scan = {}, options = {}) {
@@ -1574,16 +1627,41 @@ async function emitEnterpriseRealtime(io, scans = []) {
   const publicScans = scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
   publicScans.slice(-20).forEach((scan) => {
     io.emit('scan:saved', scan);
+    io.emit('scan:new', scan);
+    io.emit('scanData', scan);
   });
+  let stats = null;
+  let recent = [];
+  try {
+    [stats, recent] = await Promise.all([
+      inventory.dashboardStats ? inventory.dashboardStats({}) : null,
+      Inventory.find(inventory.applyTransactionScanFilter ? inventory.applyTransactionScanFilter({}) : {})
+        .sort({ timestamp: -1, createdAt: -1 })
+        .limit(10)
+        .lean()
+    ]);
+  } catch (error) {
+    logSync('realtime aggregate refresh failed', { message: error.message });
+  }
+  const recentPublic = recent.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
   const realtimePayload = {
     source: 'sync-api',
     count: publicScans.length,
+    scans: publicScans,
+    stats,
+    recent: recentPublic,
     at: new Date()
   };
   io.emit('reports:update', realtimePayload);
   io.emit('warehouse:feed', realtimePayload);
+  // Mobile/APK scans need the same aggregate notifications as browser scans.
+  // The individual event updates history; these refresh stock-dependent views.
+  io.emit('inventory:update', { ...realtimePayload, scans: publicScans });
+  io.emit('stats:update', stats || realtimePayload);
+  io.emit('dashboard:update', realtimePayload);
+  io.emit('scan:last10:update', recentPublic);
   io.emit('syncData', realtimePayload);
-  logSync('socket broadcast success', { count: Math.min(publicScans.length, 20), events: ['scan:saved', 'reports:update', 'warehouse:feed', 'syncData'] });
+  logSync('socket broadcast success', { count: Math.min(publicScans.length, 20), events: ['scan:saved', 'inventory:update', 'stats:update', 'dashboard:update', 'reports:update', 'warehouse:feed', 'syncData'] });
 }
 
 async function findManualPartBinDuplicate(scan = {}) {
@@ -1724,6 +1802,9 @@ async function findLegacyHeroBarcodeDuplicate(scan = {}) {
 }
 
 async function saveNormalizedScan(scan, req, options = {}) {
+  // The server and authenticated session own transaction identity and time.
+  // Preserve client time separately for offline diagnostics.
+  scan.serverReceivedAt = new Date();
   const perfEnabled = process.env.SCAN_PERF_LOGS === 'true';
   const perfStart = performance.now();
   let perfLast = perfStart;
@@ -1770,7 +1851,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
   if (req.user && authenticatedDealerCode && requestedDealerCode && requestedDealerCode !== authenticatedDealerCode) {
     return { status: 'failed', httpStatus: 403, scan, error: 'FORBIDDEN: dealer does not match authenticated user context' };
   }
-  if (req.user && !authenticatedDealerCode && !auth.isAdminRole(req.user.role)) {
+  if (req.user && !authenticatedDealerCode && !auth.canSeeAllDealers(req.user)) {
     return { status: 'failed', httpStatus: 403, scan, error: 'FORBIDDEN: authenticated dealer context is missing' };
   }
   const activeAudit = await activeAuditForDealer(requestedDealerCode);
@@ -1838,7 +1919,14 @@ async function saveNormalizedScan(scan, req, options = {}) {
       return { status: 'synced', scan: existingTransaction, error: '', alreadyApplied: true };
     }
   }
-  const skuMovement = scan.barcodeIdentityKind === 'SKU' && ['OUTWARD', 'FITTED', 'DAMAGE'].includes(scan.scanType);
+  // Manual part-only deductions are SKU movements too.  They must use the
+  // same non-UPI stock resolver as a scanned SKU; otherwise a manual form can
+  // accidentally consume a unit that was inwarded with an individual UPI.
+  const skuMovement = !upiCodeValue(scan) && ['OUTWARD', 'FITTED', 'DAMAGE'].includes(scan.scanType)
+    && (scan.barcodeIdentityKind === 'SKU' || isManualEntry(scan));
+  if (skuMovement && scan.scanType === 'OUTWARD' && isManualEntry(scan)) {
+    scan.allowTrackedBinManualOutward = true;
+  }
   if (skuMovement) {
     const binError = await require('../services/SkuStockService').prepareSkuSourceLocation(scan);
     if (binError) return { ...binError, scan };
@@ -1901,7 +1989,11 @@ async function saveNormalizedScan(scan, req, options = {}) {
     master ? getMasterPrice(scan.partNumber, scan.dealerCode, master, scan.auditId, validation.price) : null
   ]);
   markPerf('dealerAndPricing');
-  const valueFields = valuationFields({ masterPrice, master, qty: scan.quantity || 1 });
+  const barcodePrice = zeroMasterBarcodePrice(scan, validation);
+  let valueFields = valuationFields({
+    masterPrice: barcodePrice === null ? masterPrice : { ...validation.price, mrp: Number(validation.price.mrp) > 0 ? Number(validation.price.mrp) : barcodePrice, dlc: barcodePrice },
+    master, qty: scan.quantity || 1
+  });
 
   const errors = [];
   if (!scan.partNumber) errors.push('Part number missing');
@@ -1919,7 +2011,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
   if (!scan.dealerCode) errors.push('Dealer code missing');
   if (!VALID_TYPES.includes(scan.scanType)) errors.push('Invalid scan type');
   if (!scan.syncKey) errors.push('Sync key missing');
-  if (master && masterPriceMissing(masterPrice)) errors.push(MISSING_PART_MASTER_PRICE_MESSAGE);
+  if (master && masterPriceMissing(masterPrice) && barcodePrice === null) errors.push(MISSING_PART_MASTER_PRICE_MESSAGE);
   if (!master && manualEntry) {
     scan.manualMasterMissing = true;
   }
@@ -1957,26 +2049,9 @@ async function saveNormalizedScan(scan, req, options = {}) {
     return { status: 'failed', scan, error: errors.join(', ') };
   }
 
-  // The scan page registers typed bins through /set-bin, but a delayed request,
-  // offline APK, or an older client may reach sync without that registration.
-  // Register the explicitly selected inward bin here as a dealer scoped record.
-  // A same-named bin belonging to a different dealer is unrelated and must not
-  // block this dealer from using its own location.
-  if (scan.scanType === 'INWARD' && scan.binLocation) {
-    const binCode = upper(scan.binLocation);
-    try {
-      const result = await require('../services/DealerBinService').ensureActiveDealerBin(scan.dealerCode, binCode);
-      if (result.created || result.reactivated) req.io?.emit('master:update', { dealerCode: scan.dealerCode, scope: 'bins' });
-    } catch (error) {
-      logSync('inward bin registration failed', {
-        dealerCode: scan.dealerCode, binCode, scanId: scan.uniqueScanId,
-        error: error.message, code: error.code || ''
-      });
-      return { status: 'failed', httpStatus: 500, scan,
-        error: `Could not prepare bin ${binCode} for dealer ${scan.dealerCode}. Please retry; contact support if it continues.` };
-    }
-  }
-
+  // A mobile inward scan intentionally uses the bin selected by the operator.
+  // Create that dealer-scoped location on first use so queued QR scans can
+  // sync after reconnecting instead of remaining permanently failed.
   if (['OUTWARD', 'FITTED'].includes(scan.scanType) && !skuMovement) {
     const detected = await autoDetectOutwardBin(scan);
     if (!detected || (!detected.binLocation && detected.sourceLocationType !== 'WORKSHOP')) {
@@ -2105,6 +2180,14 @@ async function saveNormalizedScan(scan, req, options = {}) {
     return duplicateResult(policy, scan);
   }
 
+  if (barcodePrice !== null) {
+    const savedPrice = await fillZeroMasterPriceFromBarcode(scan, validation, req);
+    if (!savedPrice || masterPriceMissing(savedPrice)) {
+      return { status: 'failed', scan, error: MISSING_PART_MASTER_PRICE_MESSAGE };
+    }
+    valueFields = valuationFields({ masterPrice: savedPrice, master, qty: scan.quantity || 1 });
+  }
+
   const warnings = [];
   if (!master) warnings.push(INVALID_PART_MESSAGE);
   if (master && !master.activeStatus) warnings.push('Inactive part');
@@ -2114,6 +2197,12 @@ async function saveNormalizedScan(scan, req, options = {}) {
 
   // Ensure final saved scan time is server time (serverReceivedAt)
   const finalSavedTime = scan.serverReceivedAt instanceof Date && !Number.isNaN(scan.serverReceivedAt.getTime()) ? scan.serverReceivedAt : new Date();
+  scan._serverTransactionTracking = require('../utils/transactionTracking').transactionTracking({ ...scan,
+    transactionUserId: req.user?.id || req.user?._id || scan.userId,
+    transactionUserName: req.user?.name || req.user?.username || scan.userName,
+    transactionTimestamp: finalSavedTime,
+    scanSourceStamp: require('../utils/transactionTracking').scanSourceStamp(scan)
+  });
   // compute mobile time and skew for diagnostics
   const mobileTime = validDate(mobileTimestamp(scan)) || null;
   const skewMs = mobileTime ? Math.abs(finalSavedTime.getTime() - mobileTime.getTime()) : 0;
@@ -2140,6 +2229,24 @@ async function saveNormalizedScan(scan, req, options = {}) {
   let doc;
   try {
     doc = await withDatabaseTransaction(async () => {
+      if (scan.scanType === 'INWARD' && scan.binLocation) {
+        const binCode = upper(scan.binLocation);
+        try {
+          await ensureActiveDealerBin(scan.dealerCode, binCode, {
+            // A bin can be created only when the operator explicitly enters a
+            // manual inward scan. Camera/automatic scans must use Bin Master.
+            createForInward: manualEntry,
+            reactivateForInward: true
+          });
+        } catch (error) {
+          logSync('inward bin registration failed', {
+            dealerCode: scan.dealerCode, binCode, scanId: scan.uniqueScanId,
+            error: error.message, code: error.code || ''
+          });
+          error.status = error.status || 422;
+          throw error;
+        }
+      }
       if (scan.barcodeIdentityKind === 'SKU' || manualEntry) {
         const lockKey = manualEntry ? `daksh-manual-request:${scan.dealerCode}:${scan.auditId}:${scan.uniqueScanId}`
           : `daksh-sku:${scan.dealerCode}:${scan.auditId}:${scan.partNumber}`;
@@ -2271,6 +2378,10 @@ async function saveNormalizedScan(scan, req, options = {}) {
     pricePeriodMatched: valueFields.pricePeriodMatched,
     pricePeriodStatus: valueFields.pricePeriodStatus,
     dlc: finalDlc,
+    inwardQuantitySnapshot: scan.scanType === 'INWARD' ? finalQty : null,
+    inwardDlcSnapshot: scan.scanType === 'INWARD' ? finalDlc : null,
+    inwardLedgerRecordedAt: scan.scanType === 'INWARD' ? finalSavedTime : null,
+    inwardLedgerTransactionRef: scan.scanType === 'INWARD' ? scan.uniqueScanId : '',
     bin: finalBin,
     binLocation: finalBin,
     autoDetectedBin: Boolean(scan.autoDetectedBin),
@@ -2305,10 +2416,11 @@ async function saveNormalizedScan(scan, req, options = {}) {
     rawUpi: scan.rawScanString,
     deviceId: scan.deviceId,
     deviceName: scan.deviceName,
-    userId: scan.userId || (req.user ? req.user.id : ''),
-    loginId: scan.loginId || (req.user ? req.user.username || req.user.email : ''),
-    staffName: scan.staffName || (req.user ? req.user.name : ''),
-    userName: scanUserName(req, scan),
+    userId: req.user?.id || scan.userId || '',
+    loginId: req.user?.username || req.user?.email || scan.loginId || '',
+    staffName: req.user?.name || scan.staffName || '',
+    userName: req.user?.name || req.user?.username || scanUserName(req, scan),
+    ...scan._serverTransactionTracking,
     role,
     timestamp: finalSavedTime,
     synced: true,
@@ -3182,13 +3294,19 @@ async function pushHandler(req, res) {
         rawUpi: scan.rawScanString,
         deviceId: scan.deviceId,
         deviceName: scan.deviceName,
-        userId: scan.userId || (req.user ? req.user.id : ''),
-        loginId: scan.loginId || (req.user ? req.user.username || req.user.email : ''),
-        staffName: scan.staffName || (req.user ? req.user.name : ''),
-        userName: scanUserName(req, scan),
+        userId: req.user?.id || scan.userId || '',
+        loginId: req.user?.username || req.user?.email || scan.loginId || '',
+        staffName: req.user?.name || scan.staffName || '',
+        userName: req.user?.name || req.user?.username || scanUserName(req, scan),
+        ...require('../utils/transactionTracking').transactionTracking({ ...scan,
+          transactionUserId: req.user?.id || req.user?._id || scan.userId,
+          transactionUserName: req.user?.name || req.user?.username || scan.userName,
+          transactionTimestamp: scan.serverReceivedAt || new Date(),
+          scanSourceStamp: require('../utils/transactionTracking').scanSourceStamp(scan)
+        }),
         role: scanRole(req, scan),
-        timestamp: scan.timestamp,
-        scanTime: scan.timestamp,
+        timestamp: scan.serverReceivedAt || new Date(),
+        scanTime: scan.serverReceivedAt || new Date(),
         serverReceivedAt: scan.serverReceivedAt || scan.timestamp,
         mobileReceivedTime: scan.mobileReceivedTime || '',
         mobileReceivedTimeUtc: scan.mobileReceivedTimeUtc || '',
@@ -3239,7 +3357,24 @@ async function pushHandler(req, res) {
         }))
       });
       try {
-        const result = await Inventory.bulkWrite(operations, { ordered: false });
+        const result = await withDatabaseTransaction(async () => {
+          const registeredBins = new Set();
+          for (const doc of insertDocs) {
+            if (doc.scanType !== 'INWARD' || !doc.binLocation) continue;
+            const dealerCode = upper(doc.dealerCode);
+            const binCode = upper(doc.binLocation);
+            const key = `${dealerCode}:${binCode}`;
+            if (registeredBins.has(key)) continue;
+            registeredBins.add(key);
+            await ensureActiveDealerBin(dealerCode, binCode, {
+              // Keep queued manual inward entries recoverable after reconnect;
+              // never create arbitrary bins from camera/automatic scans.
+              createForInward: isManualEntry(doc),
+              reactivateForInward: true
+            });
+          }
+          return Inventory.bulkWrite(operations, { ordered: false });
+        });
         insertedCount = result.insertedCount || 0;
         logSync('DB insert success', {
           collection: Inventory.collection.name,

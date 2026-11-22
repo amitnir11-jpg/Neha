@@ -20,6 +20,9 @@ const getDakshReportLogoId = typeof reportModule.getDakshReportLogoId === 'funct
       return null;
     };
 const auth = require('./auth');
+const accessControl = require('../services/AccessControlService');
+const newPartIdentification = require('../services/NewPartIdentificationService');
+const ScanAuditLog = require('../models/ScanAuditLog');
 const { applyCacheHeaders, getCachedResponse } = require('../utils/reportCache');
 const { movementTypeValue } = require('../utils/inventoryMovementState');
 const { applyMovementCountRules, reportTotals, signedScanQuantity } = require('../utils/reportTotals');
@@ -513,6 +516,7 @@ const DUPLICATE_COLUMNS = [
 ];
 
 const COMPLETE_AUDIT_PACK_REPORTS = [
+  { key: 'historical-audit-data', label: 'Historical Audit Data' },
   { key: 'bin-wise-stock', label: 'Bin Wise Stock Report' },
   { key: 'user-dealer-wise', label: 'User & Dealer Wise Report' },
   { key: 'raw-upi', label: 'Raw UPI Report' },
@@ -525,7 +529,7 @@ const COMPLETE_AUDIT_PACK_REPORTS = [
   { key: 'movement_wise_stock_analysis', label: 'Movement Wise Stock Analysis Report' },
   { key: 'damage', label: 'Damage Report' },
   { key: 'category-wise-variance-summary', label: 'Category Wise Variance Summary' },
-  { key: 'partwise-inventory-audit', label: 'Partwise Inventory Report' },
+  { key: 'partwise-inventory-audit', label: 'Part Inventory Audit Report' },
   { key: 'parts-inventory-refresh-template', label: 'Part Inventory Refresh Template' },
   { key: 'local-parts', label: 'Local Parts Report' },
   { key: 'reconciliation-report', label: 'Reconciliation Report' },
@@ -2050,10 +2054,14 @@ function normalizeAuditPackSelection(payload = {}) {
     extras[item.key] = payload[item.key] === true || payload[item.key] === 'true' || payload[item.key] === 1 || payload[item.key] === '1';
   });
   const auditId = clean(payload.auditId || payload.audit || '');
+  const includeAllAudits = payload.includeAllAudits === true || payload.includeAllAudits === 'true'
+    || payload._includeAllAudits === true || payload._includeAllAudits === 'true';
   return {
     dealerCode: selectedDealerCode(payload),
     auditId,
-    _includeAllAudits: !auditId,
+    // Empty means the active audit. Dealer-wide output is opt-in, otherwise
+    // this pack can disagree with standalone reports for the same dealer.
+    _includeAllAudits: includeAllAudits,
     fromDate: clean(payload.fromDate || payload.from || ''),
     toDate: clean(payload.toDate || payload.to || ''),
     includeSummary: payload.includeSummary !== false && payload.includeSummary !== 'false',
@@ -2551,20 +2559,24 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     throw error;
   }
 
-  let reportData = await reportModule.buildReportData(normalized);
-  const resolvedAuditId = normalized._includeAllAudits
-    ? ''
-    : clean(normalized.auditId || reportData.selectedAudit?.auditId || reportData.selectedDealer?.currentAuditId || (Array.isArray(reportData.audits) && reportData.audits[0] ? reportData.audits[0].auditId : ''));
-  const resolvedQuery = resolvedAuditId
-    ? { ...normalized, auditId: resolvedAuditId }
+  const reportScope = typeof reportModule.resolveReportAuditQuery === 'function'
+    ? await reportModule.resolveReportAuditQuery(normalized)
     : normalized;
+  const reportQuery = { ...normalized, ...reportScope };
+  let reportData = await reportModule.buildReportData(reportQuery);
+  const resolvedAuditId = reportQuery._includeAllAudits
+    ? ''
+    : clean(reportQuery.auditId || reportData.selectedAudit?.auditId || reportData.selectedDealer?.currentAuditId || (Array.isArray(reportData.audits) && reportData.audits[0] ? reportData.audits[0].auditId : ''));
+  const resolvedQuery = resolvedAuditId
+    ? { ...reportQuery, auditId: resolvedAuditId }
+    : reportQuery;
 
   const [scanRegisterRowsData, movementAnalysisData] = await Promise.all([
     scanRegisterRows(resolvedQuery, { scans: reportData.scans }),
     reconciliationRoute.buildMovementAnalysisReport(resolvedQuery)
   ]);
   const selectedDealer = reportData.selectedDealer || {};
-  const selectedAudit = normalized._includeAllAudits ? {}
+  const selectedAudit = reportQuery._includeAllAudits ? {}
     : reportData.selectedAudit
     || (resolvedQuery.auditId && Array.isArray(reportData.audits)
       ? reportData.audits.find((audit) => audit && clean(audit.auditId) === clean(resolvedQuery.auditId))
@@ -2725,6 +2737,8 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
           { label: 'Unique Categories', value: packNumber(countDistinctBy(rows, (row) => row.productCategory || row.category), 0) },
           { label: 'Total Qty', value: packNumber(totals.totalQuantity || totalQty, 0) },
           { label: 'Total Value', value: packCurrency(totals.totalPhysicalDlcValue) },
+          { label: 'Audit Valuation (DLC)', value: packCurrency(sumBy(rows, (row) => firstNumericValue(row.auditCountedValueDlc, 0))) },
+          { label: 'Live Physical Stock Value (DLC)', value: packCurrency(sumBy(rows, (row) => firstNumericValue(row.currentPhysicalStockValueDlc, 0))) },
           { label: 'Net Difference', value: packCurrency(totals.totalVarianceDlcValue) }
         ];
       case 'product-group-summary': {
@@ -2920,10 +2934,16 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
         reportKey: 'category-wise-variance-summary'
       };
     },
+    'historical-audit-data': async () => {
+      const data = await getPartwiseData();
+      return { title: 'HISTORICAL AUDIT DATA', kind: 'table', columns: HISTORICAL_AUDIT_COLUMNS,
+        rows: historicalAuditRows(data), dealerInfo: buildDealerInfoRows(), auditInfo: buildAuditInfoRows(),
+        reportKey: 'historical-audit-data' };
+    },
     'partwise-inventory-audit': async () => {
       const partwise = await getPartwiseData();
       return {
-        title: 'PARTWISE INVENTORY AUDIT REPORT',
+        title: 'PART INVENTORY AUDIT REPORT',
         kind: 'table',
         columns: partwise.columns || [],
         rows: partwise.rows || [],
@@ -3081,6 +3101,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
   const coreSpecs = [
     {
       sheetName: 'Audit Summary',
+      reportKey: 'audit-summary',
       kind: 'metrics',
       reportName: 'Audit Summary',
       rows: buildAuditSummaryRows(reportData, packContext, productGroupSummary, generatedAt),
@@ -3089,6 +3110,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     },
     {
       sheetName: reportLabelForKey('stock-summary'),
+      reportKey: 'stock-summary',
       kind: 'table',
       reportName: reportLabelForKey('stock-summary'),
       title: reportLabelForKey('stock-summary'),
@@ -3099,6 +3121,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     },
     {
       sheetName: reportLabelForKey('bin-wise-stock'),
+      reportKey: 'bin-wise-stock',
       kind: 'table',
       reportName: reportLabelForKey('bin-wise-stock'),
       title: reportLabelForKey('bin-wise-stock'),
@@ -3109,6 +3132,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     },
     {
       sheetName: reportLabelForKey('partwise-inventory-audit'),
+      reportKey: 'partwise-inventory-audit',
       kind: 'table',
       reportName: reportLabelForKey('partwise-inventory-audit'),
       title: reportLabelForKey('partwise-inventory-audit'),
@@ -3119,6 +3143,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     },
     {
       sheetName: reportLabelForKey('scan-register'),
+      reportKey: 'scan-register',
       kind: 'table',
       reportName: reportLabelForKey('scan-register'),
       title: reportLabelForKey('scan-register'),
@@ -3129,6 +3154,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     },
     {
       sheetName: reportLabelForKey('product-group-summary'),
+      reportKey: 'product-group-summary',
       kind: 'table',
       reportName: reportLabelForKey('product-group-summary'),
       title: reportLabelForKey('product-group-summary'),
@@ -3139,7 +3165,7 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     }
   ];
 
-  coreSpecs.push({ sheetName: 'Price Exceptions', kind: 'table', reportName: 'Price Exceptions',
+  coreSpecs.push({ sheetName: 'Price Exceptions', reportKey: 'price-exceptions', kind: 'table', reportName: 'Price Exceptions',
     title: 'Unresolved prices — quantities retained; valuation incomplete', orientation: 'landscape',
     columns: [
       { header: 'Part Number', key: 'partNumber', width: 22 },
@@ -3185,7 +3211,9 @@ async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
     });
   };
 
-  coreSpecs.forEach(renderCompactSpec);
+  coreSpecs.filter((spec) => spec.reportKey === 'audit-summary'
+    ? normalized.includeSummary
+    : normalized.reports.includes(spec.reportKey)).forEach(renderCompactSpec);
 
   const extraReportKeys = Array.from(new Set((normalized.reports || []).filter((reportKey) => !coreReportKeys.has(reportKey))));
   const selectedSpecs = (await Promise.all(extraReportKeys.map(async (reportKey) => {
@@ -3289,6 +3317,8 @@ function columnsForRows(rows) {
 }
 
 function columnsForReport(type, rows) {
+  if (type === 'historical-audit-data') return HISTORICAL_AUDIT_COLUMNS;
+  if (type === 'new-part-identification') return NEW_PART_IDENTIFICATION_COLUMNS;
   if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') return BIN_COLUMNS;
   if (type === 'valid-scans') return SCAN_COLUMNS;
   if (type === 'scan-register') return SCAN_REGISTER_COLUMNS;
@@ -3299,6 +3329,16 @@ function columnsForReport(type, rows) {
   if (type === 'multiple-bin-location-alert') return MULTIPLE_BIN_LOCATION_ALERT_COLUMNS;
   return columnsForRows(rows);
 }
+
+const NEW_PART_IDENTIFICATION_COLUMNS = [
+  ['Part Number','partNumber'],['Dealer Code','dealerCode'],['Dealer Name','dealerName'],
+  ['Inward Qty','inwardQuantity'],['Current Stock','currentStock'],['Bin Location','binLocation'],
+  ['Entry Source','entrySource'],['First Entry','firstEntryDate'],['Last Entry','lastEntryDate'],
+  ['Last User ID','userId'],['Last Username','username'],['Transactions','transactionCount'],
+  ['Upload Batch','uploadBatchId'],['Upload File','uploadFile'],['Reconciliation Batch','reconciliationBatch'],
+  ['Reconciliation Status','reconciliationStatus'],['Verification','verificationStatus'],
+  ['Part Master','partMasterStatus'],['Verification Reason','verificationReason']
+].map(([header,key]) => ({ header, key, width: Math.max(14, Math.min(30, header.length + 8)) }));
 
 function selectedColumns(columns, query = {}) {
   const selected = String(query.columns || query.fields || '')
@@ -3421,6 +3461,12 @@ function highlightTotalDealerStockQty(sheet, columns, headerRowNumber = 3) {
     'actualstockvaluedlc',
     'dmsstockvaluedlc'
   ]);
+  const currentPhysicalHeaders = new Set([
+    'currentphysicalqty',
+    'currentphysicalquantity',
+    'currentphysicalvaluedlc',
+    'currentphysicalstockvaluedlc'
+  ]);
   const columnIndexes = (columns || []).reduce((indexes, column, index) => {
     const key = String(column.key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const header = String(column.header || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -3435,6 +3481,20 @@ function highlightTotalDealerStockQty(sheet, columns, headerRowNumber = 3) {
       const cell = sheet.getRow(rowNumber).getCell(excelColumn);
       cell.font = { bold: true, color: { argb: 'FF1F2937' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+    }
+  });
+  (columns || []).forEach((column, index) => {
+    const key = String(column.key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const header = String(column.header || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!currentPhysicalHeaders.has(key) && !currentPhysicalHeaders.has(header) && header !== 'currentphysicalqty') return;
+    const excelColumn = index + 1;
+    const headerCell = sheet.getRow(headerRowNumber).getCell(excelColumn);
+    headerCell.font = { bold: true, color: { argb: 'FF7A1736' } };
+    headerCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8C8D8' } };
+    for (let rowNumber = headerRowNumber + 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      const cell = sheet.getRow(rowNumber).getCell(excelColumn);
+      cell.font = { bold: true, color: { argb: 'FF7A1736' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE3EC' } };
     }
   });
 }
@@ -3721,16 +3781,31 @@ async function handleCompleteAuditPack(req, res) {
   try {
     const normalized = normalizeAuditPackSelection(req.body || {});
     if (!normalized.dealerCode) return requireDealerSelection(res);
+    if (String(req.user?.role || '').toLowerCase() !== 'super_admin') {
+      const policy = await accessControl.loadPolicy();
+      const denied = normalized.reports.filter((key) => {
+        const permissions = accessControl.effectivePermissions(policy, req.user, `report:${key}`);
+        return !permissions.show || !permissions.view || !permissions.export;
+      });
+      if (denied.length) return res.status(403).json({ success: false, message: 'One or more selected reports are not permitted for export.' });
+      if (!normalized.reports.length) return res.status(400).json({ success: false, message: 'Select at least one permitted report.' });
+      normalized.includeSummary = false;
+      COMPLETE_AUDIT_PACK_EXTRA_OPTIONS.forEach((item) => { normalized[item.key] = false; });
+    }
 
+    const resolvedScope = typeof reportModule.resolveReportAuditQuery === 'function'
+      ? await reportModule.resolveReportAuditQuery(normalized)
+      : normalized;
+    const scopedSelection = { ...normalized, ...resolvedScope };
     const generatedBy = clean(req.user && (req.user.name || req.user.username || req.user.email || req.user.id || 'System'));
     const cacheQuery = {
-      ...normalized,
+      ...scopedSelection,
       generatedBy
     };
 
     const cached = await getCachedResponse('complete-audit-pack', cacheQuery, async () => {
       const result = await buildCompleteAuditPackWorkbook({
-        ...normalized,
+        ...scopedSelection,
         generatedBy
       }, req.user || {});
       const buffer = Buffer.from(await result.workbook.xlsx.writeBuffer());
@@ -3739,7 +3814,7 @@ async function handleCompleteAuditPack(req, res) {
         filename: buildAuditPackFilename(result)
       };
     }, {
-      scope: { dealerCode: normalized.dealerCode, auditId: normalized.auditId },
+      scope: { dealerCode: scopedSelection.dealerCode, auditId: scopedSelection.auditId },
       tags: ['report', 'reconciliation', 'scan', 'stock', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit', 'local-parts', 'complete-audit-pack']
     });
 
@@ -3764,6 +3839,85 @@ async function handleCompleteAuditPack(req, res) {
 }
 
 router.get('/invalid-scan-report', auth.requireAuth, handleInvalidScanReport);
+const HISTORICAL_AUDIT_COLUMNS = [
+  ['Part Number', 'partNumber'], ['Part Description', 'partDescription'],
+  ['Dealer Code', 'dealerCode'], ['Audit ID', 'auditId'], ['Bin Location', 'binLocations'],
+  ['Historical Inward Scanned Qty', 'actualInwardScannedQty'],
+  ['Historical Inward Value (Saved DLC)', 'actualInwardScannedDlcValue'],
+  ['Total Outward Qty', 'historicalOutwardQty'], ['Fitted Qty', 'fittedQty'],
+  ['Damage Qty', 'historicalDamageQty'], ['Current Physical Qty', 'physicalQty'],
+  ['Current Physical Value (DLC)', 'currentPhysicalStockValueDlc'], ['Last Scan Date', 'lastScanTime']
+].map(([header, key]) => ({ header, key, width: Math.max(18, Math.min(38, header.length + 4)) }));
+
+function historicalAuditRows(data) {
+  return (data.rows || []).map(row => ({ ...row,
+    historicalOutwardQty: Math.abs(Number(row.outwardQty || 0)),
+    historicalDamageQty: Math.abs(Number(row.damageQty || 0))
+  }));
+}
+
+router.get('/historical-audit-data', auth.requireAuth, async (req, res) => {
+  try {
+    if (!selectedDealerCode(req.query)) return requireDealerSelection(res);
+    const query = await reportModule.resolveReportAuditQuery({ ...req.query, showFullMasterWithZeroScan: '', includeFullMaster: '', reportDataMode: '' });
+    const data = await reportModule.buildPartwiseInventoryAuditReport(query);
+    const rows = historicalAuditRows(data);
+    const title = 'Historical Audit Data';
+    if (['excel', 'xlsx'].includes(req.query.format)) return sendExcel(res, title, rows, 'historical-audit-data', req.query);
+    if (req.query.format === 'pdf') return sendPdf(res, title, rows, 'historical-audit-data', req.query);
+    return res.json({ success: true, title, type: 'historical-audit-data', columns: HISTORICAL_AUDIT_COLUMNS,
+      rows, totalRows: rows.length, summary: data.summary,
+      message: 'Historical inward values use saved transaction DLC. Current physical stock reflects recorded movements.' });
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+});
+router.get('/new-part-identification', auth.requireAuth, async (req, res) => {
+  try {
+    if (!selectedDealerCode(req.query)) return requireDealerSelection(res);
+    const report = await newPartIdentification.buildReport(req.query, req.user);
+    const historyPart = normalizePartNumber(req.query.historyPart || '');
+    if (historyPart) {
+      const rows = report.history.get(historyPart) || [];
+      if (!report.rows.some(row => row.partNumber === historyPart)) return res.status(404).json({ success: false, message: 'Part is not in the selected report.' });
+      const verificationHistory = await ScanAuditLog.find({ dealerCode: selectedDealerCode(req.query), partNumber: historyPart,
+        scanId: report.auditId, action: { $in: ['NEW_PART_CONFIRMED', 'NEW_PART_REJECTED'] } }).sort({ timestamp: 1 }).lean();
+      return res.json({ success: true, type: 'new-part-identification-history', title: `Entry History — ${historyPart}`,
+        columns: [['Entry Time','entryDateTime'],['Transaction','transactionReference'],['Qty','quantity'],['Bin','binLocation'],['Source','entrySource'],['User ID','userId'],['Username','username'],['Excel Batch','uploadBatchId'],['Excel File','uploadFile']].map(([header,key]) => ({ header, key })),
+        rows, totalRows: rows.length,
+        verificationHistory: verificationHistory.map(item => ({ decision: item.action === 'NEW_PART_CONFIRMED' ? 'Confirmed' : 'Rejected',
+          reason: item.reason, userId: item.performedByUserId, username: item.performedByUsername, dateTime: item.timestamp })) });
+    }
+    const rows = report.rows.map(({ history, ...row }) => row);
+    const title = 'New Part Identification Report';
+    if (req.query.format === 'excel') return sendExcel(res, title, rows, 'new-part-identification', req.query);
+    if (req.query.format === 'pdf') return sendPdf(res, title, rows, 'new-part-identification', req.query);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 100));
+    return res.json({ success: true, type: 'new-part-identification', title, summary: report.summary,
+      columns: NEW_PART_IDENTIFICATION_COLUMNS.concat([{ header: 'Entry History', key: 'history' }, { header: 'Verify', key: 'verificationAction' }]),
+      rows: report.rows.slice((page - 1) * limit, page * limit), totalRows: report.rows.length,
+      message: report.rows.length ? '' : 'No potential new parts found. If no dealer stock is uploaded, parts remain Not Yet Checked.' });
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+});
+router.post('/new-part-identification/verify', auth.requireAuth, async (req, res) => {
+  try {
+    const dealerCode = selectedDealerCode(req.body || {});
+    const partNumber = normalizePartNumber(req.body?.partNumber || '');
+    const decision = upper(req.body?.decision);
+    const reason = clean(req.body?.reason);
+    if (!dealerCode || !partNumber || !['CONFIRMED','REJECTED'].includes(decision) || !reason) return res.status(400).json({ success: false, message: 'Dealer, part, decision and reason are required.' });
+    const report = await newPartIdentification.buildReport({ dealerCode }, req.user);
+    const target = report.rows.find(row => row.partNumber === partNumber && row.reconciliationStatus === 'Not Found');
+    if (!target) return res.status(409).json({ success: false, message: 'This part is not currently eligible for new-part verification.' });
+    if (target.verificationStatus.toUpperCase() === decision && target.verificationReason === reason) return res.json({ success: true, message: 'Decision already recorded.', status: decision });
+    await ScanAuditLog.create({ action: decision === 'CONFIRMED' ? 'NEW_PART_CONFIRMED' : 'NEW_PART_REJECTED',
+      dealerCode, partNumber, scanId: target.auditId, reason,
+      performedByUserId: String(req.user?.id || ''), performedByUsername: clean(req.user?.username),
+      performedByName: clean(req.user?.name), performedByRole: clean(req.user?.role),
+      oldData: { verificationStatus: target.verificationStatus, reconciliationStatus: target.reconciliationStatus },
+      newData: { verificationStatus: decision, auditId: target.auditId }, timestamp: new Date() });
+    return res.json({ success: true, message: 'Verification decision recorded.', status: decision });
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+});
 router.get('/wrong-not-found-master', auth.requireAuth, handleInvalidScanReport);
 router.get('/local-parts', auth.requireAuth, localPartsRoute.reportHandler);
 router.post('/download-complete-audit-pack', auth.requireAuth, handleCompleteAuditPack);

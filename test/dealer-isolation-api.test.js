@@ -25,8 +25,8 @@ test('authenticated APIs isolate pending scans, mobile totals and bin modificati
   t.after(() => originals.forEach(([model, method, original]) => { model[method] = original; }));
   const rows = ['D-A', 'D-B'].map(dealerCode => ({ _id: dealerCode, dealerCode, partNumber: 'SAME-PART', binCode: 'SAME-BIN', syncStatus: 'pending', isSynced: false }));
   const query = value => ({ lean: async () => value, sort() { return this; }, limit() { return this; }, select() { return this; } });
-  replace(User, 'findOne', filter => query({ _id: filter._id, username: filter._id, role: filter._id === 'super' ? 'super_admin' : filter._id === 'admin' ? 'admin' : 'mobile_user', dealerAccess: ['D-A'], approved: true, isActive: true }));
-  replace(Mapping, 'find', () => query([{ dealerId: 'D-A' }]));
+  replace(User, 'findOne', filter => query({ _id: filter._id, username: filter._id, role: filter._id === 'super' ? 'super_admin' : filter._id === 'admin' ? 'admin' : 'mobile_user', dealerAccess: filter._id === 'admin' ? ['D-A', 'D-B'] : ['D-A'], approved: true, isActive: true }));
+  replace(Mapping, 'find', filter => query(filter.userId === 'admin' ? [{ dealerId: 'D-A' }, { dealerId: 'D-B' }] : [{ dealerId: 'D-A' }]));
   replace(Dealer, 'findOne', filter => query(['D-A', 'D-B'].includes(filter.dealerCode) ? { _id: `primary-${filter.dealerCode}`, dealerCode: filter.dealerCode, active: true } : null));
   replace(Inventory, 'find', filter => query(rows.filter(row => matchesFilter(row, filter))));
   replace(Inventory, 'countDocuments', async filter => rows.filter(row => matchesFilter(row, filter)).length);
@@ -66,9 +66,9 @@ test('authenticated APIs isolate pending scans, mobile totals and bin modificati
     method, headers: { Authorization: `Bearer ${jwt.sign({ id: user }, process.env.JWT_SECRET || 'daksh_inventory_secret')}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined
   });
-  for (const suffix of ['', '?dealerCode=ALL', '?dealerCode=UNKNOWN']) {
-    assert.equal((await request(`/api/sync/pending${suffix}`)).status, 400);
-  }
+  assert.equal((await request('/api/sync/pending')).status, 400);
+  assert.equal((await request('/api/sync/pending?dealerCode=ALL')).status, 400);
+  assert.equal((await request('/api/sync/pending?dealerCode=UNKNOWN')).status, 403);
   assert.equal((await request('/api/sync/pending?dealerCode=D-B', 'mobile')).status, 403);
   for (const dealer of ['D-A', 'D-B']) {
     const response = await request(`/api/sync/pending?dealerCode=${dealer}`);
@@ -89,9 +89,10 @@ test('authenticated APIs isolate pending scans, mobile totals and bin modificati
     const response = await request(`/api/audit/OTHER-DEALER-AUDIT/${suffix}?dealerCode=D-A`, 'admin', 'POST', { status: 'ACTIVE', remark: 'test' });
     assert.equal(response.status, 404);
   }
-  const mixed = await request('/api/reports/probe?dealerCode=D-A', 'admin', 'POST', { filters: { dealerCode: 'D-B' } });
+  const mixed = await request('/api/reports/probe?dealerCode=D-A', 'super', 'POST', { filters: { dealerCode: 'D-B' } });
   assert.equal(mixed.status, 400);
-  const scoped = await request('/api/reports/probe?dealerCode=D-A', 'admin', 'POST', { filters: {} });
+  const scoped = await request('/api/reports/probe?dealerCode=D-A', 'super', 'POST', { filters: {} });
+  assert.equal(scoped.status, 200, await scoped.clone().text());
   const data = await scoped.json();
   assert.equal(data.dealer.id, 'primary-D-A');
   assert.equal(data.filters.dealerCode, 'D-A');

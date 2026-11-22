@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS quotations (
+  id TEXT PRIMARY KEY,
+  "quoteNumber" TEXT NOT NULL UNIQUE,
+  "dealerCode" TEXT NOT NULL,
+  "dealerName" TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  "quotationDate" TIMESTAMPTZ NOT NULL,
+  "validityDate" TIMESTAMPTZ NOT NULL,
+  "estimatedStockValue" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+  "auditFee" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  gst DOUBLE PRECISION NOT NULL DEFAULT 0,
+  total DOUBLE PRECISION NOT NULL DEFAULT 0,
+  "advanceAmount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  "createdBy" TEXT NOT NULL DEFAULT '',
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS quotations_dealer_code_idx ON quotations ("dealerCode");
+CREATE INDEX IF NOT EXISTS quotations_status_idx ON quotations (status);

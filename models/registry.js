@@ -80,6 +80,15 @@ function prepareScanAuditLog(data) {
   if (!data.timestamp) data.timestamp = new Date();
 }
 
+function prepareAuditCountEvent(data) {
+  uppercaseFields(data, ['dealerCode', 'partNumber', 'binLocation', 'eventType', 'countMode', 'userRole']);
+  const partNumber = normalizePartNumber(data.partNumber || '');
+  if (partNumber) data.partNumber = partNumber;
+  data.quantity = numberValue(data.quantity, 0);
+  data.dlcSnapshot = numberValue(data.dlcSnapshot, 0);
+  if (!data.timestamp) data.timestamp = new Date();
+}
+
 function prepareDealer(data) {
   uppercaseFields(data, ['dealerName', 'dealerCode', 'brand', 'location', 'auditName', 'auditorName', 'generalManager', 'spmName', 'currentAuditId']);
   lowercaseFields(data, ['auditorUsername']);
@@ -145,6 +154,10 @@ function prepareMasterCatalogue(data) {
   ].forEach((field) => {
     if (data[field] !== undefined && data[field] !== null) data[field] = cleanText(data[field]).toUpperCase();
   });
+  if (data.moq !== undefined && data.moq !== null && data.moq !== '') {
+    const moq = Number(String(data.moq).replace(/,/g, ''));
+    if (Number.isFinite(moq)) data.moq = moq;
+  }
   syncAliases(data, [['manufacturingYear', 'year']]);
   if (data.activeStatus === undefined) data.activeStatus = true;
   if (!data.uploadedAt) data.uploadedAt = new Date();
@@ -307,6 +320,7 @@ const scanIndexes = [
 
 module.exports = {
   Audit: model('Audit', 'audit', 'audits', { prepare: prepareAudit }),
+  AuditCountEvent: model('AuditCountEvent', 'auditCountEvent', 'audit_count_events', { prepare: prepareAuditCountEvent }),
   AuditLog: model('AuditLog', 'auditLog', 'auditlogs', { prepare: prepareCommonLog }),
   AuditRestoreLog: model('AuditRestoreLog', 'auditRestoreLog', 'auditrestorelogs', { prepare: prepareCommonLog }),
   Bin: model('Bin', 'bin', 'bins', { prepare: prepareBin, indexes: [[{ binCode: 1, dealerCode: 1 }, { unique: true }]] }),

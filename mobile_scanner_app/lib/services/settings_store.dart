@@ -26,6 +26,10 @@ class SettingsStore {
   static const _serverUrlKey = 'server_url';
   static const _serverIdKey = 'server_id';
   static const _serverHostnameKey = 'server_hostname';
+  static const _remoteServerUrlKey = 'remote_server_url';
+  static const _pairedLocalServerUrlKey = 'paired_local_server_url';
+  static const _pairedLocalTlsCertificateSha256Key =
+      'paired_local_tls_certificate_sha256';
   static const _pairingTokenKey = 'pairing_token';
   static const _pairingSessionKey = 'pairing_session';
   static const _deviceIdKey = 'device_id';
@@ -104,6 +108,28 @@ class SettingsStore {
     return prefs.getString(_serverHostnameKey) ?? '';
   }
 
+  Future<String> get remoteServerUrl async {
+    final prefs = await SharedPreferences.getInstance();
+    return normalizeRemoteServerUrl(prefs.getString(_remoteServerUrlKey) ?? '');
+  }
+
+  Future<String> get pairedLocalServerUrl async {
+    final prefs = await SharedPreferences.getInstance();
+    final url = normalizeServerUrl(prefs.getString(_pairedLocalServerUrlKey) ?? '');
+    return isLocalNetworkServerUrl(url) ? url : '';
+  }
+
+  Future<String> get pairedLocalTlsCertificateSha256 async {
+    final prefs = await SharedPreferences.getInstance();
+    final fingerprint =
+        (prefs.getString(_pairedLocalTlsCertificateSha256Key) ?? '')
+            .replaceAll(RegExp(r'[^a-fA-F0-9]'), '')
+            .toLowerCase();
+    return RegExp(r'^[a-f0-9]{64}$').hasMatch(fingerprint)
+        ? fingerprint
+        : '';
+  }
+
   Future<String> get pairingToken async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_pairingTokenKey) ?? '';
@@ -171,6 +197,7 @@ class SettingsStore {
     if (prefs.getString(_serverUrlKey) != url) {
       await prefs.remove(_serverIdKey);
       await prefs.remove(_serverHostnameKey);
+      await prefs.remove(_pairedLocalTlsCertificateSha256Key);
       await prefs.remove(_pairingTokenKey);
       await prefs.remove(_pairingSessionKey);
     }
@@ -181,6 +208,7 @@ class SettingsStore {
     required String url,
     String identity = '',
     String hostname = '',
+    String remoteUrl = '',
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await saveServerUrl(url);
@@ -190,17 +218,86 @@ class SettingsStore {
     if (hostname.trim().isNotEmpty) {
       await prefs.setString(_serverHostnameKey, hostname.trim());
     }
+    // Auto-discovery only knows the local Wi-Fi address. Keep a previously
+    // paired remote URL unless this call explicitly supplied a replacement.
+    if (remoteUrl.trim().isNotEmpty) await saveRemoteServerUrl(remoteUrl);
+  }
+
+  Future<void> saveRemoteServerUrl(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    final normalized = normalizeRemoteServerUrl(value);
+    if (normalized.isEmpty) {
+      await prefs.remove(_remoteServerUrlKey);
+    } else {
+      await prefs.setString(_remoteServerUrlKey, normalized);
+    }
   }
 
   Future<void> savePairingPayload(Map<String, dynamic> payload) async {
     final url = serverUrlFromPayload(payload);
     if (url.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final previousServerId = prefs.getString(_serverIdKey) ?? '';
+    final nextServerId = (payload['serverId'] ?? '').toString().trim();
+    final pairedRemoteUrl = (payload['remoteUrl'] ??
+            payload['remoteServerUrl'] ??
+            payload['publicUrl'] ??
+            '')
+        .toString();
+    final declaredLocalUrl = normalizeServerUrl(
+        (payload['lanUrl'] ?? payload['localServerUrl'] ?? '').toString());
+    // Legacy pairing QRs contained only `serverUrl`. If that value is a
+    // private address, it is still the QR-paired PC endpoint and must be
+    // retained for phone-hotspot login.
+    final pairedLocalUrl = isLocalNetworkServerUrl(declaredLocalUrl)
+        ? declaredLocalUrl
+        : isLocalNetworkServerUrl(url)
+            ? url
+            : declaredLocalUrl;
+    // A newly scanned local-only PC must not inherit the remote gateway of a
+    // previously paired server.
+    if (previousServerId.isNotEmpty &&
+        nextServerId.isNotEmpty &&
+        previousServerId != nextServerId) {
+      await saveRemoteServerUrl('');
+    }
+    if (isLocalNetworkServerUrl(pairedLocalUrl)) {
+      await prefs.setString(_pairedLocalServerUrlKey, pairedLocalUrl);
+      final certificateFingerprint =
+          (payload['localTlsCertificateSha256'] ?? '')
+              .toString()
+              .replaceAll(RegExp(r'[^a-fA-F0-9]'), '')
+              .toLowerCase();
+      if (RegExp(r'^[a-f0-9]{64}$').hasMatch(certificateFingerprint)) {
+        await prefs.setString(
+            _pairedLocalTlsCertificateSha256Key, certificateFingerprint);
+      } else {
+        await prefs.remove(_pairedLocalTlsCertificateSha256Key);
+      }
+    } else {
+      await prefs.remove(_pairedLocalServerUrlKey);
+      await prefs.remove(_pairedLocalTlsCertificateSha256Key);
+    }
     await saveDiscoveredServer(
       url: url,
-      identity: (payload['serverId'] ?? '').toString(),
+      identity: nextServerId,
       hostname: (payload['hostname'] ?? '').toString(),
+      remoteUrl: pairedRemoteUrl,
     );
-    final prefs = await SharedPreferences.getInstance();
+    // saveDiscoveredServer may replace the server URL and clears old pairing
+    // credentials. Store the new QR certificate pin only after that reset.
+    if (isLocalNetworkServerUrl(pairedLocalUrl)) {
+      final certificateFingerprint =
+          (payload['localTlsCertificateSha256'] ?? '')
+              .toString()
+              .replaceAll(RegExp(r'[^a-fA-F0-9]'), '')
+              .toLowerCase();
+      if (RegExp(r'^[a-f0-9]{64}$').hasMatch(certificateFingerprint)) {
+        await prefs.setString(
+            _pairedLocalTlsCertificateSha256Key, certificateFingerprint);
+      }
+    }
+    if (pairedRemoteUrl.trim().isEmpty) await saveRemoteServerUrl('');
     final token = (payload['authToken'] ?? payload['pairingToken'] ?? '')
         .toString()
         .trim();
@@ -286,6 +383,12 @@ class SettingsStore {
       return '';
     }
 
+    // Prefer the LAN endpoint while on Wi-Fi. The remote endpoint is stored
+    // separately and selected by ApiClient on cellular data.
+    final lan = firstUrl(['lanUrl', 'localServerUrl']);
+    if (lan.isNotEmpty && isLocalNetworkServerUrl(lan)) return lan;
+    final remote = firstUrl(['remoteUrl', 'remoteServerUrl', 'publicUrl']);
+    if (normalizeRemoteServerUrl(remote).isNotEmpty) return remote;
     final server = firstUrl([
       'serverUrl',
       'baseUrl',
@@ -297,8 +400,6 @@ class SettingsStore {
     // A cloud QR may also advertise the host's private address. Keep its public
     // URL; for a local QR, prefer the IP so Android need not resolve .local.
     if (server.isNotEmpty && !isLocalNetworkServerUrl(server)) return server;
-    final lan = firstUrl(['lanUrl']);
-    if (lan.isNotEmpty && isLocalNetworkServerUrl(lan)) return lan;
     return server.isNotEmpty ? server : firstUrl(['mdnsUrl']);
   }
 
@@ -334,5 +435,16 @@ class SettingsStore {
         (first == 172 && second >= 16 && second <= 31) ||
         (first == 192 && second == 168) ||
         (first == 169 && second == 254);
+  }
+
+  static String normalizeRemoteServerUrl(String value) {
+    final url = normalizeServerUrl(value);
+    final parsed = Uri.tryParse(url);
+    if (parsed == null ||
+        parsed.scheme.toLowerCase() != 'https' ||
+        parsed.host.isEmpty) {
+      return '';
+    }
+    return isLocalNetworkServerUrl(url) || isPhoneLocalhostUrl(url) ? '' : url;
   }
 }

@@ -1,6 +1,7 @@
 const express = require('express');
 const Bin = require('../models/Bin');
 const auth = require('./auth');
+const centralBins = require('../services/CentralBinService');
 
 const router = express.Router();
 
@@ -21,7 +22,7 @@ function isValidBinCode(value) {
   return binCode && !['NULL', 'UNDEFINED'].includes(binCode);
 }
 
-function publicBin(bin) {
+function publicBin(bin, availableQty = 0) {
   return {
     id: String(bin._id || ''),
     _id: String(bin._id || ''),
@@ -30,15 +31,16 @@ function publicBin(bin) {
     dealerCode: upper(bin.dealerCode),
     category: clean(bin.category),
     active: bin.active !== false,
+    availableQty: Number(availableQty || 0),
     createdAt: bin.createdAt,
     updatedAt: bin.updatedAt
   };
 }
 
-function compactBins(rows = []) {
+function compactBins(rows = [], stockByBin = new Map()) {
   const seen = new Set();
   return rows
-    .map(publicBin)
+    .map((bin) => publicBin(bin, stockByBin.get(upper(bin.binCode)) || 0))
     .filter((bin) => {
       if (!isValidBinCode(bin.binCode)) return false;
       const key = `${bin.dealerCode}:${bin.binCode}`;
@@ -54,22 +56,18 @@ function csvCell(value) {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-async function loadBins({ dealerCode, q }) {
-  const filter = {
-    dealerCode,
-    active: { $ne: false },
-    binCode: { $nin: [null, '', 'null', 'undefined', 'NULL', 'UNDEFINED'] }
-  };
-  if (q) {
-    const safeQ = escapeRegExp(q);
-    filter.$or = [
-      { binCode: { $regex: safeQ, $options: 'i' } },
-      { binName: { $regex: safeQ, $options: 'i' } },
-      { category: { $regex: safeQ, $options: 'i' } }
-    ];
-  }
-  const rows = await Bin.find(filter).sort({ binCode: 1 }).lean();
-  return compactBins(rows);
+async function loadBins({ dealerCode, q, includeHistory }) {
+  // Bin Master shows the same live ledger as every operational picker.  Old
+  // master rows are retained for audit history but are not presented as bins
+  // that operators can use.  Administrators can request historical rows when
+  // investigating a past transaction.
+  return reqIncludeHistory({ includeHistory })
+    ? centralBins.list(dealerCode, { q, includeInactive: true })
+    : centralBins.activeLedger(dealerCode, { q });
+}
+
+function reqIncludeHistory(input = {}) {
+  return String(input.includeHistory || '').toLowerCase() === 'true';
 }
 
 router.get('/', auth.requireAuth, async (req, res) => {
@@ -78,10 +76,10 @@ router.get('/', auth.requireAuth, async (req, res) => {
     if (!dealerCode) {
       return res.json({ success: true, bins: [], count: 0, message: 'Select dealer to view bins' });
     }
-    const bins = await loadBins({ dealerCode, q: clean(req.query.q) });
+    const { bins } = await loadBins({ dealerCode, q: clean(req.query.q), includeHistory: req.query.includeHistory });
     return res.json({ success: true, dealerCode, bins, count: bins.length });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -89,15 +87,15 @@ router.get('/export', auth.requireAuth, async (req, res) => {
   try {
     const dealerCode = upper(req.query.dealerCode);
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
-    const bins = await loadBins({ dealerCode, q: clean(req.query.q) });
-    const header = ['Dealer Code', 'Bin Code', 'Bin Name', 'Category', 'Active'];
-    const rows = bins.map((bin) => [bin.dealerCode, bin.binCode, bin.binName, bin.category, bin.active ? 'YES' : 'NO']);
+    const { bins } = await loadBins({ dealerCode, q: clean(req.query.q), includeHistory: req.query.includeHistory });
+    const header = ['Dealer Code', 'Bin Code', 'Bin Name', 'Category', 'Status', 'Available Stock'];
+    const rows = bins.map((bin) => [bin.dealerCode, bin.binCode, bin.binName, bin.category, bin.active ? 'ACTIVE' : 'INACTIVE', bin.availableQty]);
     const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="Bin_Master_${dealerCode}.csv"`);
     return res.send(csv);
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -108,22 +106,11 @@ router.post('/create', auth.requireAuth, auth.requireAdmin, async (req, res) => 
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
     if (!isValidBinCode(binCode)) return res.status(400).json({ success: false, message: 'Bin code is required' });
 
-    const bin = await Bin.findOneAndUpdate(
-      { dealerCode, binCode },
-      {
-        dealerCode,
-        binCode,
-        binName: clean(req.body.binName || req.body.name || binCode) || binCode,
-        category: clean(req.body.category),
-        active: req.body.active === undefined ? true : req.body.active !== false
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    ).lean();
-
+    const { bin } = await centralBins.create(dealerCode, binCode, req.body);
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     return res.json({ success: true, bin: publicBin(bin), message: 'Bin saved' });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -157,7 +144,9 @@ router.post('/bulk-create', auth.requireAuth, auth.requireAdmin, async (req, res
     const existingSet = new Set(existing.map((bin) => upper(bin.binCode)));
     const newBins = uniqueBins.filter((bin) => !existingSet.has(bin.binCode));
 
-    if (newBins.length) await Bin.insertMany(newBins, { ordered: false });
+    await require('../services/prisma').withDatabaseTransaction(async () => {
+      for (const bin of newBins) await centralBins.create(dealerCode, bin.binCode, bin);
+    });
 
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     return res.json({
@@ -170,7 +159,7 @@ router.post('/bulk-create', auth.requireAuth, auth.requireAdmin, async (req, res
       duplicates: uniqueBins.filter((bin) => existingSet.has(bin.binCode)).map((bin) => bin.binCode)
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -178,31 +167,12 @@ router.put('/:id', auth.requireAuth, auth.requireAdmin, async (req, res) => {
   try {
     const id = clean(req.params.id);
     if (!id) return res.status(400).json({ success: false, message: 'Invalid bin id' });
-    const existing = await Bin.findOne({ _id: id, dealerCode: req.activeDealerId });
-    if (!existing) return res.status(404).json({ success: false, message: 'Bin not found' });
-
-    const dealerCode = upper(req.body.dealerCode || existing.dealerCode);
-    const binCode = upper(req.body.binCode || existing.binCode);
-    if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
-    if (!isValidBinCode(binCode)) return res.status(400).json({ success: false, message: 'Bin code is required' });
-
-    const duplicate = await Bin.findOne({ _id: { $ne: id }, dealerCode, binCode }).lean();
-    if (duplicate) return res.status(409).json({ success: false, message: 'Bin already exists for this dealer' });
-
-    existing.dealerCode = dealerCode;
-    existing.binCode = binCode;
-    existing.binName = clean(req.body.binName || binCode) || binCode;
-    existing.category = clean(req.body.category);
-    existing.active = req.body.active === undefined ? existing.active !== false : req.body.active !== false;
-    const updated = await Bin.findOneAndUpdate({ _id: id, dealerCode: req.activeDealerId }, { $set: {
-      binCode: existing.binCode, binName: existing.binName, category: existing.category, active: existing.active
-    } }, { new: true });
-    if (!updated) return res.status(404).json({ success: false, message: 'Bin not found' });
-
+    const dealerCode = upper(req.activeDealerId || req.body.dealerCode);
+    const updated = await centralBins.update(id, dealerCode, req.body);
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     return res.json({ success: true, bin: publicBin(updated), message: 'Bin updated' });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -212,12 +182,12 @@ router.delete('/:id', auth.requireAuth, auth.requireAdmin, async (req, res) => {
     if (!id) return res.status(400).json({ success: false, message: 'Invalid bin id' });
     const bin = await Bin.findOne({ _id: id, dealerCode: req.activeDealerId }).lean();
     if (!bin) return res.status(404).json({ success: false, message: 'Bin not found' });
-    const deleted = await Bin.deleteOne({ _id: id, dealerCode: req.activeDealerId });
+    const deleted = await centralBins.removeMatching({ _id: id, dealerCode: req.activeDealerId });
     if (!deleted.deletedCount) return res.status(404).json({ success: false, message: 'Bin not found' });
     req.io.emit('master:update', { dealerCode: upper(bin.dealerCode), scope: 'bins' });
-    return res.json({ success: true, deletedCount: 1, bin: publicBin(bin), message: 'Bin deleted' });
+    return res.json({ success: true, ...deleted, bin: publicBin(bin), message: deleted.archivedCount ? 'Bin archived; historical records retained' : 'Empty bin deleted' });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 

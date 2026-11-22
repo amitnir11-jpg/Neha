@@ -18,20 +18,22 @@
       if (requestedView) document.documentElement.dataset.initialView = requestedView;
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261018-resizable-scan-reports-7">
+  <link rel="stylesheet" href="/style.css?v=20261110-print-labels-alignment-v2">
   <link rel="stylesheet" href="/variables.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/layout.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/components.css?v=20260714-app-layout-v1">
-  <link rel="stylesheet" href="/dashboard.css?v=20260720-enterprise-ui-v8">
+  <link rel="stylesheet" href="/dashboard.css?v=20261030-reconciliation-access-v10">
   <link rel="stylesheet" href="/professional-theme.css?v=20261009-source-bin-multiselect-v2">
   <link rel="stylesheet" href="/css/select-system.css?v=20261002-bin-select-all-v1">
-  <link rel="stylesheet" href="/horizontal-shell.css?v=20260908-enterprise-shell-v4">
+  <link rel="stylesheet" href="/horizontal-shell.css?v=20261102-compact-dashboard-v1">
   <link rel="stylesheet" href="/css/app-controls.css?v=20260908-enterprise-controls-v2">
-  <link rel="stylesheet" href="/dashboard-layout.css?v=20260928-dashboard-dealer-picker-v2">
+  <link rel="stylesheet" href="/dashboard-layout.css?v=20261121-reference-layout-v2">
   <link rel="stylesheet" href="/compact-layout.css?v=20260921-global-density-v2">
-  <link rel="stylesheet" href="/barcode-workspace.css?v=20261012-excel-stock-upload-v1">
+  <link rel="stylesheet" href="/barcode-workspace.css?v=20261109-part-field-width-v2">
   <link rel="stylesheet" href="/excel-stock-upload.css?v=20261019-review-v1">
   <link rel="stylesheet" href="/excel-upload-history.css?v=20261012-compact-v1">
+  <link rel="stylesheet" href="/dashboard-redesign.css?v=20261117-dashboard-v1">
+  <link rel="stylesheet" href="/device-control.css?v=20261118-device-control-v5">
 </head>
 <body class="app-booting">
   <script>
@@ -116,12 +118,13 @@
         <button class="side-link" data-view="reports" data-icon="reports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reports"></use></svg><span>Reports</span></button>
         <button class="side-link" data-view="binTransfer" data-icon="transfer"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-transfer"></use></svg><span>Bin Transfer</span></button>
         <button class="side-link" data-view="reconciliation" data-icon="reconcile"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reconcile"></use></svg><span>Reconciliation</span></button>
+        <button class="side-link admin-only" data-view="quotations" data-icon="reports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reports"></use></svg><span>Quotation Management</span></button>
         <button class="side-link" data-view="master" data-icon="master"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-master"></use></svg><span>Master Data</span></button>
         <button class="side-link" data-view="validator" data-icon="validator"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-validator"></use></svg><span>Validator</span></button>
-        <button class="side-link" data-view="qr" data-icon="qr"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-qr"></use></svg><span>QR / Barcode</span></button>
         <button class="side-link" data-view="devices" data-icon="devices"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-devices"></use></svg><span>Device Control</span></button>
         <button class="side-link" data-view="syncCenter" data-icon="sync"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg><span>Sync Report</span></button>
         <button class="side-link admin-only" data-view="archiveRestore" data-icon="archive"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-archive"></use></svg><span>Archive & Restore Center</span></button>
+        <button class="side-link super-admin-only" data-view="accessControl" data-user-control="true" data-icon="user"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-user"></use></svg><span>User Control</span></button>
       </nav>
       <div class="side-footer">
         <div class="side-active-card">
@@ -129,7 +132,7 @@
           <strong id="sideActiveAuditDealer">Checking...</strong>
           <span id="sideActiveAuditStatus">Checking...</span>
         </div>
-        <div class="side-version">Version 2.0.47</div>
+        <div class="side-version">Version 2.0.66</div>
       </div>
       <button id="sideResizeHandle" class="side-resize-handle" type="button" aria-label="Adjust menu width" title="Adjust menu width"></button>
     </aside>
@@ -169,12 +172,13 @@
       <section id="dashboard" class="view active dashboard-page dashboard-content daksh-dashboard-v2">
         <header class="dashboard-page-heading">
           <div class="dashboard-title-block">
-            <h2>Dashboard</h2>
+            <h1>Dashboard</h1>
             <p>Live overview of inventory audit</p>
           </div>
           <div class="dashboard-heading-controls">
             <label class="dashboard-audit-dealer-picker admin-only" for="dashboardAuditDealerSelect"><span>Dealer</span><select id="dashboardAuditDealerSelect" class="dealerSelect" aria-label="Select dealer for dashboard audit status"><option value="">Select Dealer</option></select></label>
             <label class="dashboard-date-filter" for="dashboardDateRange">
+              <span>Audit scope</span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v3M17 3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               <select id="dashboardDateRange" aria-label="Dashboard date range">
                 <option value="audit" selected>Current audit</option>
@@ -183,18 +187,20 @@
                 <option value="30d">Last 30 days</option>
               </select>
             </label>
+            <span id="dashboardScopeSummary" class="dashboard-scope-summary" role="status">Select a dealer</span>
             <button id="dashboardRefreshButton" class="dashboard-refresh-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg><span id="dashboardRefreshLabel">Refresh</span></button>
             <span id="dashboardPageStatus" class="dashboard-page-status is-checking"><i aria-hidden="true"></i><span id="dashboardPageStatusText">Checking system</span><small>Last Sync: <b id="homeLastSync">Not synced</b></small></span>
           </div>
         </header>
 
         <div class="dashboard-kpis enterprise-kpi-grid">
-          <article class="metric dashboard-kpi dashboard-kpi-qty"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-dashboard"></use></svg></span><div class="dashboard-kpi-copy"><span>Total Scan Qty</span><strong id="dashTotalScanQty">0</strong><small class="positive">Live audit count</small></div></article>
-          <article class="metric dashboard-kpi dashboard-kpi-inventory"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-master"></use></svg></span><div class="dashboard-kpi-copy"><span>Live Inventory</span><strong id="dashInventoryCount">0</strong><small class="positive">Current inventory</small></div></article>
-          <article class="metric dashboard-kpi dashboard-kpi-stock"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-master"></use></svg></span><div class="dashboard-kpi-copy"><span>Actual Stock Value</span><strong id="dashStockValueDlc">₹ 0.00</strong><small class="warning">Current audit value</small></div></article>
-          <article class="metric dashboard-kpi dashboard-kpi-damage"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-validator"></use></svg></span><div class="dashboard-kpi-copy"><span>Damage Count</span><strong id="dashDamage">0</strong><small>Current audit</small></div></article>
-          <article class="metric dashboard-kpi dashboard-kpi-duplicate"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reports"></use></svg></span><div class="dashboard-kpi-copy"><span>Duplicate Scans</span><strong id="dashDuplicates">0</strong><small class="negative">Review required</small></div></article>
-          <article class="metric dashboard-kpi dashboard-kpi-pending"><span class="dashboard-kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg></span><div class="dashboard-kpi-copy"><span>Pending Sync</span><strong id="dashboardPendingKpi">0</strong><small>Queue status</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-qty"><span class="dashboard-kpi-icon">▦</span><div class="dashboard-kpi-copy"><span>Total Parts</span><strong id="dashTotalParts">—</strong><small class="positive">Unique scanned parts · <b id="dashScanRows">0</b> scan rows</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-inventory"><span class="dashboard-kpi-icon">▥</span><div class="dashboard-kpi-copy"><span>Bins Active</span><strong id="dashActiveBins">—</strong><small>Bins with current stock</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-stock"><span class="dashboard-kpi-icon">₹</span><div class="dashboard-kpi-copy"><span>System Stock (DLC)</span><strong id="dashSystemStockDlc">₹ 0.00</strong><small>Uploaded dealer stock</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-damage"><span class="dashboard-kpi-icon">▣</span><div class="dashboard-kpi-copy"><span>Physical Stock (DLC)</span><strong id="dashStockValueDlc">₹ 0.00</strong><small>Current audit value</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-duplicate"><span class="dashboard-kpi-icon">⚖</span><div class="dashboard-kpi-copy"><span>Difference (DLC)</span><strong id="dashStockDifferenceDlc">₹ 0.00</strong><small id="dashStockDifferencePercent">—</small></div></article>
+          <article class="metric dashboard-kpi dashboard-kpi-pending"><span class="dashboard-kpi-icon">⚠</span><div class="dashboard-kpi-copy"><span>Open Exceptions</span><strong id="dashOpenExceptions">—</strong><small>Shortage and excess parts</small></div></article>
+          <span id="dashTotalScanQty" hidden>0</span><span id="dashInventoryCount" hidden>0</span><span id="dashDamage" hidden>0</span><span id="dashDuplicates" hidden>0</span><span id="dashboardPendingKpi" hidden>0</span>
           <span id="dashToday" hidden>0</span>
           <span id="dashMultiBinParts" hidden>0</span>
         </div>
@@ -210,11 +216,11 @@
                 <div><strong id="dashboardCompletionPercent">0%</strong><span>Completed</span></div>
               </div>
               <div class="dashboard-overview-legend dashboard-audit-legend">
-                <div class="dashboard-overview-item"><span class="dashboard-overview-dot live"></span><div><strong>Live Inventory</strong><span id="auditLiveInventory">0</span></div></div>
-                <div class="dashboard-overview-item"><span class="dashboard-overview-dot pending"></span><div><strong>Pending</strong><span id="auditPending">0</span></div></div>
-                <div class="dashboard-overview-item"><span class="dashboard-overview-dot failed"></span><div><strong>Failed</strong><span id="auditFailed">0</span></div></div>
-                <div class="dashboard-overview-item"><span class="dashboard-overview-dot connected"></span><div><strong>Connected Scanners</strong><span id="auditConnectedScanners">0</span></div></div>
-                <div class="dashboard-overview-item"><span class="dashboard-overview-dot offline"></span><div><strong>Offline Devices</strong><span id="auditOfflineDevices">0</span></div></div>
+                <div class="dashboard-overview-item"><span class="dashboard-overview-dot connected"></span><div><strong>Matched</strong><span id="auditMatched">—</span></div></div>
+                <div class="dashboard-overview-item"><span class="dashboard-overview-dot failed"></span><div><strong>Shortage</strong><span id="auditShortage">—</span></div></div>
+                <div class="dashboard-overview-item"><span class="dashboard-overview-dot live"></span><div><strong>Excess</strong><span id="auditExcess">—</span></div></div>
+                <div class="dashboard-overview-item"><span class="dashboard-overview-dot pending"></span><div><strong>Pending</strong><span id="auditPending">—</span></div></div>
+                <span id="auditLiveInventory" hidden>0</span><span id="auditFailed" hidden>0</span><span id="auditConnectedScanners" hidden>0</span><span id="auditOfflineDevices" hidden>0</span>
               </div>
             </div>
             <span class="dashboard-sync-state-values" hidden>
@@ -226,22 +232,16 @@
             <div class="card-head">
               <h2>Scan Type Distribution</h2>
             </div>
-            <div class="dashboard-distribution-list">
-              <div><strong>Inward</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionInwardBar"></i></span><em id="dashboardDistributionInward">0 (0%)</em></div>
-              <div><strong>Outward</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionOutwardBar"></i></span><em id="dashboardDistributionOutward">0 (0%)</em></div>
-              <div><strong>Manual</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionManualBar"></i></span><em id="dashboardDistributionManual">0 (0%)</em></div>
-              <div><strong>Damage</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionDamageBar"></i></span><em id="dashboardDistributionDamage">0 (0%)</em></div>
-              <div><strong>Fitted</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionFittedBar"></i></span><em id="dashboardDistributionFitted">0 (0%)</em></div>
-              <div><strong>Needs review</strong><span class="dashboard-distribution-track"><i id="dashboardDistributionNeedsReviewBar"></i></span><em id="dashboardDistributionNeedsReview">0 (0%)</em></div>
-            </div>
+            <div id="dashboardEntrySourceDistribution" class="dashboard-distribution-list" aria-live="polite"><p class="dashboard-data-note">Loading entry sources…</p></div>
           </section>
 
           <section class="card dashboard-value-card">
             <div class="card-head">
-              <h2>Stock Value Comparison</h2>
+              <h2>Stock Value Comparison (DLC)</h2>
               <span class="dashboard-value-legend"><i></i>System Value <i></i>Scanned Value</span>
             </div>
             <div class="dashboard-value-chart" aria-label="Stock value comparison">
+              <span id="dashboardStockProgress" class="dashboard-stock-progress" aria-live="polite">No system stock</span>
               <div class="dashboard-value-column system"><strong id="dashboardSystemValue">₹ 0.00</strong><span id="dashboardSystemValueBar" style="height: 0%"></span><small>System Value</small></div>
               <div class="dashboard-value-column scanned"><strong id="dashboardScannedValue">₹ 0.00</strong><span id="dashboardScannedValueBar" style="height: 0%"></span><small>Scanned Value</small></div>
             </div>
@@ -252,6 +252,12 @@
           </section>
 
         </div>
+
+        <section class="card dashboard-reconciliation-card" aria-labelledby="dashboardReconciliationTitle">
+          <div class="dashboard-reconciliation-head"><div><h2 id="dashboardReconciliationTitle">Stock Reconciliation Analysis</h2><p>Part-wise comparison for the selected dealer and audit</p></div><div class="dashboard-reconciliation-actions"><div class="dashboard-chart-toggle" role="group" aria-label="Analysis measure"><button id="dashboardAnalysisQuantity" type="button" aria-pressed="true">Quantity</button><button id="dashboardAnalysisValue" type="button" aria-pressed="false">₹ DLC Value</button></div><button id="dashboardViewReconciliation" type="button">View Full Report →</button></div></div>
+          <div id="dashboardReconciliationStatus" class="dashboard-data-note" role="status">Loading reconciliation…</div>
+          <div class="dashboard-reconciliation-content"><div id="dashboardReconciliationBars" class="dashboard-reconciliation-bars" aria-label="Reconciliation category chart"></div><div class="dashboard-reconciliation-summary"><h3>Summary</h3><div id="dashboardReconciliationSummary"></div></div></div>
+        </section>
 
         <div class="dashboard-bottom">
           <section class="card dashboard-card dashboard-stream-card recent-scans-card">
@@ -402,6 +408,11 @@
               <h2>Scan</h2>
               <div class="barcode-bin-state"><span id="barcodeBinReady" role="status" aria-live="polite">Select or scan Source Bin Location first.</span><span class="barcode-current-bin">Current Bin<strong id="barcodeCurrentBin">—</strong></span></div>
             </div>
+            <div id="firstReceiptNotice" class="first-receipt-notice" role="status" aria-live="polite" hidden>
+              <strong>First Recorded Inventory Receipt</strong>
+              <span id="firstReceiptDetail"></span>
+              <small id="firstReceiptReconciliation"></small>
+            </div>
             <ol class="barcode-workflow" aria-label="Scan workflow">
               <li><b>1</b><span><strong>Select Dealer</strong><small>Choose dealer for scan</small></span></li>
               <li id="barcodeBinStep"><b>2</b><span><strong>Select / Scan Source Bin Location</strong><small>Enter / Scan bin first <em>(Mandatory)</em></small></span></li>
@@ -441,12 +452,16 @@
                   <div id="regularPartEntryTab" class="manual-entry-tab-panel" role="tabpanel" aria-labelledby="regularPartTab">
                   <div class="barcode-manual-fields">
                     <label>Part Number <span class="required-mark">*</span><div class="suggest-wrap"><input form="barcodeScanForm" name="part" id="barcodePartNumber" class="partSuggestInput" autocomplete="off" placeholder="Enter part number"><div class="suggest-menu"></div></div></label>
-                    <label>Quantity <span class="required-mark">*</span><input form="barcodeScanForm" name="qty" type="number" min="0.001" step="any" value="1" required></label>
+                    <label>Quantity <span class="required-mark">*</span><input form="barcodeScanForm" name="qty" type="number" min="1" step="1" value="1" required></label>
+                    <label>MOQ<input form="barcodeScanForm" name="moq" id="barcodePartMoq" type="number" readonly aria-readonly="true" aria-describedby="barcodeMoqHint" placeholder="—"></label>
                     <label>Regd No<input form="barcodeScanForm" name="regdNo" autocomplete="off" placeholder="Enter Regd No"></label>
                     <label>Job Card No<input form="barcodeScanForm" name="jobCardNo" autocomplete="off" placeholder="Enter Job Card No"></label>
+                  </div>
+                  <div class="barcode-manual-actions">
                     <button id="saveBarcodeManualScan" class="btn primary" type="button" form="barcodeScanForm">Save Manual Scan</button>
                     <button id="clearBarcodeManualEntry" class="btn light" type="button">Clear</button>
                   </div>
+                  <small id="barcodeMoqHint" class="muted">MOQ is auto-fetched from Part Master. Quantity can be changed manually before saving.</small>
                   <small id="barcodePartLocationStatus" class="muted" aria-live="polite"></small>
                   <div class="barcode-details-title"><strong>Part Details</strong> <span>(Auto-filled after scan or part entry)</span></div>
                   <div class="barcode-part-details">
@@ -555,9 +570,11 @@
               <option value="movement_wise_stock_analysis">Movement Wise Stock Analysis Report</option>
               <option value="damage">Damage Report</option>
               <option value="category-wise-variance-summary">Category Wise Variance Summary</option>
-              <option value="partwise-inventory-audit">Partwise Inventory Audit Report</option>
+              <option value="partwise-inventory-audit">Part Inventory Audit Report</option>
+              <option value="historical-audit-data">Historical Audit Data</option>
               <option value="parts-inventory-refresh-template">Part Inventory Refresh Template</option>
               <option value="local-parts">Local Parts Report</option>
+              <option value="new-part-identification">New Part Identification Report</option>
             </select></label>
             <label class="hidden" data-report-filter-key="dealerName">Dealer Name<input name="dealerName" placeholder="Dealer Name"></label>
             <label data-report-filter-key="dealer">Dealer Code<select name="dealerCode" class="dealerSelect"></select></label>
@@ -587,6 +604,9 @@
             <label data-report-filter-key="entryMode">Entry Mode<input name="entryMode" placeholder="Mobile / Barcode / Manual / Web"></label>
             <label class="hidden" data-report-filter-key="entryChannel">Entry Channel<input name="entryChannel" placeholder="Mobile / Web / Scanner"></label>
             <label class="hidden" data-report-filter-key="entrySource">Entry Source<input name="entrySource" placeholder="Source"></label>
+            <label class="hidden" data-report-filter-key="newPartSource">Entry Source<select name="newPartSource"><option value="">All Sources</option><option>Barcode</option><option>Manual</option><option>Excel</option><option>Unknown</option></select></label>
+            <label class="hidden" data-report-filter-key="verificationStatus">Verification<select name="verificationStatus"><option value="">All Statuses</option><option>Pending</option><option>Confirmed</option><option>Rejected</option></select></label>
+            <label class="hidden" data-report-filter-key="comparisonScope">Compare Against<select name="comparisonScope"><option value="current">Current Audit</option><option value="historical">All Historical Uploads (Super Admin)</option></select></label>
             <label class="toggle hidden" data-report-filter-key="scanModeOptions"><input name="showScannedPartsOnly" type="checkbox">Scanned Parts Only</label>
             <label class="toggle hidden" data-report-filter-key="scanModeOptions"><input name="showFullMasterWithZeroScan" type="checkbox">Full Master With Zero Scan</label>
           </form>
@@ -670,6 +690,12 @@
               <tbody id="reportRows"></tbody>
             </table>
           </div>
+          <div id="newPartHistoryPanel" class="card new-part-history-panel" hidden>
+            <div class="card-head"><h3 id="newPartHistoryTitle">Entry History</h3><button id="newPartHistoryClose" class="btn light" type="button">Close</button></div>
+            <p>Each accepted inward transaction is retained with its original timestamp and user attribution.</p>
+            <div class="table-wrap"><table><thead id="newPartHistoryHead"></thead><tbody id="newPartHistoryRows"></tbody></table></div>
+            <div id="newPartVerificationHistory"></div>
+          </div>
         </section>
       </section>
 
@@ -677,8 +703,8 @@
         <div class="toolbar"><button id="refreshBinTransferBtn" class="btn light" type="button">Refresh</button></div>
         <div class="master-tabs" role="tablist" aria-label="Bin Transfer modes">
           <button class="bin-transfer-tab active" type="button" role="tab" aria-selected="true" aria-controls="binTransferMainTab" data-bin-transfer-tab="binTransferMainTab">Bin Transfer</button>
-          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binLabelPrintTab" data-bin-transfer-tab="binLabelPrintTab">Print Bin Label</button>
-          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binSequenceTab" data-bin-transfer-tab="binSequenceTab">Bin Master / Sequence Creation</button>
+          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binSequenceTab" data-bin-transfer-tab="binSequenceTab">Bin Master</button>
+          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binLabelPrintTab" data-bin-transfer-tab="binLabelPrintTab">Print Labels</button>
           <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binTransferHistoryTab" data-bin-transfer-tab="binTransferHistoryTab">Transfer History</button>
         </div>
 
@@ -687,11 +713,12 @@
             <div class="card-head">
               <h2>Bin Transfer</h2>
               <div class="actions">
+                <button id="binTransferCreateDestinationBtn" class="btn primary" type="button">Create New Bin</button>
                 <button id="binTransferSelectAllBtn" class="btn light" type="button">Select All</button>
                 <button id="binTransferClearSelectionBtn" class="btn light" type="button">Clear Selection</button>
                 <button id="binTransferDeleteSelectedBtn" class="btn danger admin-only" type="button">Delete Selected Parts</button>
                 <button id="binTransferDeleteBinBtn" class="btn danger admin-only" type="button">Delete This Bin</button>
-                <button id="openBinLabelPrintBtn" class="btn primary" type="button">Print Bin Label</button>
+                <button id="openBinLabelPrintBtn" class="btn primary" type="button">Print Labels</button>
                 <button id="binTransferExportPartsBtn" class="btn light" type="button">Export Excel</button>
               </div>
             </div>
@@ -725,73 +752,48 @@
                   <col style="width:110px">
                 </colgroup>
                 <thead><tr><th><input id="binTransferSelectAll" type="checkbox"></th><th>Part Number</th><th>Part Description</th><th>Product Category</th><th>Current Bin</th><th>Transfer To Bin</th><th>Available Qty</th><th>Transfer Qty</th><th>Dealer Code</th><th>Status</th></tr></thead>
-                <tbody id="binTransferPartsRows"></tbody>
+                <tbody id="binTransferPartsRows" data-unsaved-work="true"></tbody>
               </table>
             </div>
           </section>
         </section>
 
         <section id="binLabelPrintTab" class="bin-transfer-panel" role="tabpanel" hidden>
-          <section class="card">
-            <div class="card-head">
-              <h2>Print Bin Label</h2>
-              <div class="actions">
-                <button id="binLabelLoadBinsBtn" class="btn light" type="button">Load Bins</button>
-                <button id="binLabelLoadPartsBtn" class="btn primary" type="button">Show Parts</button>
-                <button id="binLabelPreviewBtn" class="btn light" type="button">Preview</button>
-                <button id="binLabelPrintBtn" class="btn primary" type="button">Print Selected Labels</button>
-                <button id="binLabelLogExportBtn" class="btn light" type="button">Export Print Log</button>
+          <div class="print-labels-workspace">
+            <section class="card print-labels-form-card">
+              <div class="card-head"><div><h2>Generate Labels</h2><p class="muted">Choose a process, then generate matching text or QR labels.</p></div></div>
+              <div class="grid-form print-label-fields">
+                <label>Process <span class="required-mark">*</span><select id="plainBinLabelMode"><option value="single">Single Bin Location</option><option value="bulk">Multiple Bin Locations</option><option value="bin-part">Bin Location + Manual Part Numbers</option><option value="bin-auto-parts">Selected Bin + Available Parts</option></select></label>
+                <label>Label Output <span class="required-mark">*</span><select id="plainBinOutputMode"><option value="plain">Bin + Part Text Label</option><option value="part-bin-qr">QR + Bin + Part Number</option></select></label>
+                <label>Dealer <span class="required-mark">*</span><select id="plainBinDealer" class="dealerSelect"><option value="">Select dealer</option></select></label>
+                <label data-print-mode="single bulk bin-part bin-auto-parts">Select Bin <span class="required-mark">*</span>
+                  <div class="plain-bin-multi-select" id="plainBinSelectControl">
+                    <button id="plainBinSelectButton" class="plain-bin-multi-button" type="button"><span class="ds-select-label">Select bin location(s)</span><svg class="ds-select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg></button>
+                    <div id="plainBinSelectPanel" class="plain-bin-multi-panel" hidden></div>
+                  </div><select id="plainBinSelect" multiple hidden></select>
+                </label>
+                <p id="plainBinQrHint" class="plain-bin-output-hint muted">Text labels show the bin location and its selected parts.</p>
+                <div class="plain-bin-selected-field" data-print-mode="single bulk bin-part bin-auto-parts"><span>Selected Bins</span><div id="plainBinSelectedList" class="plain-bin-selected-list"></div></div>
+                <label data-print-mode="bulk">Bulk From<input id="plainBinRangeFrom" placeholder="A1B1"></label>
+                <label data-print-mode="bulk">Bulk To<input id="plainBinRangeTo" placeholder="A1B10"></label>
+                <label class="span-3" data-print-mode="bin-part">Part Numbers<textarea id="plainBinParts" rows="3" placeholder="30510ACK000995 / 30510AAE30099S"></textarea><small class="muted">Separate part numbers by comma, slash, or a new line.</small></label>
+                <label class="span-3" data-print-mode="bulk">Bulk Locations / Bin + Parts<textarea id="plainBulkBinLocations" rows="4" placeholder="CTR03N&#10;CTR03M&#10;CTR03L 30510ACK000995 / 30510AAE30099S"></textarea></label>
               </div>
-            </div>
-            <form id="binLabelForm" class="filter-grid compact-filter">
-              <label>Dealer Code<select name="dealerCode" id="binLabelDealer" class="dealerSelect bin-transfer-dealer bin-transfer-print-label-dealer"></select></label>
-              <label class="bin-label-bin-field">Select Bins
-                <div class="bin-label-multi-select" id="binLabelBinsControl">
-                  <button id="binLabelBinsButton" class="bin-label-multi-button" type="button"><span class="ds-select-label">Select Bin(s)</span><svg class="ds-select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg></button>
-                  <div id="binLabelBinsPanel" class="bin-label-multi-panel" hidden></div>
-                </div>
-                <select name="bins" id="binLabelBins" multiple hidden></select>
-              </label>
-              <label>Label Width (mm)<input name="labelWidthMm" id="binLabelWidth" type="number" min="20" max="210" value="70"></label>
-              <label>Label Height (mm)<input name="labelHeightMm" id="binLabelHeight" type="number" min="12" max="140" value="28"></label>
-              <label>QR Code Size (mm)<input name="qrSizeMm" id="binLabelQrSize" type="number" min="8" max="90" value="20"></label>
-              <label>Part Font Size<input name="partFontSize" id="binLabelPartFont" type="number" min="6" max="32" value="12"></label>
-              <label>Bin Font Size<input name="binFontSize" id="binLabelBinFont" type="number" min="6" max="24" value="18"></label>
-              <label>Text Darkness<select name="boldText" id="binLabelBold"><option value="true">Dark / Bold</option><option value="false">Normal</option></select></label>
-              <label>Printing Area<select name="printArea" id="binLabelPrintAreaMode"><option value="full">Full label</option><option value="custom">Custom area</option></select></label>
-              <label>Copies<input name="copies" id="binLabelCopies" type="number" min="1" max="100" value="1"></label>
-            </form>
-            <div id="binLabelMessage" class="form-message">Select Dealer Code and bin(s), then click Show Parts.</div>
-          </section>
-
-          <section class="card">
-            <div class="card-head">
-              <h2>Parts Available In Selected Bins</h2>
-              <div class="actions">
-                <span id="binLabelPartsCount" class="muted">0 parts</span>
-                <button id="binLabelSelectAllPartsBtn" class="btn light" type="button">Select All</button>
-                <button id="binLabelClearPartsBtn" class="btn light" type="button">Clear</button>
-              </div>
-            </div>
-            <div class="grid-form compact bin-label-part-filter">
-              <label>Search Part Number<input id="binLabelPartSearch" placeholder="Search selected bin parts"></label>
-            </div>
-            <div class="table-wrap">
-              <table class="bin-label-parts-table">
-                <thead><tr><th><input id="binLabelSelectAllParts" type="checkbox"></th><th>Bin Number</th><th>Part Number</th><th>Part Description</th><th>Available Qty</th></tr></thead>
-                <tbody id="binLabelPartsRows"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-head">
-              <h2>Label Preview</h2>
-              <span id="binLabelPreviewCount" class="muted">0 labels</span>
-            </div>
-            <div id="binLabelPreviewArea" class="bin-label-preview-area"></div>
-            <div id="binLabelPrintArea" class="bin-label-print-area"></div>
-          </section>
+              <p id="plainBinModeHint" class="form-message">Select a dealer and bin location to begin.</p>
+              <details id="plainBinAdvancedSettings" class="print-label-advanced"><summary>Advanced Settings</summary><div class="grid-form three print-grid">
+                <label>Paper Size<select id="plainBinPaperSize"><option value="a4">A4</option><option value="a5">A5</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="custom">Custom</option></select></label>
+                <label>Orientation<select id="plainBinOrientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+                <label>Columns<input id="plainBinColumns" type="number" min="1" max="5" value="3"></label>
+                <label>Custom Width mm<input id="plainBinPaperWidth" type="number" min="40" value="210"></label><label>Custom Height mm<input id="plainBinPaperHeight" type="number" min="40" value="297"></label>
+                <label>Label Width mm<input id="plainBinLabelWidth" type="number" min="30" max="90" value="62"></label><label>Label Height mm<input id="plainBinLabelHeight" type="number" min="12" max="80" value="24"></label>
+                <label>Margin mm<input id="plainBinMarginMm" type="number" min="2" max="40" value="8"></label><label>Gap mm<input id="plainBinGapMm" type="number" min="0" max="30" value="4"></label>
+                <label>Max Parts<input id="plainBinMaxParts" type="number" min="1" max="40" value="8"></label><label>Bin Font<input id="plainBinFontSize" type="number" min="6" max="24" value="10"></label><label>Part Font<input id="plainPartFontSize" type="number" min="5" max="20" value="8"></label>
+              </div></details>
+              <div class="actions print-label-actions"><button id="plainLoadBinsBtn" class="btn light" type="button">Load Bins</button><button id="plainShowBinsBtn" class="btn light" type="button">Show Bins</button><button id="plainBinRangeBtn" class="btn light" type="button" data-print-mode="bulk">Add Bulk Range</button><button id="plainBinLabelPdfBtn" class="btn primary" type="button">Generate &amp; Download PDF</button></div>
+            </section>
+            <aside class="card print-label-preview-card"><div class="card-head"><div><h2>Live Label Preview</h2><p id="plainBinPreviewStatus" class="muted">Enter label details to preview.</p></div><span id="plainBinPreviewCount" class="muted">0 labels</span></div><div id="plainBinPreview" class="plain-bin-preview" aria-live="polite"><p class="muted">The first generated label will appear here.</p></div></aside>
+          </div>
+          <section id="plainBinShowPanel" class="card" hidden><div class="card-head"><h2>Bin Location List</h2><span id="plainBinShowCount" class="muted">0 bin locations</span></div><div class="table-wrap"><table class="plain-bin-list-table"><thead><tr><th>Bin Location</th><th>Dealer</th><th>Category</th><th>Status</th></tr></thead><tbody id="plainBinShowRows"><tr><td colspan="4" class="muted">Click Show Bins to load bin locations.</td></tr></tbody></table></div></section>
         </section>
 
         <section id="binSequenceTab" class="bin-transfer-panel" role="tabpanel" hidden>
@@ -862,6 +864,7 @@
       </section>
 
       <section id="reconciliation" class="view">
+        <p id="reconciliationAccessMessage" class="form-message hidden" role="status">No reconciliation functions are permitted for this account.</p>
         <div class="recon-tabs" role="tablist" aria-label="Reconciliation sections">
           <button class="recon-tab" type="button" role="tab" aria-selected="false" aria-controls="reconSummaryTab" data-recon-tab="reconSummaryTab">Final Summary</button>
         </div>
@@ -1042,9 +1045,9 @@
                       <details id="catalogueColumnsDetails" class="catalogue-columns-reference">
                         <summary>ⓘ View Required Columns</summary>
                         <div class="catalogue-columns-wrap"><table class="catalogue-columns-table"><thead><tr><th>Column Name</th><th>Accepted Headers</th><th>Required</th><th>Description</th></tr></thead><tbody id="catalogueRequiredColumnsBody"><tr><td colspan="4" class="muted">Loading...</td></tr></tbody></table></div>
-                        <p class="catalogue-columns-note">Download the template first. MRP/DLC update files need Part Number, MRP and DLP.</p>
+                        <p class="catalogue-columns-note">MOQ is locked from application edits. Download the template first. MRP/DLC update files need Part Number and MRP/DLP.</p>
                       </details>
-                      <p class="muted">Catalogue uploads update master prices. Saved audit prices remain unchanged until explicitly refreshed.</p>
+                      <p class="muted">Catalogue uploads update Part Master data. Saved audit prices remain unchanged until explicitly refreshed.</p>
                       <div id="catalogueUploadProgress" class="catalogue-upload-progress loading" hidden aria-live="polite" aria-busy="false"><div class="catalogue-upload-progress-head"><span class="catalogue-upload-spinner" aria-hidden="true"></span><strong id="catalogueUploadProgressLabel">Upload in progress...</strong><span id="catalogueUploadProgressPercent" class="catalogue-upload-progress-percent">0%</span></div><div class="catalogue-upload-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Upload progress"><span id="catalogueUploadProgressBarFill" class="catalogue-upload-progress-bar-fill"></span></div><div id="catalogueUploadProgressText" class="catalogue-upload-progress-text muted"></div></div>
                       <div id="catalogueUploadMessage" class="form-message" hidden></div>
                     </div>
@@ -1071,8 +1074,8 @@
                 <th><button class="part-sort" data-sort="productCategory">Category ↕</button></th><th><button class="part-sort" data-sort="productGroup">Product Group ↕</button></th>
                 <th><button class="part-sort" data-sort="model">Model ↕</button></th><th><button class="part-sort" data-sort="year">Year ↕</button></th>
                 <th><button class="part-sort" data-sort="mrp">MRP (₹) ↕</button></th><th><button class="part-sort" data-sort="dlc">DLC (₹) ↕</button></th>
-                <th><button class="part-sort" data-sort="updatedAt">Last Updated ↕</button></th><th>Actions</th>
-              </tr></thead><tbody id="partMasterRows"><tr><td colspan="12" class="muted">Loading Part Master...</td></tr></tbody></table></div>
+                <th><button class="part-sort" data-sort="moq">MOQ ↕</button></th><th><button class="part-sort" data-sort="updatedAt">Last Updated ↕</button></th><th>Actions</th>
+              </tr></thead><tbody id="partMasterRows"><tr><td colspan="13" class="muted">Loading Part Master...</td></tr></tbody></table></div>
               <div class="part-list-footer"><label>Show <select id="partPageSize"><option>10</option><option>25</option><option>50</option><option>100</option></select> entries per page</label><div class="part-pagination"><button id="partPrevPageBtn" class="btn light" type="button">Previous</button><span id="partPageButtons"></span><button id="partNextPageBtn" class="btn light" type="button">Next</button></div></div>
               <span id="partPageInfo" class="sr-only" aria-live="polite"></span><div id="partSearchMessage" class="sr-only" role="status" aria-live="polite"></div>
             </section>
@@ -1086,7 +1089,7 @@
                   <label>Category<input name="category"></label><label>Product Group<input name="productGroup"></label>
                   <label>Model<input name="model"></label><label>Year<input name="year"></label>
                   <label>MRP (₹)<input name="mrp" type="number" min="0" step="0.01"></label><label>DLC (₹)<input name="dlc" type="number" min="0" step="0.01"></label>
-                  <div class="part-entry-actions"><button id="cancelPartEditBtn" class="btn light" type="button" hidden>Cancel</button><button id="savePartBtn" class="btn primary" type="submit">Save Part</button></div>
+                  <label>MOQ<input name="moq" type="number" min="0" step="1" readonly aria-readonly="true" title="MOQ is locked and cannot be changed in the application."></label><div class="part-entry-actions"><button id="cancelPartEditBtn" class="btn light" type="button" hidden>Cancel</button><button id="savePartBtn" class="btn primary" type="submit">Save Part</button></div>
                 </form>
               </section>
               <section id="auditPriceRefreshCard" class="card part-bottom-card audit-price-card">
@@ -1181,12 +1184,15 @@
                   <thead>
                     <tr>
                       <th>Name</th>
-                      <th>Username</th>
+                      <th>User ID</th>
                       <th>Registered Email</th>
                       <th>Role</th>
                       <th>Dealer Access</th>
                       <th>Approved</th>
                       <th>Active</th>
+                      <th>Session Status</th>
+                      <th>Last Activity</th>
+                      <th>Device</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -1318,10 +1324,65 @@
                 <span id="smartBinSettingsStatus" class="muted smart-bin-settings-status">ON · Reason required</span>
               </div>
               <p class="muted smart-bin-settings-note">This affects interactive scan confirmations only. Default: ON, multiple locations allowed, with reason required.</p>
+              <h3>System Settings - Session Recovery</h3>
+              <div class="toolbar session-recovery-settings super-admin-only">
+                <label class="toggle"><input id="sessionRecoveryEnabled" type="checkbox" checked disabled>Automatic Session Recovery</label>
+                <label>Heartbeat Interval
+                  <select id="sessionHeartbeatInterval">
+                    <option value="5">5 seconds</option>
+                    <option value="10">10 seconds</option>
+                    <option value="15">15 seconds</option>
+                    <option value="20">20 seconds</option>
+                    <option value="30">30 seconds</option>
+                    <option value="60">60 seconds</option>
+                  </select>
+                </label>
+                <label>Session Expiry Timeout
+                  <select id="sessionExpiryTimeout">
+                    <option value="60">60 seconds</option>
+                    <option value="90">90 seconds</option>
+                    <option value="120">120 seconds</option>
+                    <option value="180">180 seconds</option>
+                    <option value="300">5 minutes</option>
+                    <option value="600">10 minutes</option>
+                    <option value="1800">30 minutes</option>
+                    <option value="3600">60 minutes</option>
+                  </select>
+                </label>
+                <label class="toggle"><input id="sessionActivityMonitoring" type="checkbox" checked disabled>Session Activity Monitoring</label>
+                <span id="sessionSettingsStatus" class="muted" role="status" aria-live="polite">Automatic recovery enabled · 15 second heartbeat · 60 second timeout</span>
+              </div>
+              <p class="muted smart-bin-settings-note super-admin-only">Sessions expire after inactivity. Browser-close notices are best-effort; page refresh does not end a session.</p>
             </section>
           </section>
 
         </div>
+      </section>
+
+      <section id="accessControl" class="view super-admin-only">
+        <header class="card-head"><div><h2>User Control</h2><p class="muted">Manage role, report, dealer, and audit permissions.</p></div><span class="status-pill success">Super Admin only</span></header>
+        <p id="accessControlMessage" class="form-message" role="status"></p>
+        <div class="subtabs access-control-tabs" role="tablist" aria-label="User Control sections">
+          <button class="subtab active" data-access-tab="permissions" type="button">User Permissions</button>
+          <button class="subtab" data-access-tab="reports" type="button">Report Permissions</button>
+          <button class="subtab" data-access-tab="assignments" type="button">Dealer &amp; Audit Access</button>
+          <button class="subtab" data-access-tab="visibility" type="button">Tab Visibility</button>
+          <button class="subtab" data-access-tab="roles" type="button">Role Management</button>
+          <button class="subtab" data-access-tab="logs" type="button">Security Logs</button>
+        </div>
+        <section class="card access-panel" data-access-panel="permissions">
+          <div class="card-head"><div><h3>Module &amp; Function Permissions</h3><p class="muted">Select a role or user, then save permission changes.</p></div>
+            <div class="actions"><select id="accessRoleSelect"><option value="admin">Admin</option><option value="audit_user">Audit User</option><option value="mobile_user">Mobile User</option></select><select id="accessUserSelect"><option value="">Role default</option></select><button id="accessExpandAll" class="btn light" type="button">Expand All</button><button id="accessCollapseAll" class="btn light" type="button">Collapse All</button><button id="accessSelectAll" class="btn light" type="button">Select All</button><button id="accessDeselectAll" class="btn light" type="button">Deselect All</button><button id="accessReset" class="btn light" type="button">Reset to Role Default</button><button id="accessPreview" class="btn light" type="button">Preview as User</button><button id="accessSavePolicy" class="btn primary" type="button">Save Changes</button></div>
+          </div>
+          <input id="accessSearch" type="search" placeholder="Search module, function or report">
+          <div id="accessPreviewResult" class="access-preview-result hidden" aria-live="polite"></div>
+          <div class="table-wrap"><table><thead><tr><th>Module / Function</th><th>Show</th><th>View</th><th>Create</th><th>Edit</th><th>Delete</th><th>Import</th><th>Export</th><th>Print</th><th>Approve</th><th>Price</th></tr></thead><tbody id="accessPermissionRows"></tbody></table></div>
+        </section>
+        <section class="card access-panel hidden" data-access-panel="reports"><div class="card-head"><h3>Report Permissions</h3></div><div id="accessReportList" class="table-wrap"></div></section>
+        <section class="card access-panel hidden" data-access-panel="assignments"><div class="card-head"><h3>Dealer &amp; Audit Assignment</h3><button id="accessRefreshAssignments" class="btn light" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>User</th><th>Role</th><th>Dealer</th><th>Audit Session</th><th>Status</th></tr></thead><tbody id="accessAssignmentRows"></tbody></table></div></section>
+        <section class="card access-panel hidden" data-access-panel="visibility"><h3>Tab Visibility</h3><div id="accessTabList"></div></section>
+        <section class="card access-panel hidden" data-access-panel="roles"><h3>Role Management</h3><div class="table-wrap"><table><thead><tr><th>Role</th><th>Assigned Users</th><th>Access Control</th></tr></thead><tbody id="accessRoleRows"></tbody></table></div></section>
+        <section class="card access-panel hidden" data-access-panel="logs"><div class="card-head"><h3>Security Logs</h3><button id="accessRefreshLogs" class="btn light" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>User</th><th>Role</th><th>Action</th><th>Resource</th><th>Dealer / Audit</th></tr></thead><tbody id="accessLogRows"></tbody></table></div></section>
       </section>
 
       <section id="validator" class="view">
@@ -1379,126 +1440,24 @@
         </div>
       </div>
 
-      <section id="qr" class="view">
-        <section class="card">
-          <div class="card-head"><h2>QR / Barcode Tools - Bulk Bin Print</h2></div>
-          <div class="grid-form three print-grid">
-            <label>Process<select id="plainBinLabelMode"><option value="single">Single Bin Location</option><option value="bulk">Multiple Bin Locations</option><option value="bin-part">Bin Location + Manual Part Numbers</option><option value="bin-auto-parts">Selected Bin + Available Parts</option></select></label>
-            <label>Dealer<select id="plainBinDealer" class="dealerSelect"><option value="">Select dealer</option></select></label>
-            <label>Select Bin
-              <div class="plain-bin-multi-select" id="plainBinSelectControl">
-                <button id="plainBinSelectButton" class="plain-bin-multi-button" type="button"><span class="ds-select-label">Select bin location(s)</span><svg class="ds-select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg></button>
-                <div id="plainBinSelectPanel" class="plain-bin-multi-panel" hidden></div>
-              </div>
-              <select id="plainBinSelect" multiple hidden></select>
-            </label>
-            <div id="plainBinSelectedList" class="plain-bin-selected-list span-3"></div>
-            <label>Bin Location<input id="plainBinLocation" placeholder="CTR03N"></label>
-            <label>Bulk From<input id="plainBinRangeFrom" placeholder="A1B1"></label>
-            <label>Bulk To<input id="plainBinRangeTo" placeholder="A1B10"></label>
-            <label class="span-3">Part Numbers<textarea id="plainBinParts" rows="3" placeholder="30510ACK000995 / 30510AAE30099S / 30500AAE10099S"></textarea></label>
-            <label class="span-3">Bulk Locations / Bin + Parts<textarea id="plainBulkBinLocations" rows="6" placeholder="CTR03N&#10;CTR03M&#10;CTR03L 30510ACK000995 / 30510AAE30099S"></textarea></label>
-            <label>Paper Size<select id="plainBinPaperSize"><option value="a4">A4</option><option value="a5">A5</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="custom">Custom</option></select></label>
-            <label>Orientation<select id="plainBinOrientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
-            <label>Custom Width mm<input id="plainBinPaperWidth" type="number" min="40" value="210"></label>
-            <label>Custom Height mm<input id="plainBinPaperHeight" type="number" min="40" value="297"></label>
-            <label>Label Width mm<input id="plainBinLabelWidth" type="number" min="30" max="90" value="62"></label>
-            <label>Label Height mm<input id="plainBinLabelHeight" type="number" min="12" max="80" value="24"></label>
-            <label>Columns<input id="plainBinColumns" type="number" min="1" max="5" value="3"></label>
-            <label>Max Parts<input id="plainBinMaxParts" type="number" min="1" max="40" value="8"></label>
-            <label>Margin mm<input id="plainBinMarginMm" type="number" min="2" max="40" value="8"></label>
-            <label>Gap mm<input id="plainBinGapMm" type="number" min="0" max="30" value="4"></label>
-            <label>Bin Font<input id="plainBinFontSize" type="number" min="6" max="24" value="10"></label>
-            <label>Part Font<input id="plainPartFontSize" type="number" min="5" max="20" value="8"></label>
-          </div>
-          <div class="actions">
-            <button id="plainLoadBinsBtn" class="btn light" type="button">Load Bins</button>
-            <button id="plainShowBinsBtn" class="btn light" type="button">Show</button>
-            <button id="plainBinRangeBtn" class="btn light" type="button">Add Bulk Range</button>
-            <button id="plainBinLabelPdfBtn" class="btn primary" type="button">Download Bin Location PDF</button>
-          </div>
-        </section>
-        <section id="plainBinShowPanel" class="card" hidden>
-          <div class="card-head">
-            <h2>Bin Location List</h2>
-            <span id="plainBinShowCount" class="muted">0 bin locations</span>
-          </div>
-          <div class="table-wrap">
-            <table class="plain-bin-list-table">
-              <thead><tr><th>Bin Location</th><th>Dealer</th><th>Category</th><th>Status</th></tr></thead>
-              <tbody id="plainBinShowRows"><tr><td colspan="4" class="muted">Click Show to load bin locations.</td></tr></tbody>
-            </table>
-          </div>
-        </section>
-      </section>
-
       <section id="devices" class="view">
-        <div class="two-col">
-          <section class="card">
-            <div class="card-head">
-              <h2>Mobile App Pairing QR</h2>
-              <span id="pairingConnectionStatus" class="live-pill red-dot">Checking</span>
-            </div>
-            <img id="pairingQrImage" class="qr-preview large" alt="">
-            <div class="server-detail-grid">
-              <div><span>Server IP</span><strong id="pairingServerIp">Detecting...</strong></div>
-              <div><span>Port</span><strong id="pairingServerPort">3001</strong></div>
-              <div class="span-all"><span>Full URL</span><strong id="pairingServerUrl">Detecting...</strong></div>
-              <div class="span-all"><span>Mobile Scanner URL</span><strong id="pairingMobileScannerUrl">Detecting...</strong></div>
-              <div class="span-all"><span>Health API</span><strong id="pairingHealthUrl">Detecting...</strong></div>
-              <div class="span-all"><span>Active Audit</span><strong id="pairingActiveAudit">Checking...</strong></div>
-              <div class="span-all"><span>Connection Status</span><strong id="pairingStatusText">Checking...</strong></div>
-            </div>
-            <div class="actions pairing-actions">
-              <a class="btn primary" href="/api/apk/download">Download Fresh APK</a>
-              <a class="btn primary" href="/api/apk/lite">Download Lite APK</a>
-              <button id="testConnectionBtn" class="btn primary" type="button">Test Connection</button>
-              <button id="refreshPairingQrBtn" class="btn light" type="button">Refresh QR</button>
-              <button id="copyServerUrlBtn" class="btn light" type="button">Copy Server URL</button>
-              <button id="copyHealthUrlBtn" class="btn light" type="button">Copy Health URL</button>
-              <button id="copyMobileScannerUrlBtn" class="btn light" type="button">Copy Mobile Scanner URL</button>
-              <button id="networkTestBtn" class="btn light" type="button">Network Test</button>
-            </div>
-            <div id="networkDebugText" class="sync-note">Cloud sync works across WiFi, mobile data, hotspot, and different networks</div>
-            <div class="sync-note">Last sync: <strong id="deviceLastSync">Never</strong></div>
-          </section>
-          <section class="card">
-            <div class="card-head">
-              <h2>Mobile App Devices</h2>
-              <div class="actions">
-                <a class="btn light admin-only" href="/admin-network.html">Network Status</a>
-                <a class="btn light admin-only" href="/admin-logs.html">System Logs</a>
-                <span id="deviceCount" class="live-pill red-dot">Devices: 0 Online</span>
+        <section class="device-control-shell" aria-label="Device Control">
+          <header class="device-control-header"><div><div class="device-title-row"><h1>Device Control</h1><span class="design-preview-tag">Live workspace</span></div><p>Pair devices, monitor connections and manage audit sync.</p></div><div class="actions"><button id="runDeviceDiagnosticsBtn" class="btn light" type="button">⌁&nbsp; Run diagnostics</button><button id="openPairingQrBtn" class="btn primary" type="button">＋&nbsp; Pair device</button></div></header>
+          <div class="device-control-tabs" role="tablist" aria-label="Device Control sections"><button class="device-control-tab active" type="button" role="tab" aria-selected="true" data-device-tab="overview"><span>⌂</span>Overview</button><button class="device-control-tab" type="button" role="tab" aria-selected="false" data-device-tab="devices"><span>▯</span>Devices</button><button class="device-control-tab" type="button" role="tab" aria-selected="false" data-device-tab="settings"><span>⚙</span>Connection settings</button><button class="device-control-tab" type="button" role="tab" aria-selected="false" data-device-tab="activity"><span>▣</span>Activity logs</button></div>
+          <div class="device-summary-grid"><article class="online-summary"><span>Online devices</span><strong id="deviceOnlineCount">—</strong></article><article class="offline-summary"><span>Offline devices</span><strong id="deviceOfflineCount">—</strong></article><article class="pending-summary"><span>Pending uploads</span><strong id="devicePendingCount">—</strong></article><article class="health-summary"><span>Sync health</span><strong id="deviceSyncHealth">Checking</strong></article></div>
+          <div class="device-control-main">
+            <div class="device-control-primary">
+              <section class="card device-workspace-card" data-device-panel="overview devices"><div class="card-head"><h2><span class="section-icon">▯</span>Device workspace</h2><span id="deviceCount" class="live-pill red-dot">Loading</span></div><div class="device-workspace-tools"><label class="device-search"><span>⌕</span><input id="deviceWorkspaceSearch" type="search" placeholder="Search by device, user or IMEI..." aria-label="Search connected devices"></label><div class="device-filter-group" aria-label="Device filter"><button class="device-filter active" data-device-filter="all" type="button">All devices</button><button class="device-filter" data-device-filter="online" type="button">Online</button><button class="device-filter" data-device-filter="offline" type="button">Offline</button></div></div><div class="table-wrap device-workspace-table"><table><thead><tr><th>Device</th><th>Assigned user</th><th>Connection</th><th>Battery</th><th>Pending</th><th>Last seen</th><th>Actions</th></tr></thead><tbody id="deviceRows"><tr><td colspan="7" class="muted">Loading devices...</td></tr></tbody></table></div><footer class="device-workspace-footer"><span id="deviceWorkspaceFooter">Live device list</span><button class="text-action" type="button" data-device-tab-shortcut="devices">View all devices&nbsp; →</button></footer></section>
+              <div class="device-overview-lower" data-device-panel="overview activity">
+                <section class="card device-health-card"><div class="card-head"><h2><span class="section-icon">⌁</span>Connection health</h2></div><div id="scannerNetworkSummary" class="device-health-list"></div><div id="networkDebugText" class="sync-note">Checking network configuration...</div><div class="actions"><a class="btn remote-config admin-only" href="/admin-network.html">⚙&nbsp; Configure remote access</a><button id="networkTestBtn" class="btn light" type="button">Network test</button><button id="testConnectionBtn" class="sr-only" type="button">Test local server</button></div></section>
+                <section class="card device-recent-activity-card" data-device-panel="overview activity"><div class="card-head"><h2><span class="section-icon">◷</span>Recent activity</h2><button id="clearConnectionLogsBtn" class="icon-only-btn admin-only" type="button" aria-label="Clear activity log" title="Clear activity log">⋮</button></div><div id="connectionLogRows" class="connection-log-list"></div></section>
               </div>
+              <section class="card device-settings-card" data-device-panel="settings" hidden><div class="card-head"><h2><span class="section-icon">⚙</span>Connection settings</h2></div><div class="scanner-management-toolbar"><button id="autoDetectScannersBtn" class="btn primary" type="button">Auto detect devices</button><div class="inline-field manual-ip-field"><input id="manualScannerIp" placeholder="Mobile/API device IP or URL" aria-label="Mobile device IP or URL"><button id="manualIpConnectBtn" class="btn light" type="button">Connect</button></div></div><p class="muted">Local Wi-Fi pairing uses the QR code. Mobile data needs a configured secure remote URL.</p></section>
+              <section class="card device-offline-card" data-device-panel="devices" hidden><div class="card-head"><h2>Offline device history</h2><button id="clearOfflineDevicesBtn" class="btn danger-soft admin-only" type="button">Clear offline devices</button></div><p class="muted">Removing a registration keeps inventory and audit history intact.</p><div class="table-wrap compact-table"><table><thead><tr><th>Device</th><th>Dealer</th><th>Last seen</th><th>Last sync</th><th>Status</th><th>Action</th></tr></thead><tbody id="oldDeviceRows"></tbody></table></div></section>
+              <section class="card device-full-logs-card" data-device-panel="activity" hidden><div class="card-head"><h2>Scanner activity</h2></div><div id="scannerLogRows" class="scanner-log-list"></div></section>
             </div>
-            <div class="scanner-management-toolbar">
-              <button id="autoDetectScannersBtn" class="btn primary" type="button">Auto Detect Mobile Devices</button>
-              <button id="openPairingQrBtn" class="btn light" type="button">QR Pair</button>
-              <div class="inline-field manual-ip-field">
-                <input id="manualScannerIp" placeholder="Network device IP / URL">
-                <button id="manualIpConnectBtn" class="btn light" type="button">Connect</button>
-              </div>
-            </div>
-            <div id="scannerNetworkSummary" class="scanner-network-summary"></div>
-            <div id="deviceRows" class="device-grid"></div>
-            <details class="old-device-panel">
-              <summary>Disconnected / Old Devices</summary>
-              <div class="table-wrap compact-table">
-                <table>
-                  <thead><tr><th>Device Name</th><th>Last Dealer</th><th>Last Seen</th><th>Last Sync</th><th>Status</th><th>Actions</th></tr></thead>
-                  <tbody id="oldDeviceRows"></tbody>
-                </table>
-              </div>
-            </details>
-          </section>
-        </div>
-        <section class="card">
-          <div class="card-head">
-            <h2>Connection Logs</h2>
-            <button id="clearConnectionLogsBtn" class="btn light" type="button">Clear Logs</button>
+            <aside class="device-control-sidebar"><section id="devicePairingPanel" class="card pairing-side-card"><div class="card-head"><h2><span class="section-icon">▦</span>Quick pairing</h2><span id="pairingConnectionStatus" class="live-pill red-dot">Checking</span></div><div class="quick-pairing-content"><div class="qr-frame"><img id="pairingQrImage" class="qr-preview" alt="Daksh mobile pairing QR"><small>Scan to pair</small></div><div><h3>Open Daksh app →<br>Scan pairing QR</h3><p>Open the Daksh Inventory app on your mobile and scan this QR to pair.</p><strong id="pairingStatusText">Checking...</strong></div></div><div class="actions"><button id="refreshPairingQrBtn" class="btn light" type="button">↻&nbsp; Refresh QR</button><button id="copyServerUrlBtn" class="btn light" type="button">⌁&nbsp; Copy link</button></div></section><section class="card device-server-card"><div class="card-head"><h2><span class="section-icon">▱</span>Server details</h2></div><div class="server-details-grid"><div><span>IP</span><a id="pairingServerUrl" href="#" target="_blank" rel="noopener">Detecting...</a></div><div><span>Port</span><strong id="pairingServerPort">3444</strong></div><div class="server-wifi">⌁&nbsp; Local Wi-Fi</div></div><div class="device-address-field sr-only"><span>Server address</span><div class="device-address-row"><button id="copyServerAddressBtn" class="btn light" type="button">Copy</button></div></div><div class="device-address-field mobile-scanner-address"><label for="mobileWebScannerUrl">Mobile scanner URL</label><div class="device-address-row"><input id="mobileWebScannerUrl" type="text" readonly aria-label="Mobile scanner URL" value="Detecting..."><button id="copyMobileScannerUrlBtn" class="btn light" type="button">Copy URL</button><a id="openMobileWebScannerBtn" class="btn light" href="/mobile-web" target="_blank" rel="noopener">Open on mobile</a></div></div></section><section class="card device-downloads-card"><h2><span class="section-icon">⇩</span>App downloads</h2><div class="actions"><a class="btn primary" href="/api/apk/download">☄&nbsp; Download Android APK</a><a class="btn light" href="/api/apk/lite">▣&nbsp; Download Lite version</a></div><p class="mobile-warning">ⓘ&nbsp; Mobile data access requires a secure remote URL.</p><div class="download-footer"><button id="copyHealthUrlBtn" class="text-link" type="button">⌁&nbsp; Network test</button><a class="text-link admin-only" href="/admin-logs.html">▣&nbsp; System logs</a></div></section><div class="sr-only"><span id="pairingServerIp"></span><span id="pairingMobileScannerUrl"></span><span id="pairingHealthUrl"></span><span id="pairingActiveAudit"></span><span id="deviceLastSync"></span></div></aside>
           </div>
-          <div id="connectionLogRows" class="connection-log-list"></div>
-          <div id="scannerLogRows" class="scanner-log-list"></div>
         </section>
       </section>
 
@@ -1666,6 +1625,15 @@
           <pre id="auditRestoreLogs" class="archive-restore-logs">No restore running.</pre>
         </section>
       </section>
+      <section id="quotations" class="view quotation-page admin-only">
+        <header class="card-head"><div><h2>Quotation Management</h2><p class="muted">Create, approve and download professional audit quotations.</p></div><button id="quotationCreateNew" class="btn primary" type="button">Create New Quotation</button></header>
+        <div class="quotation-tabs" role="tablist"><button class="quotation-tab active" data-quotation-tab="quoteDashboard" type="button">Dashboard</button><button class="quotation-tab" data-quotation-tab="quoteCreate" type="button">Create Quotation</button><button class="quotation-tab" data-quotation-tab="quoteList" type="button">All Quotations</button><button class="quotation-tab" data-quotation-tab="quoteRates" type="button">Rate Settings</button><button class="quotation-tab" data-quotation-tab="quoteTemplate" type="button">PDF Template</button></div>
+        <section id="quoteDashboard" class="quotation-panel active"><div class="quotation-kpis"><article><span>Total Quotations</span><strong id="quoteTotal">0</strong></article><article><span>Drafts</span><strong id="quoteDrafts">0</strong></article><article><span>Pending Approval</span><strong id="quotePending">0</strong></article><article><span>Approved</span><strong id="quoteApproved">0</strong></article><article><span>Quotation Value</span><strong id="quoteValue">₹ 0.00</strong></article></div><div class="card"><h3>Recent Quotations</h3><div class="table-wrap"><table><thead><tr><th>Quotation</th><th>Dealer</th><th>Date</th><th>Total</th><th>Status</th><th>Action</th></tr></thead><tbody id="quoteRecentRows"></tbody></table></div></div></section>
+        <section id="quoteCreate" class="quotation-panel"><form id="quotationForm" class="quotation-workspace"><input name="quotationId" type="hidden"><div class="card quotation-form-card"><h3>Dealer and Commercial Details</h3><div class="grid-form"><label>Dealer Code *<input name="dealerCode" required value="10003"></label><label>Dealer Name *<input name="dealerName" required value="S. GOEL &amp; GOEL"></label><label>Address<textarea name="dealershipAddress" rows="2"></textarea></label><label>City<input name="city" value="Patiala"></label><label>State<input name="state" value="Punjab"></label><label>Contact Person<input name="contactPerson"></label><label>Mobile<input name="mobileNumber"></label><label>Email<input name="emailAddress" type="email"></label><label>Quotation Date<input name="quotationDate" type="date"></label><label>Validity Date<input name="validityDate" type="date"></label><label>Tentative Stock Value <input name="estimatedStockValue" type="number" min="0" step="0.01" value="1500000"><small class="muted">Leave blank for a rate-only quotation.</small></label><label>Audit Rate (%)<input name="rate" type="number" min="0" step="0.01" value="1.5"></label><label>Minimum Audit Fee<input name="minimumAuditFee" type="number" min="0" step="0.01" value="25000"></label><label>GST (%)<input name="gstRate" type="number" min="0" step="0.01" value="18"></label><label>Advance (%)<input name="advanceRate" type="number" min="0" step="0.01" value="75"></label><label>Fixed Expenses<input name="fixedExpenses" type="number" min="0" step="0.01" value="0"></label><label class="span-all">Expense arrangement<textarea name="expensesDescription" rows="2">Travel, lodging and food: Additional, at actuals.</textarea></label><label class="span-all">Remarks<textarea name="remarks" rows="3">Final fee is subject to verified stock value and agreed commercial conditions.</textarea></label></div><input name="externalAuthorized" type="hidden" value="true"><div class="quotation-actions"><button class="btn primary" type="submit">Save Draft</button><button id="quotePreviewButton" class="btn light" type="button">Preview PDF</button></div></div><aside class="card quotation-summary"><h3>Live Commercial Summary</h3><dl id="quoteCalculationPreview"></dl><p class="muted">Travel, lodging and food are additional at actuals and excluded from the total.</p><div id="quoteSavedActions" hidden><button id="quoteDownloadLink" class="btn primary" type="button">Download PDF</button><button id="quoteSubmitApproval" class="btn light" type="button">Submit for Approval</button></div></aside></form></section>
+        <section id="quoteList" class="quotation-panel"><div class="quotation-list-toolbar"><input id="quoteSearch" type="search" placeholder="Search quotation, dealer code or dealer name"><button id="quoteRefreshList" class="btn light" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Quotation Number</th><th>Dealer Code</th><th>Dealer Name</th><th>Date</th><th>Stock Value</th><th>Rate</th><th>Total</th><th>Status</th><th>Created By</th><th>Actions</th></tr></thead><tbody id="quoteListRows"></tbody></table></div></section>
+        <section id="quoteRates" class="quotation-panel"><form id="quoteSettingsForm" class="card grid-form"><h3 class="span-all">Audit Rate Settings</h3><label>Up to ₹20 lakh rate (%)<input name="baseRate" type="number" step="0.01" min="0"></label><label>Above ₹20 lakh rate (%)<input name="highRate" type="number" step="0.01" min="0"></label><label>Minimum Audit Fee<input name="minimumAuditFee" type="number" step="0.01" min="0"></label><label>GST (%)<input name="gstRate" type="number" step="0.01" min="0"></label><label>Advance (%)<input name="advanceRate" type="number" step="0.01" min="0"></label><button class="btn primary" type="submit">Save Rate Settings</button></form></section>
+        <section id="quoteTemplate" class="quotation-panel"><form id="quoteTemplateForm" class="card grid-form"><h3 class="span-all">Company Profile &amp; PDF Template Settings</h3><label>Company Name<input name="companyName" required></label><label>Authorized Signatory<input name="signatoryName" required></label><label>Signatory Title<input name="signatoryTitle" required></label><label class="span-all">Registered Address<textarea name="companyAddress" rows="3" required></textarea></label><p class="span-all muted">The master two-page quotation template uses the approved company seal and stores this profile with every new quotation.</p><button class="btn primary" type="submit">Save Company Profile</button></form></section>
+      </section>
     </main>
   </div>
 
@@ -1729,6 +1697,13 @@
       </div>
     </div>
   </div>
+  <div id="partTransactionHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="partTransactionHistoryTitle">
+    <div class="modal-card" style="width:min(1200px,95vw);max-height:85vh;overflow:auto">
+      <div class="modal-head"><h2 id="partTransactionHistoryTitle">Transaction History</h2><button id="partTransactionHistoryClose" class="btn icon-btn" type="button" aria-label="Close">&times;</button></div>
+      <p class="muted">All dates and times are IST. Expand Details to view user and transaction IDs.</p>
+      <div style="overflow:auto"><table><thead><tr><th>Date &amp; Time (IST)</th><th>Movement</th><th>Qty / Adjustment</th><th>Bin</th><th>User</th><th>Source</th><th>Details</th></tr></thead><tbody id="partTransactionHistoryRows"></tbody></table></div>
+    </div>
+  </div>
   <div id="reportFilterSettingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportFilterSettingsTitle">
     <div class="modal-card report-filter-settings-card">
       <div class="modal-head">
@@ -1739,7 +1714,7 @@
       <div id="reportFilterSettingsList" class="report-filter-settings-list"></div>
       <div class="modal-actions compact-actions">
         <button id="reportFilterSettingsDefault" class="btn light" type="button">Reset Default Filters</button>
-        <button id="reportFilterSettingsSave" class="btn primary" type="button">Save Filters</button>
+        <button id="reportFilterSettingsSave" class="btn primary" type="button">Save Filters & Columns</button>
       </div>
       <h3 class="settings-section-title">Visible Table Columns</h3>
       <div id="reportColumnSettingsList" class="report-filter-settings-list report-column-settings-list"></div>
@@ -1755,7 +1730,7 @@
       <div class="modal-head">
         <div>
           <h2 id="completeAuditPackTitle">Select Reports For Audit Pack</h2>
-          <p class="muted">Choose the report tabs to bundle into one Excel workbook. Audit Summary is always included.</p>
+          <p id="completeAuditPackHelp" class="muted">Choose the permitted reports to bundle into one Excel workbook.</p>
         </div>
         <button id="completeAuditPackClose" class="btn icon-btn" type="button" aria-label="Close">&times;</button>
       </div>
@@ -1774,7 +1749,7 @@
           </div>
           <div id="completeAuditPackReports" class="audit-pack-report-list"></div>
         </section>
-        <section class="audit-pack-block">
+        <section id="completeAuditPackOptionalSection" class="audit-pack-block">
           <h3>Optional Sheets</h3>
           <div id="completeAuditPackExtras" class="audit-pack-extra-grid"></div>
           <p class="muted audit-pack-note">The first sheet is always the audit summary.</p>
@@ -1832,8 +1807,8 @@
   <div id="toast" class="toast"></div>
 
   <script src="/config.js"></script>
-  <script src="/js/scan-parser.js?v=20261014-scanner-sequence-v1"></script>
-  <script src="/js/runtime.js?v=20261010-qr-quantity-v2"></script>
+  <script src="/js/scan-parser.js?v=20261104-paste-autosave-validator-v2"></script>
+  <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
   <script src="/socket.io/socket.io.js"></script>
   <link rel="stylesheet" href="/sku-bin-picker.css?v=20261008-sku-v10">
   <script src="/js/sku-bin-picker.js?v=20261008-sku-v10"></script>
@@ -1842,9 +1817,10 @@
   <script src="/js/smart-part-search.js?v=20261015-stock-review-suggestions"></script>
   <script src="/js/excel-upload-table.js?v=20261012-adjustable-v1"></script>
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
-  <script src="/ui.js?v=20261020-duplicate-stock-review-v1"></script>
+  <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
+  <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
+  <script src="/ui.js?v=2.0.75-central-bins"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
-  <script src="/js/app-layout.js?v=20260908-enterprise-controls-v2"></script>
+  <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>
 </html>
-

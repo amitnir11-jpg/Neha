@@ -79,6 +79,15 @@ Prisma schema and indexes live in `prisma/schema.prisma` and `prisma/migrations/
 
 ## Local Development
 
+On Windows, copy `.env.local.example` to `.env`, configure the local PostgreSQL
+database, and run `npm ci` once. Start the application with `START_DAKSH.bat`.
+The permanent local address is `https://127.0.0.1:3444/`. The launcher starts
+the backend on port 3302 and the HTTPS entry point on port 3444, and can be
+run again without starting duplicate processes. Keep `.local-https` so the
+local certificate authority stays the same across restarts. For phone camera
+access over Wi-Fi, download `/daksh-local-root-ca.cer` from the server and
+trust it on the phone once.
+
 ```bash
 npm install
 cp .env.example .env

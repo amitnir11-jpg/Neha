@@ -13,6 +13,7 @@ assert.ok(['postgres:', 'postgresql:'].includes(databaseUrl.protocol)
 process.env.DATABASE_URL = databaseUrl.href;
 const { prisma } = require('../services/prisma');
 const models = require('../models/registry');
+const accessControl = require('../services/AccessControlService');
 const jwt = require('jsonwebtoken');
 const suffix = randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase();
 const dealerCode = `SCAN${suffix}`;
@@ -25,7 +26,7 @@ const artifactDir = path.resolve('.codex-artifacts/scan-acceptance');
 fs.mkdirSync(artifactDir, { recursive: true });
 const checks = [];
 const scanTimings = [];
-let server, log, browser, token, user, secondUser;
+let server, log, browser, token, user, secondUser, superUser, previousAccessPolicySetting;
 function passed(name) { checks.push(name); console.log(`PASS ${name}`); }
 async function api(route, body, authToken = token) {
   const started = performance.now();
@@ -45,9 +46,11 @@ async function scan(type, upi, bin, extra) { return api('/api/scans/process', pa
 async function summary() { return api(`/api/scans/part-summary?dealerCode=${dealerCode}&auditId=${auditId}&partNumber=${partNumber}`); }
 async function history(query = '') { return api(`/api/scans/history?dealerCode=${dealerCode}&auditId=${auditId}&limit=10${query}`); }
 async function main() {
+  previousAccessPolicySetting = await models.Setting.findOne({ key: accessControl.POLICY_KEY }).lean();
   await models.Dealer.create({ dealerCode, dealerName: 'Scan Acceptance', currentAuditId: auditId, active: true });
   await models.Audit.create({ dealerCode, auditId, status: 'ACTIVE', auditStatus: 'ACTIVE', auditStartDate: new Date() });
   await models.Bin.create({ dealerCode, binCode: 'A1', active: true });
+  await models.Bin.create({ dealerCode, binCode: 'A2', active: true });
   await models.Bin.create({ dealerCode, binCode: 'B1', active: true });
   await models.Bin.create({ dealerCode, binCode: 'C1', active: true });
   await models.MasterPart.create({ dealerCode, partNumber, partDescription: 'Acceptance steering handle', mrp: 100, dlc: 80, category: 'SHEET METAL' });
@@ -57,7 +60,28 @@ async function main() {
   const createdUser = await models.User.create({ username: `scan-${suffix.toLowerCase()}`, name: 'Scan Acceptance', role: 'admin', dealerAccess: [dealerCode], active: true, approved: true });
   user = require('../routes/auth').publicUser(createdUser);
   secondUser = require('../routes/auth').publicUser(await models.User.create({ username: `scan-second-${suffix.toLowerCase()}`, name: 'Second operator', role: 'mobile_user', dealerAccess: [dealerCode], active: true, approved: true }));
+  superUser = require('../routes/auth').publicUser(await models.User.create({ username: `scan-super-${suffix.toLowerCase()}`, name: 'Scan Acceptance Super Admin', role: 'super_admin', dealerAccess: ['ALL'], active: true, approved: true }));
+  const adminPermissions = Object.fromEntries(accessControl.RESOURCES.map(resource => [resource.id,
+    Object.fromEntries(resource.actions.map(action => [action, true]))]));
+  const policy = {
+    version: 2,
+    roles: {
+      admin: adminPermissions,
+      mobile_user: {
+        'tab:scan': { show: true, view: true },
+        'function:scan-manual-entry': { show: true, view: true },
+        'function:scan-regular-part': { show: true, view: true, create: true, edit: true },
+        'function:scan-save-manual': { create: true },
+        'function:scan-barcode': { show: true, view: true, create: true }
+      }
+    },
+    users: {}
+  };
+  await models.Setting.findOneAndUpdate({ key: accessControl.POLICY_KEY },
+    { key: accessControl.POLICY_KEY, value: policy, data: { key: accessControl.POLICY_KEY, value: policy } },
+    { upsert: true, new: true });
   token = jwt.sign(user, secret, { expiresIn: '1h' });
+  const superToken = jwt.sign(superUser, secret, { expiresIn: '1h' });
   log = fs.openSync(path.join(artifactDir, 'server.log'), 'w');
   server = spawn(process.execPath, ['server.js'], { cwd: path.resolve('.'), windowsHide: true,
     env: { ...process.env, JWT_SECRET: secret, PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'test',
@@ -72,27 +96,140 @@ async function main() {
   assert.equal(await models.Inventory.countDocuments({ dealerCode }), 0);
   passed('invalid INWARD bin writes no inventory');
   const mobileToken = jwt.sign(secondUser, secret, { expiresIn: '1h' });
-  const setBin = () => api('/api/scans/set-bin', { dealerCode, auditId, binLocation: ' a5 ' }, mobileToken);
-  const registrations = await Promise.all([setBin(), setBin()]);
-  assert.ok(registrations.every(result => result.valid && result.binLocation === 'A5'), JSON.stringify(registrations));
-  assert.equal(registrations.filter(result => result.created).length, 1);
+  await models.Bin.create({ dealerCode, binCode: 'A5', active: true });
+  const validateBin = binLocation => api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation, source: 'scanner' })}`, undefined, mobileToken);
+  const registrations = await Promise.all(['A1', 'A2', 'A5'].map(validateBin));
+  assert.ok(registrations.every(result => result.valid), JSON.stringify(registrations));
   assert.equal(await models.Bin.countDocuments({ dealerCode, binCode: 'A5' }), 1);
-  assert.equal((await scan('INWARD', 'AUTO-BIN', 'A5')).success, true);
+  assert.equal((await validateBin('1')).code, 422);
+  assert.equal(await models.Bin.countDocuments({ dealerCode, binCode: '1' }), 0);
+  const legacySetBin = await api('/api/scans/set-bin', { dealerCode, auditId, binLocation: 'A5' }, mobileToken);
+  assert.equal(legacySetBin.success, true, JSON.stringify(legacySetBin));
+  assert.equal(legacySetBin.created, false);
+  assert.equal((await api('/api/scans/set-bin', { dealerCode, auditId, binLocation: '1' }, mobileToken)).code, 422);
+  assert.equal((await api('/api/scans/create-bin', { dealerCode, auditId, binLocation: '1' }, mobileToken)).code, 403);
+  assert.equal(await models.Bin.countDocuments({ dealerCode, binCode: '1' }), 0);
+  assert.equal((await api('/api/scans/process', payload('INWARD', 'AUTO-BIN', 'A5'), mobileToken)).success, true);
   assert.equal((await api('/api/scans/set-bin', { dealerCode: 'OTHER-DEALER', binLocation: 'A5' }, mobileToken)).code, 403);
   assert.equal(await models.Bin.countDocuments({ dealerCode: 'OTHER-DEALER', binCode: 'A5' }), 0);
   await models.Bin.create({ dealerCode, binCode: 'DISABLED', active: false });
-  assert.equal((await api('/api/scans/set-bin', { dealerCode, auditId, binLocation: 'DISABLED' }, mobileToken)).code, 422);
-  assert.equal((await models.Bin.findOne({ dealerCode, binCode: 'DISABLED' }).lean()).active, false);
+  const restoredDisabledBin = await validateBin('DISABLED');
+  assert.equal(restoredDisabledBin.success, true, JSON.stringify(restoredDisabledBin));
+  assert.equal(restoredDisabledBin.reactivated, true);
+  assert.equal((await models.Bin.findOne({ dealerCode, binCode: 'DISABLED' }).lean()).active, true);
+  await models.Bin.create({ dealerCode, binCode: 'ARCHIVED', active: false, isArchived: true });
+  const restoredArchivedBin = await validateBin('ARCHIVED');
+  assert.equal(restoredArchivedBin.success, true, JSON.stringify(restoredArchivedBin));
+  assert.equal(restoredArchivedBin.reactivated, true);
+  const archivedBin = await models.Bin.findOne({ dealerCode, binCode: 'ARCHIVED' }).lean();
+  assert.equal(archivedBin.active, true);
+  assert.equal(archivedBin.isArchived, false);
+  policy.users[String(secondUser.id)] = { 'function:scan-bin-create': { create: true } };
+  await models.Setting.findOneAndUpdate({ key: accessControl.POLICY_KEY },
+    { key: accessControl.POLICY_KEY, value: policy, data: { key: accessControl.POLICY_KEY, value: policy } },
+    { upsert: true, new: true });
+  const createdBin = await api('/api/scans/create-bin', { dealerCode, auditId, binLocation: 'MOBILE-NEW' }, mobileToken);
+  assert.equal(createdBin.success, true, JSON.stringify(createdBin));
+  assert.equal(createdBin.created, true);
+  assert.equal(await models.Bin.countDocuments({ dealerCode, binCode: 'MOBILE-NEW' }), 1);
   // Leave the golden stock sequence's part untouched by this registration check.
   await models.Inventory.deleteMany({ dealerCode, upiNo: 'AUTO-BIN' });
   await models.PartBinLocation.deleteMany({ dealerCode, partNumber, binLocation: 'A5' });
-  passed('mobile operator creates a new bin once, scans inward, and cannot change another dealer or reactivate an inactive bin');
+  passed('mobile operator selects existing bins and scans, while an intentional inward selection restores an inactive or archived empty bin');
+  const inventoryBeforeAuditCounts = await models.Inventory.countDocuments({ dealerCode });
+  const uniqueCapture = {
+    dealerCode, auditId, partNumber: '44831KVH900S', binLocation: 'C1',
+    captureMode: 'UNIT', upiCode: 'AUDIT-UNIQUE-001', rawScan: '44831KVH900S/AUDIT-UNIQUE-001'
+  };
+  const capturedUnit = await api('/api/scans/audit-count', uniqueCapture, mobileToken);
+  assert.equal(capturedUnit.code, 201, JSON.stringify(capturedUnit));
+  assert.equal(capturedUnit.auditCountedQty, 1);
+  const duplicateUnit = await api('/api/scans/audit-count', uniqueCapture, mobileToken);
+  assert.equal(duplicateUnit.success, true);
+  assert.equal(duplicateUnit.duplicate, true);
+
+  policy.users[String(secondUser.id)] = { 'function:scan-save-manual': { create: false } };
+  await models.Setting.findOneAndUpdate({ key: accessControl.POLICY_KEY },
+    { key: accessControl.POLICY_KEY, value: policy, data: { key: accessControl.POLICY_KEY, value: policy } },
+    { upsert: true, new: true });
+  const deniedManual = await api('/api/scans/audit-count', {
+    dealerCode, auditId, partNumber: '32410KTC920S', binLocation: 'A1',
+    captureMode: 'SNAPSHOT', quantity: 5, clientScanId: randomUUID()
+  }, mobileToken);
+  assert.equal(deniedManual.code, 403);
+  delete policy.users[String(secondUser.id)];
+  await models.Setting.findOneAndUpdate({ key: accessControl.POLICY_KEY },
+    { key: accessControl.POLICY_KEY, value: policy, data: { key: accessControl.POLICY_KEY, value: policy } },
+    { upsert: true, new: true });
+
+  const manualCount = {
+    dealerCode, auditId, partNumber: '32410KTC920S', binLocation: 'A1',
+    captureMode: 'SNAPSHOT', quantity: 5, clientScanId: randomUUID()
+  };
+  const capturedManual = await api('/api/scans/audit-count', manualCount);
+  assert.equal(capturedManual.code, 201, JSON.stringify(capturedManual));
+  const correction = await api('/api/scans/audit-count', {
+    ...manualCount, quantity: 3, reason: 'Verified recount acceptance', clientScanId: randomUUID()
+  });
+  assert.equal(correction.code, 201, JSON.stringify(correction));
+  assert.equal(correction.eventType, 'CORRECTION');
+  assert.equal(correction.auditCountedQty, 3);
+  const correctionEvent = await models.AuditCountEvent.findOne({
+    dealerCode, auditId, partNumber: '32410KTC920S', eventType: 'CORRECTION'
+  }).lean();
+  assert.equal(correctionEvent.reason, 'Verified recount acceptance');
+  assert.equal(correctionEvent.approvedByUserId, String(user.id));
+  const zeroCount = await api('/api/scans/audit-count', {
+    dealerCode, auditId, partNumber: '4006381333931', binLocation: 'A2',
+    captureMode: 'SNAPSHOT', quantity: 0, clientScanId: randomUUID()
+  }, superToken);
+  assert.equal(zeroCount.code, 201, JSON.stringify(zeroCount));
+  assert.equal(await models.Inventory.countDocuments({ dealerCode }), inventoryBeforeAuditCounts);
+  passed('audit counts deduplicate unique scans, enforce manual-count permissions, record reasoned Admin recounts, allow authorized zero snapshots, and do not post stock');
+
+  const reportQuery = new URLSearchParams({ dealerCode, auditId });
+  const partwiseUrl = `/api/reports/partwise-inventory-audit?${reportQuery}`;
+  const countReport = await api(partwiseUrl);
+  assert.equal(countReport.code, 200, JSON.stringify(countReport));
+  const manualRow = countReport.rows.find(row => row.partNumber === '32410KTC920S');
+  const uniqueRow = countReport.rows.find(row => row.partNumber === '44831KVH900S');
+  const zeroRow = countReport.rows.find(row => row.partNumber === '4006381333931');
+  assert.equal(manualRow.auditCountedQty, 3);
+  assert.equal(manualRow.auditCountedValueDlc, 210);
+  assert.equal(manualRow.currentPhysicalQty, 0);
+  assert.equal(uniqueRow.auditCountedQty, 1);
+  assert.equal(zeroRow.auditCountStatus, 'COUNTED');
+  assert.equal(zeroRow.auditCountedQty, 0);
+
+  const excelResponse = await fetch(`${origin}${partwiseUrl}&format=excel`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(excelResponse.status, 200);
+  const workbook = new (require('exceljs').Workbook)();
+  await workbook.xlsx.load(Buffer.from(await excelResponse.arrayBuffer()));
+  const sheet = workbook.getWorksheet('Partwise Inventory Audit');
+  const headerRow = Array.from({ length: sheet.rowCount }, (_, index) => sheet.getRow(index + 1).values)
+    .find(values => values.includes('Audit Counted Qty'));
+  const exportedManualRow = Array.from({ length: sheet.rowCount }, (_, index) => sheet.getRow(index + 1).values)
+    .find(values => values.includes('32410KTC920S'));
+  assert.ok(headerRow);
+  assert.equal(exportedManualRow[headerRow.indexOf('Audit Counted Qty')], 3);
+  assert.equal(exportedManualRow[headerRow.indexOf('Audit Counted Value (DLC)')], 210);
+  passed('partwise report preview and Excel export include corrected audit counts, zero-count status, locked valuation, and current physical quantity');
+
   for (const [upi, bin] of [['UPI001', 'A1'], ['UPI002', 'A1'], ['UPI003', 'B1'], ['UPI004', 'B1']]) {
     const saved = await scan('INWARD', upi, bin);
     assert.equal(saved.success, true, JSON.stringify(saved));
     assert.equal(saved.scan.quantity, 1);
   }
   assert.equal((await summary()).availableQty, 4);
+  for (const [upi, bin] of [['UPI002', 'A1'], ['UPI003', 'B1']]) {
+    const captured = await api('/api/scans/audit-count', {
+      dealerCode, auditId, partNumber, binLocation: bin,
+      captureMode: 'UNIT', upiCode: upi, rawScan: `${partNumber}/${upi}`
+    });
+    assert.equal(captured.code, 201, JSON.stringify(captured));
+  }
   const outward = await scan('OUTWARD', 'UPI003', 'A1', { rawScan: 'UPI003' });
   assert.equal(outward.success, true, JSON.stringify(outward));
   assert.equal(outward.scan.binLocation, 'B1');
@@ -108,6 +245,11 @@ async function main() {
   assert.deepEqual([golden.inwardQty, golden.outwardQty, golden.fittedQty, golden.damageQty, golden.storeQty, golden.availableQty], [4, 1, 1, 1, 1, 2]);
   assert.equal(golden.binBreakdown.find(bin => bin.binLocation === 'A1').availableQty, 2);
   assert.equal(golden.binBreakdown.find(bin => bin.binLocation === 'B1').availableQty, 0);
+  const movementReport = await api(partwiseUrl);
+  const movementRow = movementReport.rows.find(row => row.partNumber === partNumber);
+  assert.equal(movementRow.auditCountedQty, 2);
+  assert.equal(movementRow.outwardAfterCountQty, 1);
+  assert.equal(movementRow.fittedAfterCountQty, 1);
   passed('persisted golden sequence and exact automatic source-bin deduction');
   const beforeRejection = await models.Inventory.countDocuments({ dealerCode });
   assert.equal((await scan('OUTWARD', 'UPI003')).success, false);
@@ -494,7 +636,7 @@ async function verifyBrowser() {
   await opticalPage.locator('#scannerPanel').waitFor({ state: 'visible' });
   // Use a fresh bin so the real 1D camera save is independent of previous fixture scans.
   await opticalPage.locator('#activeBinLocation').fill('CAMERA1');
-  await opticalPage.locator('#saveBinBtn').click();
+  await opticalPage.locator('#createBinBtn').click();
   try {
     await opticalPage.waitForFunction(() => document.querySelector('#binPanelMessage').textContent.includes('Scanning will save to bin CAMERA1'));
   } catch (error) {
@@ -504,7 +646,7 @@ async function verifyBrowser() {
     throw error;
   }
   assert.equal(await models.Bin.countDocuments({ dealerCode, binCode: 'CAMERA1' }), 1);
-  passed('mobile Set Bin creates a missing dealer bin and starts the camera');
+  passed('mobile explicit Create Bin permission creates a dealer bin and starts the camera');
   await opticalPage.waitForFunction(() => document.querySelector('#cameraPreview').readyState >= 2 && window.ZXingWASM);
   const starts = await opticalPage.evaluate(() => window.acceptanceCameraStarts);
   const captureImage = async (fixture, expectedPart, { clear = true } = {}) => {
@@ -568,10 +710,18 @@ main().catch(error => { console.error(error); process.exitCode = 1; }).finally(a
   if (server && server.exitCode === null) { server.kill(); await new Promise(resolve => server.once('exit', resolve)); }
   if (log !== undefined) fs.closeSync(log);
   // Only fixtures owned by this run are removed.
-  for (const name of ['inventory', 'audit', 'bin', 'masterPart', 'dealer', 'partBinLocation', 'duplicateScanLog', 'scanAuditLog', 'rejectedScan', 'syncLog']) {
+  for (const name of ['inventory', 'auditCountEvent', 'audit', 'bin', 'masterPart', 'dealer', 'partBinLocation', 'duplicateScanLog', 'scanAuditLog', 'rejectedScan', 'syncLog']) {
     await prisma[name].deleteMany({ where: { dealerCode } });
   }
   if (user) await prisma.user.deleteMany({ where: { id: user.id } });
   if (secondUser) await prisma.user.deleteMany({ where: { id: secondUser.id } });
+  if (superUser) await prisma.user.deleteMany({ where: { id: superUser.id } });
+  if (previousAccessPolicySetting) {
+    await models.Setting.findOneAndUpdate({ key: accessControl.POLICY_KEY },
+      { key: accessControl.POLICY_KEY, value: previousAccessPolicySetting.value, data: previousAccessPolicySetting.data },
+      { upsert: true, new: true });
+  } else {
+    await models.Setting.deleteMany({ key: accessControl.POLICY_KEY });
+  }
   await prisma.$disconnect();
 });

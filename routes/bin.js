@@ -43,7 +43,9 @@ router.post('/create-sequence', auth.requireAuth, auth.requireAdmin, async (req,
     const existing = await Bin.find({ dealerCode, binCode: { $in: bins.map((bin) => bin.binCode) } }).select('binCode').lean();
     const existingSet = new Set(existing.map((bin) => bin.binCode));
     const created = bins.filter((bin) => !existingSet.has(bin.binCode));
-    if (created.length) await Bin.insertMany(created, { ordered: false });
+    await require('../services/prisma').withDatabaseTransaction(async () => {
+      for (const bin of created) await require('../services/CentralBinService').create(dealerCode, bin.binCode, bin);
+    });
 
     req.io.emit('master:update');
     return res.json({

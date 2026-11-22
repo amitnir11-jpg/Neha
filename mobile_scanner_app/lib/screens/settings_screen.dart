@@ -146,7 +146,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: OutlinedButton.icon(
                       onPressed: _busy ? null : _scanServerQr,
                       icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Scan QR'))),
+                      label: const Text('Scan Pairing Code'))),
               const SizedBox(width: 10),
               Expanded(
                   child: OutlinedButton.icon(

@@ -3,15 +3,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const Inventory = require('../models/Inventory');
 const Bin = require('../models/Bin');
+const MasterPart = require('../models/MasterPart');
+const MasterCatalogue = require('../models/MasterCatalogue');
+const qrStock = require('../services/QrAvailableStockService');
+const centralBins = require('../services/CentralBinService');
 const router = require('../routes/binTransfer');
 const { prisma } = require('../services/prisma');
 // These fixtures intentionally contain scanned stock only.
-let savedLocalFindMany;
+let savedLocalFindMany, savedMasterPartFind, savedMasterCatalogueFind, savedQrStock;
 test.beforeEach(() => {
   savedLocalFindMany = prisma.localPartEntry.findMany;
+  savedMasterPartFind = MasterPart.find;
+  savedMasterCatalogueFind = MasterCatalogue.find;
+  savedQrStock = qrStock.getAvailableQrStock;
   prisma.localPartEntry.findMany = async () => [];
+  const emptyQuery = () => ({ select() { return this; }, async lean() { return []; } });
+  MasterPart.find = emptyQuery;
+  MasterCatalogue.find = emptyQuery;
+  qrStock.getAvailableQrStock = dealerCode => savedQrStock(dealerCode, {
+    resolveCurrentAudit: async () => ({ dealerCode, auditId: 'AUD1', auditStatus: 'ACTIVE' })
+  });
 });
-test.afterEach(() => { prisma.localPartEntry.findMany = savedLocalFindMany; });
+test.afterEach(() => {
+  prisma.localPartEntry.findMany = savedLocalFindMany;
+  MasterPart.find = savedMasterPartFind;
+  MasterCatalogue.find = savedMasterCatalogueFind;
+  qrStock.getAvailableQrStock = savedQrStock;
+});
 
 function responseStub() {
   return { payload: null, statusCode: 200,
@@ -83,7 +101,11 @@ test('bin transfer source options only include bins with available scanned stock
     assert.equal(response.payload.auditId, 'AUD1');
     assert.deepEqual(response.payload.bins.map((bin) => bin.binCode), ['1']);
     assert.deepEqual(response.payload.sourceBins.map((bin) => bin.binCode), ['1']);
-    assert.deepEqual(response.payload.destinationBins, ['1', 'A1', 'A2']);
+    assert.deepEqual(response.payload.destinationBins, ['1']);
+    const labelsResponse = responseStub();
+    await routeHandler('/source-bins')({ query: { dealerCode: '11646', auditId: 'AUD1' } }, labelsResponse);
+    assert.equal(labelsResponse.statusCode, 200);
+    assert.deepEqual(labelsResponse.payload.bins.map((bin) => bin.binCode), response.payload.bins.map((bin) => bin.binCode));
   } finally {
     Inventory.find = inventoryFind;
     Bin.find = binFind;
@@ -132,4 +154,35 @@ test('Bin Transfer only exposes live positive-stock bins and scopes multi-bin se
     Inventory.find = inventoryFind;
     Bin.find = binFind;
   }
+});
+
+test('destination options use stocked bins plus explicitly created active empty destinations', async () => {
+  const activeLedger = centralBins.activeLedger;
+  const binFind = Bin.find;
+  try {
+    centralBins.activeLedger = async () => ({ bins: ['A34', 'A35', 'A123'].map(binCode => ({ binCode, availableQty: 1 })) });
+    Bin.find = () => ({ async lean() { return [
+      { binCode: 'A12', active: true, creationSource: 'EXPLICIT_USER_ACTION' },
+      { binCode: 'A24', active: false, isArchived: true, creationSource: 'EXPLICIT_TRANSFER_DESTINATION' },
+      { binCode: 'A36', active: true, creationSource: 'EXPLICIT_TRANSFER_DESTINATION' }
+    ]; } });
+    const response = responseStub();
+    await routeHandler('/destination-bins')({ query: { dealerCode: '24644', auditId: 'AUD1', sourceBins: ['A34'] } }, response);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.payload.bins, ['A35', 'A123', 'A36']);
+    const allSources = responseStub();
+    await routeHandler('/destination-bins')({ query: { dealerCode: '24644', auditId: 'AUD1', sourceBins: ['A34', 'A35', 'A123'] } }, allSources);
+    assert.deepEqual(allSources.payload.bins, ['A36']);
+  } finally {
+    centralBins.activeLedger = activeLedger;
+    Bin.find = binFind;
+  }
+});
+
+test('Create New Bin sits before Select All and initial source excludes itself', () => {
+  const html = fs.readFileSync('public/Daksh.html', 'utf8');
+  const ui = fs.readFileSync('public/ui.js', 'utf8');
+  assert.ok(html.indexOf('id="binTransferCreateDestinationBtn"') < html.indexOf('id="binTransferSelectAllBtn"'));
+  assert.match(ui, /setSourceBins\(select, firstSource \? \[firstSource\] : \[\]\)/);
+  assert.match(ui, /data\.destinationBins \|\| \[\]\)\.filter\(\(bin\) => binOptionKey\(binOptionValue\(bin\)\) !== binOptionKey\(firstSource\)\)/);
 });

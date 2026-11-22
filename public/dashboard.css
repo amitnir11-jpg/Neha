@@ -1890,6 +1890,11 @@ body .main > .view.active {
     box-shadow: none !important;
   }
 
+  body #binTransfer .bin-transfer-tab[hidden],
+  body #binTransfer .bin-transfer-tab.access-control-hidden {
+    display: none !important;
+  }
+
   body #master .master-tab.active,
   body #binTransfer .bin-transfer-tab.active,
   body #reconciliation .recon-tab.active {
@@ -1919,3 +1924,41 @@ body .main > .view.active {
   }
 }
 
+
+body.part-master-readonly #partMasterResultTable th:first-child,
+body.part-master-readonly #partMasterResultTable td:first-child,
+body.part-master-readonly #partMasterResultTable th:last-child,
+body.part-master-readonly #partMasterResultTable td:last-child {
+  display: none !important;
+}
+
+/* Admin controls remain closed until the saved access policy explicitly allows them. */
+body.role-admin #master .master-tab:not([data-access-allowed="true"]),
+body.role-admin #master #addPartTopBtn:not([data-access-allowed="true"]),
+body.role-admin #master #editPartTopBtn:not([data-access-allowed="true"]),
+body.role-admin #master #partEntryCard:not([data-access-allowed="true"]),
+body.role-admin #master #savePartBtn:not([data-access-allowed="true"]) {
+  display: none !important;
+}
+
+body #master .master-tab[hidden],
+body #master .master-tab.access-control-hidden,
+body #master .master-tab.hidden,
+body #master .master-tab-panel[hidden],
+body #master .master-tab-panel.access-control-hidden {
+  display: none !important;
+}
+
+body #reconciliation .recon-tab[hidden],
+body #reconciliation .recon-tab.access-control-hidden,
+body #reconciliation .recon-panel[hidden] {
+  display: none !important;
+}
+/* Keep old-device approval and removal controls visible in narrow tables. */
+.device-admin-actions { min-width: 158px; }
+
+.device-admin-actions select {
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}

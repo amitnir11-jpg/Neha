@@ -17,6 +17,7 @@ test('complete audit route produces a readable multi-sheet workbook with scoped 
   const record = query => { calls.push(query); };
   const reportModule = {
     get() {}, post(route, ...handlers) { if (route === '/download-complete-audit-pack') handler = handlers.at(-1); },
+    resolveReportAuditQuery: async query => ({ ...query, auditId: query.auditId || 'AUD-FIXTURE' }),
     buildReportData: async query => {
       record(query); return { scans: [scan], summary: [{}], selectedDealer, selectedAudit, finalRows: [], rawLogRows: [{ partNumber: 'PART1', rawScan: 'UPI1/PART1', qty: 2 }] };
     },
@@ -42,6 +43,10 @@ test('complete audit route produces a readable multi-sheet workbook with scoped 
       if (name === '../utils/reportCache') return {
         applyCacheHeaders() {}, getCachedResponse: async (_namespace, _query, builder) => ({ data: await builder() })
       };
+      if (name === '../services/AccessControlService') return {
+        loadPolicy: async () => ({}),
+        effectivePermissions: (_policy, _user, resource) => ({ show: resource === 'report:stock-summary', view: resource === 'report:stock-summary', export: resource === 'report:stock-summary' })
+      };
       return localRequire(name);
     }
   };
@@ -52,14 +57,18 @@ test('complete audit route produces a readable multi-sheet workbook with scoped 
     setHeader: (key, value) => { headers[key] = value; }, send: value => { body = value; },
     status: status => { assert.fail(`Complete audit fixture returned HTTP ${status}`); }
   };
-  await handler({ body: { dealerCode: '11688', auditId: 'AUD-FIXTURE', reports: ['stock-summary', 'raw-upi'] }, user: { username: 'fixture-user' } }, response);
+  await handler({ body: { dealerCode: '11688', auditId: 'AUD-FIXTURE', reports: ['stock-summary', 'raw-upi'] }, user: { username: 'fixture-user', role: 'super_admin' } }, response);
   assert.ok(Buffer.isBuffer(body));
   assert.equal(headers['Content-Type'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   assert.match(headers['Content-Disposition'], /AUDIT_PACK_11688_FIXTURE_DEALER.*\.xlsx/);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(body);
-  assert.ok(workbook.worksheets.length >= 6);
+  assert.equal(workbook.worksheets.length, 3);
   assert.ok(workbook.getWorksheet('Audit Summary'));
+  assert.ok(workbook.getWorksheet('Stock Summary Report'));
+  assert.ok(workbook.getWorksheet('RAW UPI REPORT'));
+  assert.equal(workbook.getWorksheet('Bin Wise Stock Report'), undefined);
+  assert.equal(workbook.getWorksheet('Partwise Inventory Report'), undefined);
   const contents = workbook.worksheets.map(sheet => JSON.stringify(sheet.getSheetValues())).join('\n');
   assert.match(contents, /PART1/);
   assert.match(contents, /UPI1\/PART1/);
@@ -68,4 +77,22 @@ test('complete audit route produces a readable multi-sheet workbook with scoped 
     assert.equal(query.dealerCode, '11688');
     assert.equal(query.auditId, 'AUD-FIXTURE');
   }
+  calls.length = 0;
+  body = null;
+  await handler({ body: { dealerCode: '11688', reports: ['stock-summary'] }, user: { username: 'fixture-user', role: 'super_admin' } }, response);
+  assert.ok(Buffer.isBuffer(body));
+  assert.ok(calls.length > 0);
+  for (const query of calls) {
+    assert.equal(query.auditId, 'AUD-FIXTURE', 'an empty Audit Pack filter must resolve to the active audit');
+  }
+  body = null;
+  await handler({ body: { dealerCode: '11688', auditId: 'AUD-FIXTURE', reports: ['stock-summary'] }, user: { username: 'admin', role: 'admin' } }, response);
+  const adminWorkbook = new ExcelJS.Workbook();
+  await adminWorkbook.xlsx.load(body);
+  assert.deepEqual(adminWorkbook.worksheets.map(sheet => sheet.name), ['Stock Summary Report']);
+  let deniedStatus = 0;
+  await handler({ body: { dealerCode: '11688', reports: ['raw-upi'] }, user: { username: 'admin', role: 'admin' } }, {
+    status(code) { deniedStatus = code; return this; }, json() {}
+  });
+  assert.equal(deniedStatus, 403);
 });

@@ -16,7 +16,7 @@
     for (const bin of options) {
       const option = document.createElement('option');
       option.value = bin.binLocation;
-      option.textContent = `${bin.binLocation} — ${bin.availableQty} available`;
+      option.textContent = bin.label || `${bin.binLocation} — ${bin.availableQty} available`;
       select.appendChild(option);
     }
     label.appendChild(select);

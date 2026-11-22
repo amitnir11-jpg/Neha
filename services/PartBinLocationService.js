@@ -1,9 +1,10 @@
 const crypto = require('crypto');
 const Inventory = require('../models/Inventory');
 const { PartBinLocation } = require('../models/registry');
-const { buildBinLocationGroups, normalizeBinLocation, movementQty } = require('../utils/smartBinSuggestion');
+const { normalizeBinLocation, movementQty } = require('../utils/smartBinSuggestion');
 const { normalizePartNumber } = require('../utils/normalize');
 const { invalidateCache } = require('../utils/safeCache');
+const { activeStockTransaction, stockMovementBin, stockMovementQuantity } = require('../utils/stockQuantity');
 
 function clean(value) {
   return String(value === undefined || value === null ? '' : value).trim();
@@ -107,12 +108,48 @@ async function queryInventoryRows(scope = {}) {
 
   try {
     return await Inventory.find(filter)
-      .select('dealerCode auditId partNumber normalizedPartNumber partDescription partName binLocation bin scanType type qty quantity timestamp scanTime createdAt updatedAt lastManualMergedAt userName loginId username staffName smartBinDecisionBy reason remarks smartBinReason smartBinDecisionReason deletedAt syncStatus scanStatus status')
+      .select('dealerCode auditId partNumber normalizedPartNumber partDescription partName binLocation bin currentBin sourceBin stockDeductedFromBin returnedToBin scanType movementType type qty quantity timestamp scanTime createdAt updatedAt lastManualMergedAt userName loginId username staffName smartBinDecisionBy reason remarks smartBinReason smartBinDecisionReason deletedAt isDeleted isDuplicate isReversed reversedAt syncStatus scanStatus status fittedStatus')
       .sort({ timestamp: 1, createdAt: 1, _id: 1 })
       .lean();
   } catch (error) {
     return [];
   }
+}
+
+// PartBinLocation is a derived smart-bin projection. Build it with the same
+// movement and source-bin rules as the inventory ledger so a deleted, outward,
+// fitted, or damaged scan can never leave a phantom quantity in the popup.
+function activeInventoryBinGroups(rows = []) {
+  const groups = new Map();
+  for (const scan of rows) {
+    if (!activeStockTransaction(scan)) continue;
+    const partNumber = normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part || '');
+    const binLocation = normalizeBinLocation(stockMovementBin(scan));
+    const quantity = stockMovementQuantity(scan);
+    if (!partNumber || !binLocation || !quantity) continue;
+    const key = `${partNumber}::${binLocation}`;
+    const current = groups.get(key) || {
+      dealerCode: upper(scan.dealerCode),
+      auditId: clean(scan.auditId),
+      partNumber,
+      partDescription: clean(scan.partDescription || scan.partName || ''),
+      binLocation,
+      qty: 0,
+      lastScanTime: '',
+      lastScannedBy: '',
+      reason: ''
+    };
+    current.qty += quantity;
+    const currentTime = new Date(current.lastScanTime || 0).getTime();
+    const scanTime = new Date(scan.lastManualMergedAt || scan.timestamp || scan.scanTime || scan.createdAt || scan.updatedAt || 0).getTime();
+    if (scanTime >= currentTime) {
+      current.lastScanTime = Number.isFinite(scanTime) && scanTime > 0 ? new Date(scanTime).toISOString() : current.lastScanTime;
+      current.lastScannedBy = clean(scan.smartBinDecisionBy || scan.userName || scan.staffName || scan.loginId || scan.username || current.lastScannedBy);
+      current.reason = clean(scan.smartBinReason || scan.smartBinDecisionReason || scan.reason || scan.remarks || current.reason);
+    }
+    groups.set(key, current);
+  }
+  return Array.from(groups.values()).filter((row) => row.qty > 0);
 }
 
 function rowFromGroup(group = {}, scope = {}, existing = null) {
@@ -146,7 +183,7 @@ async function rebuildPartBinLocations(scope = {}) {
   const inventoryRows = await queryInventoryRows(normalized);
   const existingRows = await queryPartBinLocationRows(normalized);
   const existingByBin = new Map(existingRows.map((row) => [normalizeBinLocation(row.binLocation), row]));
-  const groups = buildBinLocationGroups(inventoryRows).filter((row) => normalizePartBinScope(row).partNumber === normalized.partNumber);
+  const groups = activeInventoryBinGroups(inventoryRows).filter((row) => normalizePartBinScope(row).partNumber === normalized.partNumber);
   const nextRows = groups
     .map((group) => rowFromGroup(group, normalized, existingByBin.get(normalizeBinLocation(group.binLocation))))
     .filter((row) => row.binLocation && row.quantity > 0);
@@ -322,7 +359,10 @@ async function getSmartBinSuggestion(input = {}, options = {}) {
     };
   }
 
-  const rows = await ensurePartBinLocations(scope, { refresh: Boolean(options.refresh) });
+  const central = await require('./CentralBinService').list(scope.dealerCode);
+  const authorized = new Set(central.bins.map(bin => bin.binCode));
+  const rows = central.snapshot.parts.filter(row => row.partNumber === scope.partNumber && authorized.has(row.binLocation))
+    .map(row => ({ ...row, quantity: row.qty, partDescription: row.partDescription }));
   return buildSuggestionPayload(rows, { ...scope, promptOnLastBin: options.promptOnLastBin === true }, options.settings || {});
 }
 
@@ -451,6 +491,7 @@ async function recordPartBinLocationsForScans(scans = []) {
 }
 
 module.exports = {
+  activeInventoryBinGroups,
   buildSuggestionPayload,
   ensurePartBinLocations,
   getSmartBinSuggestion,

@@ -142,6 +142,21 @@ function isPlaceholderPublicUrl(value = '') {
   return !text || text.includes('your-app.up.railway.app') || text.includes('your-live-app-url');
 }
 
+// A local server can be made available outside the Wi-Fi through a separately
+// managed HTTPS reverse proxy/tunnel. Do not treat an arbitrary LAN address as
+// a remote endpoint: mobile data cannot route to it.
+function configuredRemoteAccessUrl() {
+  const value = String(process.env.DAKSH_REMOTE_ACCESS_URL || process.env.DAKSH_PUBLIC_REMOTE_URL || '').trim().replace(/\/+$/, '');
+  if (!value || isPlaceholderPublicUrl(value)) return '';
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    if (url.protocol !== 'https:' || !url.hostname || url.hostname.endsWith('.local') || /^169\.254\./.test(url.hostname) || isLoopbackHost(url.host) || isPrivateLanIp(url.hostname)) return '';
+    return url.toString().replace(/\/+$/, '');
+  } catch (error) {
+    return '';
+  }
+}
+
 function inferRequestProtocol(requestProtocol = '', requestHost = '') {
   const explicit = String(requestProtocol || '').trim().toLowerCase();
   if (explicit === 'http' || explicit === 'https') return explicit;
@@ -155,6 +170,12 @@ function inferRequestProtocol(requestProtocol = '', requestHost = '') {
 function publicBaseUrl(port, remoteIp = '', requestProtocol = '', requestHost = '') {
   const activePort = Number(port || process.env.PORT || 3000);
   if (connectionMode() === 'LOCAL') {
+    const httpsPort = Number(process.env.DAKSH_HTTPS_PORT || 0);
+    const useLocalHttps = String(process.env.DAKSH_LOCAL_HTTPS_ENABLED || '').trim().toLowerCase() === 'true' && httpsPort > 0 && httpsPort <= 65535;
+    // The local HTTPS proxy is used by browser scanners. Its certificate is
+    // regenerated for the current Wi-Fi/hotspot address, while its root CA is
+    // installed on the phone only once.
+    if (useLocalHttps) return `https://${detectLanIpForRemote(remoteIp)}:${httpsPort}`;
     const configuredLocalUrl = String(process.env.DAKSH_LOCAL_BASE_URL || '').trim().replace(/\/+$/, '');
     if (configuredLocalUrl && !isLocalhostUrl(configuredLocalUrl)) {
       return /^https?:\/\//i.test(configuredLocalUrl) ? configuredLocalUrl : `http://${configuredLocalUrl}`;
@@ -199,7 +220,9 @@ function serverInfo(port, remoteIp = '', requestProtocol = '', requestHost = '')
   const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
   const publicPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
   const baseUrl = serverUrl.replace(/\/+$/, '');
-  const lanBaseUrl = `http://${lanIp}:${activePort}`;
+  const localHttpsEnabled = connectionMode() === 'LOCAL' && String(process.env.DAKSH_LOCAL_HTTPS_ENABLED || '').trim().toLowerCase() === 'true';
+  const lanBaseUrl = localHttpsEnabled ? serverUrl : `http://${lanIp}:${activePort}`;
+  const remoteUrl = configuredRemoteAccessUrl();
   const scanUrl = `${baseUrl}/mobile-scanner`;
   const mobileWebUrl = `${baseUrl}/mobile-web`;
   const mobileScannerUrl = mobileWebUrl;
@@ -209,9 +232,10 @@ function serverInfo(port, remoteIp = '', requestProtocol = '', requestHost = '')
     ip,
     lanIp,
     hostname: parsed.hostname,
-    port: isCloud ? publicPort : activePort,
+    port: (isCloud || localHttpsEnabled) ? publicPort : activePort,
     hostPort,
     serverUrl,
+    remoteUrl,
     mdnsUrl: connectionMode() === 'LOCAL' ? serverUrl : '',
     lanUrl: lanBaseUrl,
     scanUrl,
@@ -231,6 +255,7 @@ module.exports = {
   detectLanIpForRemote,
   isLocalhostUrl,
   isPlaceholderPublicUrl,
+  configuredRemoteAccessUrl,
   parseRequestHost,
   publicBaseUrl,
   serverInfo

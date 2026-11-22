@@ -339,8 +339,8 @@
     display: none !important;
   }
 
-  body:has(#dashboard.view.active) .main > .view,
-  body[class*="view-active-"] .main > .view,
+  body:has(#dashboard.view.active) .main > .view.active,
+  body[class*="view-active-"] .main > .view.active,
   body:has(#dashboard.view.active) .view.active,
   body[class*="view-active-"] .view.active {
     grid-column: 1 !important;
@@ -358,11 +358,18 @@
     background: var(--pro-canvas) !important;
   }
 
+  /* Inactive pages must not share the active page's grid cell. */
+  body .main > .view:not(.active) {
+    display: none !important;
+  }
+
   body:has(#dashboard.view.active) #dashboard.view.active,
   body[class*="view-active-dashboard"] #dashboard.view.active {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) !important;
     align-content: start !important;
+    gap: 8px !important;
+    padding: 8px 18px 0 !important;
     /* This grid cell owns scrolling; the header and navigation stay in place. */
     overflow-y: auto !important;
     overflow-x: hidden !important;
@@ -370,18 +377,21 @@
 
   body:has(#dashboard.view.active) .dashboard-page-heading,
   body[class*="view-active-dashboard"] .dashboard-page-heading {
-    margin: 0 0 8px !important;
-    padding: 0 0 0 10px !important;
-    border-left: 4px solid var(--pro-red) !important;
-    display: grid !important;
-    gap: 3px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    min-height: 50px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
   }
 
   body:has(#dashboard.view.active) .dashboard-page-heading h2,
   body[class*="view-active-dashboard"] .dashboard-page-heading h2 {
     margin: 0 !important;
     color: #000000 !important;
-    font-size: 22px !important;
+    font-size: clamp(25px, 2vw, 31px) !important;
     font-weight: 800 !important;
     line-height: 1.15 !important;
   }
@@ -389,14 +399,14 @@
   body:has(#dashboard.view.active) #dashboard .enterprise-kpi-grid,
   body[class*="view-active-dashboard"] #dashboard .enterprise-kpi-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
-    gap: 12px !important;
+    gap: 9px !important;
   }
 
   body:has(#dashboard.view.active) #dashboard .dashboard-kpi,
   body[class*="view-active-dashboard"] #dashboard .dashboard-kpi {
-    min-height: 96px !important;
-    height: 96px !important;
-    padding: 14px !important;
+    min-height: 84px !important;
+    height: 84px !important;
+    padding: 10px !important;
     border-radius: var(--pro-radius) !important;
   }
 }
@@ -422,6 +432,69 @@
     padding-right: 10px !important;
     font-size: 12px !important;
   }
+}
+
+@media (min-width: 1101px) {
+  /* Overflowed navigation tabs are intentionally removed from the red ribbon
+     and presented by one accessible More button. */
+  body:has(#dashboard.view.active) .side-nav-more,
+  body[class*="view-active-"] .side-nav-more {
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    align-items: center !important;
+    height: 42px !important;
+    margin-left: auto !important;
+    padding: 0 14px !important;
+    border: 0 !important;
+    border-left: 1px solid rgba(255,255,255,.28) !important;
+    background: var(--pro-red-dark) !important;
+    color: #fff !important;
+    font: inherit !important;
+    font-weight: 700 !important;
+    white-space: nowrap !important;
+    cursor: pointer !important;
+  }
+
+  .side-nav-overflow-menu {
+    position: fixed;
+    z-index: 10000;
+    width: min(280px, calc(100vw - 16px));
+    max-height: min(70vh, 540px);
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid rgba(15,23,42,.18);
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 12px 30px rgba(15,23,42,.22);
+  }
+
+  .side-nav-overflow-menu[hidden] { display: none !important; }
+
+  body:has(#dashboard.view.active) .side-nav-overflow-menu .side-link,
+  body[class*="view-active-"] .side-nav-overflow-menu .side-link,
+  .side-nav-overflow-menu .side-link {
+    display: flex !important;
+    width: 100% !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 10px !important;
+    border: 0 !important;
+    border-radius: 5px !important;
+    background: transparent !important;
+    color: #172033 !important;
+    font-size: 13px !important;
+  }
+
+  body:has(#dashboard.view.active) .side-nav-overflow-menu .side-link:hover,
+  body[class*="view-active-"] .side-nav-overflow-menu .side-link:hover,
+  body:has(#dashboard.view.active) .side-nav-overflow-menu .side-link.active,
+  body[class*="view-active-"] .side-nav-overflow-menu .side-link.active,
+  .side-nav-overflow-menu .side-link:hover,
+  .side-nav-overflow-menu .side-link.active { background: #fee2e2 !important; color: var(--pro-red-dark) !important; }
+  body:has(#dashboard.view.active) .side-nav-overflow-menu .side-link .nav-icon,
+  body[class*="view-active-"] .side-nav-overflow-menu .side-link .nav-icon,
+  .side-nav-overflow-menu .side-link .nav-icon { color: currentColor !important; }
+  .side-nav-overflow-menu .side-link.hidden { display: none !important; }
 }
 
 /* Preserve the existing role-based visibility set by setUserChrome(). */

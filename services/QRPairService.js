@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const QRCode = require('qrcode');
 const ScannerSession = require('../models/ScannerSession');
 const { serverInfo } = require('../utils/network');
@@ -16,6 +18,17 @@ function encodePayload(payload) {
   return Buffer.from(JSON.stringify(payload)).toString('base64url');
 }
 
+function localCertificateSha256(config = {}) {
+  try {
+    const dataRoot = process.env.DAKSH_HTTPS_DATA_ROOT || path.join(config.dataRoot || '', 'https');
+    const metadata = JSON.parse(fs.readFileSync(path.join(dataRoot, 'certificate.json'), 'utf8'));
+    const fingerprint = clean(metadata.leafSha256).toLowerCase();
+    return /^[a-f0-9]{64}$/.test(fingerprint) ? fingerprint : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 class QRPairService {
   constructor({ portProvider, identityService } = {}) {
     this.portProvider = portProvider || (() => process.env.PORT || 3001);
@@ -31,7 +44,12 @@ class QRPairService {
       req && typeof req.get === 'function' ? req.get('x-forwarded-host') || req.get('host') || '' : ''
     );
     const config = getConnectionConfig(port);
+    const localTlsCertificateSha256 = localCertificateSha256(config);
     const identity = this.identityService ? this.identityService.get(port) : {};
+    // Older scanner builds read `serverUrl` only. Make a configured public
+    // HTTPS gateway the primary pairing address, while retaining the LAN URL
+    // for current clients to use automatically on Wi-Fi.
+    const pairingUrl = info.remoteUrl || info.serverUrl;
     const sessionId = crypto.randomUUID();
     const token = crypto.randomBytes(32).toString('base64url');
     const configuredTtl = Number(process.env.DAKSH_PAIRING_TTL_MINUTES || ttlMinutes || 15);
@@ -47,16 +65,21 @@ class QRPairService {
       serverIp: info.ip,
       lanIp: info.lanIp,
       port: info.port,
-      serverUrl: info.serverUrl,
+      serverUrl: pairingUrl,
+      localServerUrl: info.serverUrl,
+      remoteUrl: info.remoteUrl,
       mdnsUrl: info.mdnsUrl,
       lanUrl: info.lanUrl,
-      mobileWebUrl: info.mobileWebUrl,
-      mobileScannerUrl: info.mobileScannerUrl,
-      legacyMobileScannerUrl: info.legacyMobileScannerUrl,
-      healthUrl: info.healthUrl,
-      connectUrl: info.connectUrl,
-      syncUrl: info.syncUrl,
-      socketUrl: info.serverUrl,
+      localTlsCertificateSha256,
+      mobileWebUrl: `${pairingUrl}/mobile-web`,
+      mobileScannerUrl: `${pairingUrl}/mobile-web`,
+      legacyMobileScannerUrl: `${pairingUrl}/mobile-scanner`,
+      healthUrl: `${pairingUrl}/api/health`,
+      connectUrl: `${pairingUrl}/api/mobile/connect`,
+      syncUrl: `${pairingUrl}/api/mobile/sync`,
+      socketUrl: pairingUrl,
+      remoteReady: Boolean(info.remoteUrl),
+      accessMode: info.remoteUrl ? 'REMOTE_HTTPS' : 'LOCAL_WIFI_ONLY',
       authToken: token,
       deviceId: clean(deviceId) || `PAIR-${Date.now()}`,
       sessionId,
@@ -78,7 +101,7 @@ class QRPairService {
       connectionMethod: 'qr_pair',
       tokenHash: tokenHash(token),
       tokenPreview: token.slice(0, 8),
-      serverUrl: info.serverUrl,
+      serverUrl: pairingUrl,
       ipAddress: req && req.socket ? String(req.socket.remoteAddress || '').replace('::ffff:', '') : '',
       userId: pairing.userId,
       userName: pairing.userName,
@@ -88,8 +111,23 @@ class QRPairService {
       expiresAt,
       capabilities: ['socket.io', 'rest-sync', 'offline-queue', 'auto-reconnect']
     });
-    const value = JSON.stringify(pairing);
-    const dataUrl = await QRCode.toDataURL(value, { margin: 1, width: 280 });
+    // Keep the camera QR small enough to decode from a normal PC display.
+    // The API response still contains the full pairing object for management.
+    const value = JSON.stringify({
+      type: pairing.type,
+      serverUrl: pairing.serverUrl,
+      lanUrl: pairing.lanUrl,
+      localTlsCertificateSha256: pairing.localTlsCertificateSha256,
+      remoteUrl: pairing.remoteUrl,
+      serverId: pairing.serverId,
+      authToken: pairing.authToken,
+      sessionId: pairing.sessionId,
+      deviceId: pairing.deviceId,
+      dealerCode: pairing.dealerCode,
+      auditId: pairing.auditId,
+      expiresAt: pairing.expiresAt
+    });
+    const dataUrl = await QRCode.toDataURL(value, { margin: 3, width: 560 });
     return { pairing, value, dataUrl, sessionId, expiresAt };
   }
 

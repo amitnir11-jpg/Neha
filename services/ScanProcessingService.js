@@ -149,8 +149,17 @@ async function processScan(input = {}, options = {}) {
       scanProcessLog('warn', 'part-summary-unavailable', { message: error.message });
     }
   }
+  let firstReceipt;
+  if (status === 'synced' && !result.alreadyApplied && !updated && clean(normalized.scanType).toUpperCase() === 'INWARD') {
+    try {
+      firstReceipt = await require('./NewPartIdentificationService').firstRecordedReceipt(result.scan || scan);
+    } catch (error) {
+      scanProcessLog('warn', 'first-receipt-unavailable', { message: error.message });
+    }
+  }
   return {
     partSummary,
+    firstReceipt,
     requiresBinSelection: Boolean(result.requiresBinSelection),
     binOptions: result.binOptions,
     success,

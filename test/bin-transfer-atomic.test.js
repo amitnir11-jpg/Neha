@@ -4,6 +4,8 @@ const Inventory = require('../models/Inventory');
 const Bin = require('../models/Bin');
 const BinTransferHistory = require('../models/BinTransferHistory');
 const { prisma } = require('../services/prisma');
+const centralBins = require('../services/CentralBinService');
+const dealerBins = require('../services/DealerBinService');
 const router = require('../routes/binTransfer');
 
 function routeHandler(path) {
@@ -28,6 +30,9 @@ async function withInventoryFixtures(run) {
     inventoryUpdateOne: Inventory.updateOne,
     inventoryCreate: Inventory.create,
     binFind: Bin.find,
+    binFindOneAndUpdate: Bin.findOneAndUpdate,
+    activeLedger: centralBins.activeLedger,
+    ensureActiveDealerBin: dealerBins.ensureActiveDealerBin,
     historyFindOne: BinTransferHistory.findOne,
     historyCreate: BinTransferHistory.create,
     transaction: prisma.$transaction,
@@ -54,10 +59,17 @@ async function withInventoryFixtures(run) {
       scans.push(scan);
       return scan;
     };
+    centralBins.activeLedger = async () => ({ bins: [{ binCode: '1', availableQty: 12 }] });
+    dealerBins.ensureActiveDealerBin = async () => ({ binCode: '2', active: true });
     Bin.find = (filter) => {
       assert.equal(filter.dealerCode, '11646');
-      return { sort() { return this; }, async lean() { return [{ binCode: '1' }, { binCode: '2' }, { binCode: '3' }]; } };
+      return { sort() { return this; }, async lean() { return [
+        { binCode: '1', active: true, creationSource: 'STOCK_LEDGER' },
+        { binCode: '2', active: true, creationSource: 'EXPLICIT_TRANSFER_DESTINATION' },
+        { binCode: '3', active: true, creationSource: 'EXPLICIT_TRANSFER_DESTINATION' }
+      ]; } };
     };
+    Bin.findOneAndUpdate = async () => null;
     BinTransferHistory.findOne = (filter) => ({ async lean() {
       return history.find((item) => item.dealerCode === filter.dealerCode && item.auditId === filter.auditId && item.transferRequestId === filter.transferRequestId) || null;
     } });
@@ -78,6 +90,9 @@ async function withInventoryFixtures(run) {
     Inventory.updateOne = saved.inventoryUpdateOne;
     Inventory.create = saved.inventoryCreate;
     Bin.find = saved.binFind;
+    Bin.findOneAndUpdate = saved.binFindOneAndUpdate;
+    centralBins.activeLedger = saved.activeLedger;
+    dealerBins.ensureActiveDealerBin = saved.ensureActiveDealerBin;
     BinTransferHistory.findOne = saved.historyFindOne;
     BinTransferHistory.create = saved.historyCreate;
     prisma.$transaction = saved.transaction;
@@ -113,7 +128,7 @@ test('a successful transfer preserves stock quantity and value and rejects a rep
     const beforeValue = fixture.scans.reduce((sum, scan) => sum + Number(scan.qty || 0) * Number(scan.dlc || 0), 0);
     const first = responseStub();
     await routeHandler('/transfer')(req, first);
-    assert.equal(first.statusCode, 200);
+    assert.equal(first.statusCode, 200, first.payload?.message);
     assert.equal(fixture.history.length, 1);
     assert.equal(fixture.history[0].transferRequestId, 'request-once-1');
     assert.equal(fixture.scans.reduce((sum, scan) => sum + Number(scan.qty || 0), 0), beforeQty);

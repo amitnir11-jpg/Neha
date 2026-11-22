@@ -41,6 +41,13 @@ test('browser and backend load the identical parser implementation', () => {
     assert.equal(JSON.stringify(context.DakshScanParser.parseScannedCode(raw, 'UNKNOWN')), JSON.stringify(parser.parseScannedCode(raw, 'UNKNOWN')));
   }
 });
+test('combined Part and Bin QR extracts both values', () => {
+  const raw = JSON.stringify({ type: 'BIN_PART', dealerCode: '24644', binLocation: 'A01', partNumber: '44680KSPB00S' });
+  const parsed = parser.parseScannedCode(raw, 'QR_CODE');
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.partNumber, '44680KSPB00S');
+  assert.equal(parsed.binLocation, 'A01');
+});
 test('exact master identity takes precedence over QR shape', () => {
   const raw = 'D/132/HE5B0199510/EBHPE5EQTWD4/44831KVH900S/001';
   assert.equal(parser.parseScannedCode(raw, 'CODE_128', [raw]).type, 'DIRECT_BARCODE');
@@ -130,6 +137,7 @@ test('same Hero QR UPI yields the same duplicate identity even when scanned in a
   assert.equal(policy.globalUpiKey(scan), policy.globalUpiKey(repeated));
   const filter = policy.activeUpiDuplicateFilter(scan);
   assert.ok(filter.$or.some(term => term.upiId?.$regex === '^EBHPE5EQTWD4(?:::.+)?$'));
+  assert.equal(filter.activeInventory, true);
   assert.equal(policy.activeUpiDuplicateFilter({ ...scan, barcodeIdentityKind: 'SKU', upiId: '' }), null);
 });
 test('web camera debounce coalesces repeats but accepts a later legitimate frame', () => {

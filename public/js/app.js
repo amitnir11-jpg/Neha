@@ -499,10 +499,38 @@
   }
 
   function logout() {
-    fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' }).catch(() => {});
+    pageHideNoticeSent = true;
+    fetch(apiUrl('/api/auth/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+      body: JSON.stringify({ token: state.token })
+    }).catch(() => {});
     clearSession();
     navigateTo('/', { replace: true });
   }
+
+  let pageHideNoticeSent = false;
+  function notifyPageHidden() {
+    if (pageHideNoticeSent || !state.token) return;
+    pageHideNoticeSent = true;
+    const url = apiUrl('/api/auth/logout');
+    const body = JSON.stringify({ token: state.token, browserCloseNotice: true });
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+        return;
+      }
+      fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        body
+      }).catch(() => {});
+    } catch (_) {}
+  }
+  window.addEventListener('pagehide', notifyPageHidden);
 
   function appUrl(path) {
     return new URL(path, window.location.origin).href;
@@ -530,7 +558,7 @@
     if (badge && state.user) badge.textContent = `${state.user.name || state.user.username} - ${state.user.role}`;
     $$('.admin-only').forEach((node) => node.classList.toggle('hidden', !state.user || state.user.role !== 'admin'));
     const logoutButton = $('#logoutButton');
-    if (logoutButton) logoutButton.addEventListener('click', logout);
+    if (logoutButton) logoutButton.addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(logout) : logout());
   }
 
   function formValues(form) {
@@ -606,7 +634,7 @@
 
   function finishLogin(payload, dealerCode = '', rememberMe = false) {
     saveSession(payload, dealerCode, rememberMe);
-    navigateTo('/dashboard');
+    navigateTo('/dashboard', { replace: true });
   }
 
   function handleLoginSuccess(data, message, rememberMe = false) {
@@ -665,24 +693,19 @@
       }
       return true;
     } catch (error) {
-      clearSession();
-      return false;
+      // A network failure or a Back visit to login must not revoke a session.
+      // Expired credentials remain subject to server authentication checks.
+      return ![401,403].includes(error.status) && Boolean(state.token && state.user);
     }
   }
 
   async function initLogin() {
     const persistence = storageGet('dakshSessionPersistence');
-    if (!['remember', 'session'].includes(persistence)) {
-      storageRemove('dakshToken');
-      storageRemove('dakshUser');
-      storageRemove('dakshAssignedDealers');
-      state.token = '';
-      state.user = null;
-    }
+    // Validate existing credentials even for sessions created before the
+    // persistence preference was introduced.
     initLicenseActivation();
     const params = new URLSearchParams(window.location.search);
     if (params.get('logout') === '1' || params.get('forceLogin') === '1') {
-      clearSession();
       window.history.replaceState({}, document.title, '/');
     }
 
@@ -700,7 +723,7 @@
     if (license.required && !license.runAllowed) return;
 
     if (await validateStoredLogin()) {
-      navigateTo('/dashboard');
+      navigateTo('/dashboard', { replace: true });
       return;
     }
 
@@ -765,16 +788,32 @@
       }
     });
 
+    function showLoginFailure(message, error) {
+      message.className = 'form-message error';
+      if (error.data?.code !== 'ACTIVE_SESSION_EXISTS') {
+        message.textContent = error.message;
+        return;
+      }
+      const warning = `Login Not Allowed\n\nThis user is already logged in on another device.\n\nCurrent device: ${error.data.deviceType || 'Another device'}\nSession status: Active\n\nPlease log out from the existing device or contact your administrator.`;
+      message.textContent = warning;
+      message.style.whiteSpace = 'pre-line';
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'text-link';
+      copy.textContent = 'Copy Message';
+      copy.addEventListener('click', () => navigator.clipboard.writeText(warning));
+      message.append(document.createElement('br'), copy);
+    }
+
     $('#adminLoginForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       const message = $('#loginMessage');
       try {
-        const payload = formValues(event.currentTarget);
+        const payload = { ...formValues(event.currentTarget), deviceId: clientDeviceId() };
         const data = await api('/api/auth/login', { method: 'POST', body: payload });
         handleLoginSuccess(data, message, payload.rememberMe === 'on');
       } catch (error) {
-        message.className = 'form-message error';
-        message.textContent = error.message;
+        showLoginFailure(message, error);
       }
     });
 
@@ -782,12 +821,11 @@
       event.preventDefault();
       const message = $('#loginMessage');
       try {
-        const payload = formValues(event.currentTarget);
+        const payload = { ...formValues(event.currentTarget), deviceId: clientDeviceId() };
         const data = await api('/api/auth/login', { method: 'POST', body: payload });
         handleLoginSuccess(data, message, payload.rememberMe === 'on');
       } catch (error) {
-        message.className = 'form-message error';
-        message.textContent = error.message;
+        showLoginFailure(message, error);
       }
     });
 
@@ -1307,8 +1345,12 @@
       }
     }, true);
 
-    $$('.nav-link[data-view]').forEach((button) => {
-      button.addEventListener('click', () => {
+    const activateView = viewId => {
+        const normalized = viewId === 'dashboard' ? 'dashboardView' : viewId;
+        const button = $$('.nav-link[data-view]').find(item => item.dataset.view === normalized);
+        if (!button) return;
+        if (window.DAKSH_NAV?.guardView(normalized, () => activateView(normalized))) return;
+        window.DAKSH_NAV?.commitView(normalized, activateView);
         $$('.nav-link').forEach((item) => item.classList.remove('active'));
         button.classList.add('active');
         $$('.view').forEach((view) => view.classList.remove('active'));
@@ -1316,8 +1358,9 @@
         $('#pageTitle').textContent = button.textContent;
         if (button.dataset.view === 'masterView') loadRequiredColumns().catch(() => {});
         if (button.dataset.view === 'verifyView') loadVerification().catch((error) => toast(error.message, 'error'));
-      });
-    });
+    };
+    $$('.nav-link[data-view]').forEach(button => button.addEventListener('click', () => activateView(button.dataset.view)));
+    window.DAKSH_NAV?.commitView('dashboardView', activateView);
 
     $('#refreshButton')?.addEventListener('click', async () => {
       await Promise.all([loadDealers(), loadInventory(), loadDevices()]);
@@ -1786,6 +1829,13 @@
       socket.on('scan:saved', (scan = {}) => prependRecentScan(scan));
       socket.on('scan:deleted', () => loadInventory().catch(console.warn));
       socket.on('stats:update', () => loadInventory().catch(console.warn));
+      socket.on('inventory:update', () => loadInventory().catch(console.warn));
+      socket.on('dashboard:update', () => loadInventory().catch(console.warn));
+      socket.on('reports:update', () => loadInventory().catch(console.warn));
+      socket.on('scan:last10:update', (payload = []) => {
+        const scans = Array.isArray(payload) ? payload : (payload.recent || []);
+        scans.slice(0, 10).forEach((scan) => prependRecentScan(scan));
+      });
       socket.on('devices:update', () => loadDevices().catch(console.warn));
       socket.on('dealers:update', () => loadDealers().catch(console.warn));
       socket.on('master:update', () => loadMasterSearch().catch(console.warn));

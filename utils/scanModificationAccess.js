@@ -5,11 +5,20 @@ function canModifyScans(user) {
   return ['admin', 'super_admin'].includes(role) || AUDIT_ROLES.has(role);
 }
 
-function assertScanModificationAccess(req, scan) {
+function assertScanModificationAccess(req, scan, options = {}) {
   const user = req?.user;
   const role = String(user?.role || '').trim().toLowerCase();
   const deny = (message) => { const error = new Error(message); error.status = 403; throw error; };
-  if (!canModifyScans(user)) deny('Scan modification permission required.');
+  if (options.inwardQuantityAddition === true) {
+    if (String(scan?.scanType || scan?.type || '').trim().toUpperCase() !== 'INWARD') {
+      deny('Only inward scans can add manual bin quantity.');
+    }
+    if (!user || user.permissions?.canScanInward !== true) {
+      deny('Your account is not permitted to perform INWARD scans.');
+    }
+  } else if (!canModifyScans(user)) {
+    deny('Scan modification permission required.');
+  }
   const dealer = String(scan?.dealerCode || '').trim().toUpperCase();
   const activeDealer = String(req?.activeDealerId || '').trim().toUpperCase();
   if (scan && activeDealer && activeDealer !== dealer) deny('Scan belongs to another dealer.');

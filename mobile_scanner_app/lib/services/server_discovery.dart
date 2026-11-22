@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:multicast_dns/multicast_dns.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 
 import 'settings_store.dart';
 
@@ -27,8 +28,18 @@ class ServerDiscovery {
     Duration timeout = const Duration(seconds: 4),
   }) async {
     final saved = await settings.savedServerUrl;
+    final remote = await settings.remoteServerUrl;
+    final pairedLocal = await settings.pairedLocalServerUrl;
+    final cellular = await Connectivity().checkConnectivity() ==
+        ConnectivityResult.mobile;
     final candidates = <String>{
-      if (saved.isNotEmpty) saved,
+      if (!cellular && pairedLocal.isNotEmpty) pairedLocal,
+      if (!cellular && saved.isNotEmpty) saved,
+      if (remote.isNotEmpty) remote,
+      if (cellular &&
+          remote.isEmpty &&
+          SettingsStore.normalizeRemoteServerUrl(saved).isNotEmpty)
+        saved,
       if (SettingsStore.productionServerUrl.isNotEmpty)
         SettingsStore.productionServerUrl,
     };
@@ -36,7 +47,7 @@ class ServerDiscovery {
     for (final candidate in candidates) {
       final url = SettingsStore.normalizeServerUrl(candidate);
       if (url.isNotEmpty && await _isDakshServer(url, timeout)) {
-        await settings.saveDiscoveredServer(url: url);
+        if (!cellular) await settings.saveDiscoveredServer(url: url);
         return DiscoveredServer(
           serverUrl: url,
           displayStatus: 'Server online',
@@ -44,7 +55,14 @@ class ServerDiscovery {
       }
     }
 
-    final local = await _discoverLocal(timeout);
+    // Android reports the device as using mobile data when it is the owner of
+    // a hotspot.  A Daksh PC joined to that hotspot is still a local peer, so
+    // try short mDNS discovery before declaring the paired server unreachable.
+    // On ordinary cellular data this fails quickly and remote HTTPS remains
+    // the only usable endpoint.
+    final local = await _discoverLocal(
+      cellular ? const Duration(seconds: 2) : timeout,
+    );
     if (local == null) return null;
     await settings.saveDiscoveredServer(
       url: local.serverUrl,

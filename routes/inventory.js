@@ -15,13 +15,16 @@ const DeletedScanLog = require('../models/DeletedScanLog');
 const DuplicateScanLog = require('../models/DuplicateScanLog');
 const VerificationLog = require('../models/VerificationLog');
 const AuditLog = require('../models/AuditLog');
+const AuditCountEvent = require('../models/AuditCountEvent');
 const auth = require('./auth');
 const scanModification = require('../services/ScanModificationService');
+const centralBins = require('../services/CentralBinService');
 const { requireScanModification, assertScanModificationAccess } = require('../utils/scanModificationAccess');
 const { stockMovementQuantity } = require('../utils/stockQuantity');
 const { loadPartStock } = require('../services/StockCalculationService');
 const { withDatabaseTransaction } = require('../services/prisma');
 const { normalizePartNumber } = require('../utils/normalize');
+const { defaultQuantityFromMoq } = require('../utils/partMoq');
 const { parseScanValue } = require('../utils/scanParser');
 const { findCataloguePart, cataloguePayload } = require('../utils/catalogue');
 const { makeQrFingerprint, isDuplicateKeyError } = require('../utils/scanIdentity');
@@ -61,6 +64,7 @@ const {
   savedAuditPrice,
   scanWithSavedAuditPrice
 } = require('../utils/partMasterPrice');
+const { summarizeAuditCounts, PRICE_POLICY } = require('../services/AuditCountService');
 
 const router = express.Router();
 const VALID_TYPES = ['AUDIT', 'INWARD', 'OUTWARD', 'VERIFICATION', 'FITTED', 'DAMAGE'];
@@ -464,10 +468,12 @@ function fittedAnyIdentityFilter(fields = {}) {
 
 function prepareFittedScan(scan = {}, qty = 0) {
   const sourceBin = upper(scan.binLocation || scan.bin || '');
+  const autoDetected = Boolean(scan.autoDetectedBin || scan.binSelectionMode === 'AUTO_FITTED_STOCK' || scan.binSelectionMode === 'AUTO_UPI');
+  const selectionMode = String(scan.binSelectionMode || '').trim();
   scan.binLocation = sourceBin;
   scan.bin = sourceBin;
-  scan.binSelectionMode = sourceBin ? 'MANUAL' : '';
-  scan.autoDetectedBin = false;
+  scan.binSelectionMode = sourceBin ? (autoDetected ? (selectionMode || 'AUTO_FITTED_STOCK') : 'MANUAL') : '';
+  scan.autoDetectedBin = autoDetected;
   scan.isFitted = true;
   scan.fittedQty = Number(qty || scan.quantity || scan.qty || 1);
   scan.fittedLocation = 'VEHICLE';
@@ -1675,6 +1681,9 @@ async function addManualQuantity(existing = {}, input = {}, req) {
   const requestId = clean(input.manualAddRequestId || input.uniqueScanId || input.scanId || input.clientScanId || input.syncKey || '');
   if (!requestId) return { error: 'Manual quantity update request ID is required.' };
   const partNumber = normalizePartNumber(existing.normalizedPartNumber || existing.partNumber || existing.part || input.partNumber || input.part || '');
+  if (upper(existing.scanType || existing.type) !== 'INWARD' || upiCodeValue(existing)) {
+    return { error: 'Manual quantity can only be added to an inward part-only scan.' };
+  }
   const masterPrice = await getPriceFromPartMaster(partNumber, existing.dealerCode || input.dealerCode).catch(() => null);
 
   const now = new Date();
@@ -1720,8 +1729,9 @@ async function addManualQuantity(existing = {}, input = {}, req) {
         }
       }], req, {
         action: 'UPDATE',
+        inwardQuantityAddition: true,
         filter: { lastManualAddRequestId: { $ne: requestId } },
-        reason: input.reason,
+        reason: input.reason || input.smartBinReason || 'Manual quantity addition',
         remarks: input.remarks
       });
     } catch (error) {
@@ -2017,9 +2027,10 @@ async function smartBinSuggestionForScan(input = {}) {
     partNumber,
     binLocation: currentBin
   }, {
-    // Manual inward placement must use current counted inventory rather than
-    // a stale bin projection. Other scan paths retain their existing fast path.
-    refresh: manualInward,
+    // The popup and reports must agree on available quantity. Rebuild this
+    // part's lightweight projection from active ledger rows so a deleted or
+    // reversed transaction cannot remain as phantom bin stock.
+    refresh: true,
     promptOnLastBin: manualInward,
     settings: smartBinSettings || {}
   }).catch(() => ({
@@ -2059,7 +2070,7 @@ async function smartBinSuggestionForScan(input = {}) {
   };
 }
 
-async function autoDetectOutwardBin({ dealerCode, auditId, partNumber, binLocation }) {
+async function autoDetectOutwardBin({ dealerCode, auditId, partNumber, binLocation, quantity = 1 }) {
   const dealer = normalizeDealerCode(dealerCode);
   const part = normalizePartNumber(partNumber);
   if (!dealer || !part) return null;
@@ -2085,8 +2096,11 @@ async function autoDetectOutwardBin({ dealerCode, auditId, partNumber, binLocati
   if (auditId) match.auditId = String(auditId).trim();
   const scans = uniqueReportScans(await Inventory.find(match).sort({ timestamp: 1, createdAt: 1 }).lean());
   const byBin = new Map();
+  const requiredQty = Math.abs(numberValue(quantity, 1));
   scans.forEach((scan) => {
-    const bin = upper(scan.binLocation || scan.bin);
+    // Deductions carry their original source bin in stockDeductedFromBin.
+    // Always use that value so a movement cannot reduce another physical bin.
+    const bin = upper(scan.stockDeductedFromBin || scan.sourceBin || scan.binLocation || scan.bin);
     if (!bin || ['NULL', 'UNDEFINED'].includes(bin)) return;
     const row = byBin.get(bin) || { _id: bin, availableQty: 0, inwardQty: 0, oldestScanTime: scan.timestamp, oldestCreatedAt: scan.createdAt };
     row.availableQty += stockQty(scan);
@@ -2097,7 +2111,7 @@ async function autoDetectOutwardBin({ dealerCode, auditId, partNumber, binLocati
     }
     byBin.set(bin, row);
   });
-  const rows = Array.from(byBin.values()).filter((row) => row.inwardQty > 0 && row.availableQty > 0);
+  const rows = Array.from(byBin.values()).filter((row) => row.inwardQty > 0 && row.availableQty >= requiredQty);
   if (!rows.length) return null;
   const binCodes = rows.map((row) => upper(row._id)).filter(Boolean);
   const bins = await Bin.find({ dealerCode: dealer, binCode: { $in: binCodes } }).lean().catch(() => []);
@@ -2473,7 +2487,7 @@ async function updateScanDetails(req, res) {
       mrpPendingUpdatedAt: now
     };
     if (scanType === 'FITTED') update.fittedQty = qty;
-    if (['OUTWARD', 'FITTED'].includes(scanType)) {
+    if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(scanType)) {
       update.autoDetectedBin = false;
       update.binSelectionMode = 'MANUAL';
       update.stockDeductedFromBin = binLocation;
@@ -2548,6 +2562,9 @@ async function updateScanDetails(req, res) {
     const publicRow = publicScan(updated);
     invalidateInventoryCaches(scanDashboardScope(publicRow), ['price']);
     await refreshInventoryUpiState(publicRow).catch(() => undefined);
+    // If a quantity correction makes stock available in a formerly removed
+    // location, restore that central Bin Master record before clients refresh.
+    await centralBins.recoverStockBins(publicRow.dealerCode || scan.dealerCode).catch(() => undefined);
     if (req.io) {
       req.io.emit('scan:saved', publicRow);
       req.io.emit('inventory:update', { reason: 'scan-details-update', scan: publicRow, dealerCode: publicRow.dealerCode || '', auditId: publicRow.auditId || '', at: now });
@@ -2686,6 +2703,19 @@ async function saveScanRequest(req, res) {
     }
     if (!(Number(preQty) > 0)) {
       return res.status(400).json({ success: false, message: 'Quantity must be greater than zero.' });
+    }
+    // Check the normalized quantity against the selected physical source bin.
+    // A positive balance alone is not enough to authorize a deduction.
+    if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(type)) {
+      if (!binLocation) return res.status(400).json({ success: false, message: BIN_REQUIRED_MESSAGE });
+      const detected = await autoDetectOutwardBin({ dealerCode, auditId, partNumber: part, binLocation, quantity: preQty });
+      if (!detected || !detected.binLocation) {
+        return res.status(409).json({ success: false, message: NO_OUTWARD_STOCK_MESSAGE });
+      }
+      binLocation = detected.binLocation;
+      autoDetectedBin = false;
+      binSelectionMode = 'MANUAL';
+      stockDeductedFromBin = detected.binLocation;
     }
     const duplicateIdentityRaw = rawScanText || upiNo;
     const serverSavedStatus = normalizedSyncStatus({
@@ -3015,6 +3045,10 @@ async function saveScanRequest(req, res) {
       pricePeriodStatus: valueFields.pricePeriodStatus,
       dlc: valueFields.currentCatalogueDLC || valueFields.dlc || 0,
       dlc: finalDlc,
+      inwardQuantitySnapshot: type === 'INWARD' ? qty : null,
+      inwardDlcSnapshot: type === 'INWARD' ? finalDlc : null,
+      inwardLedgerRecordedAt: type === 'INWARD' ? timestamp : null,
+      inwardLedgerTransactionRef: type === 'INWARD' ? uniqueScanId : '',
       allowCrossBinDuplicate,
       smartBinEnabled: booleanFlag(req.body.smartBinEnabled),
       smartBinDecision: String(req.body.smartBinDecision || '').trim().toUpperCase(),
@@ -3292,6 +3326,13 @@ async function updateScanDetails(req, res) {
     if (!scan) return res.status(404).json({ success: false, message: 'Scan record not found' });
     assertScanModificationAccess(req, scan);
 
+    // Quantity corrections are an authorised, audited operation.  Inward rows
+    // used to be rejected here even when the user was correcting a manual
+    // entry, which made the "Edit Quantity" control unusable.  The update is
+    // still performed through ScanModificationService: it requires a reason,
+    // writes a before/after audit record and prevents a quantity below stock
+    // that has already been used by a later movement.
+
     const oldPartNumber = normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part || '');
     const partNumber = normalizePartNumber(firstValue(req.body || {}, ['partNumber', 'part', 'partNo']) || oldPartNumber);
     const qty = optionalNumber(firstValue(req.body || {}, ['qty', 'quantity']));
@@ -3326,7 +3367,7 @@ async function updateScanDetails(req, res) {
       mrpPendingUpdatedAt: now
     };
     if (scanType === 'FITTED') update.fittedQty = qty;
-    if (['OUTWARD', 'FITTED'].includes(scanType)) {
+    if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(scanType)) {
       update.autoDetectedBin = false;
       update.binSelectionMode = 'MANUAL';
       update.stockDeductedFromBin = binLocation;
@@ -3539,6 +3580,19 @@ async function saveScanRequest(req, res) {
     }
     if (!(Number(preQty) > 0)) {
       return res.status(400).json({ success: false, message: 'Quantity must be greater than zero.' });
+    }
+    // Check the normalized quantity against the selected physical source bin.
+    // A positive balance alone is not enough to authorize a deduction.
+    if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(type)) {
+      if (!binLocation) return res.status(400).json({ success: false, message: BIN_REQUIRED_MESSAGE });
+      const detected = await autoDetectOutwardBin({ dealerCode, auditId, partNumber: part, binLocation, quantity: preQty });
+      if (!detected || !detected.binLocation) {
+        return res.status(409).json({ success: false, message: NO_OUTWARD_STOCK_MESSAGE });
+      }
+      binLocation = detected.binLocation;
+      autoDetectedBin = false;
+      binSelectionMode = 'MANUAL';
+      stockDeductedFromBin = detected.binLocation;
     }
     const duplicateIdentityRaw = rawScanText || upiNo;
     const serverSavedStatus = normalizedSyncStatus({
@@ -3829,6 +3883,10 @@ async function saveScanRequest(req, res) {
       pricePeriodStatus: valueFields.pricePeriodStatus,
       dlc: valueFields.currentCatalogueDLC || valueFields.dlc || 0,
       dlc: finalDlc,
+      inwardQuantitySnapshot: type === 'INWARD' ? qty : null,
+      inwardDlcSnapshot: type === 'INWARD' ? finalDlc : null,
+      inwardLedgerRecordedAt: type === 'INWARD' ? timestamp : null,
+      inwardLedgerTransactionRef: type === 'INWARD' ? uniqueScanId : '',
       upiCode,
       bin: binLocation,
       binLocation,
@@ -4246,6 +4304,144 @@ async function processScanRequest(req, res) {
   }
 }
 
+async function recordAuditCount(req, res) {
+  try {
+    const body = req.body || {};
+    const dealerCode = upper(req.activeDealerId || '');
+    const requestedAuditId = String(req.authorizedAuditId || body.auditId || '').trim();
+    const partNumber = normalizePartNumber(body.partNumber || body.part || body.normalizedPartNumber || '');
+    const binLocation = normalizeBinLocation(body.binLocation || body.bin || '');
+    const captureMode = String(body.captureMode || '').trim().toUpperCase();
+    const rawScan = String(firstValue(body, ['rawScan', 'rawScanString', 'rawBarcode', 'rawQR']) || '').trim();
+    const parsed = parseRawScan(rawScan);
+    const uniqueItemKey = String(extractUpiId(body, parsed) || body.upiCode || '').trim().toUpperCase();
+    const quantity = Number(body.quantity ?? body.qty);
+
+    if (!dealerCode) return res.status(400).json({ success: false, message: 'Select an active dealer before counting.' });
+    const audit = requestedAuditId
+      ? await Audit.findOne({ dealerCode, auditId: requestedAuditId }).lean() || await Audit.findById(requestedAuditId).lean()
+      : await getActiveAudit({ dealerCode });
+    const auditId = String(audit?.auditId || audit?._id || '').trim();
+    const auditStatus = upper(audit?.auditStatus || audit?.status || '');
+    if (!audit || upper(audit.dealerCode) !== dealerCode || !auditId || !['ACTIVE', 'IN_PROGRESS', 'OPEN'].includes(auditStatus)) {
+      return res.status(423).json({
+        success: false,
+        code: 'AUDIT_NOT_WRITABLE',
+        message: 'Changes are allowed only while the selected audit is ACTIVE.'
+      });
+    }
+    if (!isValidPartNumber(partNumber)) return res.status(400).json({ success: false, message: 'Enter a valid part number.' });
+    if (!binLocation) return res.status(400).json({ success: false, message: BIN_REQUIRED_MESSAGE });
+    if (!['UNIT', 'SNAPSHOT'].includes(captureMode)) return res.status(400).json({ success: false, message: 'Choose a supported audit count method.' });
+    if (captureMode === 'UNIT' && !uniqueItemKey) return res.status(422).json({
+      success: false, code: 'AUDIT_COUNT_UNIQUE_CODE_REQUIRED',
+      message: 'This barcode has no unique item code. Use Manual Entry to enter the verified bin quantity.'
+    });
+    if (captureMode === 'SNAPSHOT' && (!Number.isFinite(quantity) || quantity < 0)) {
+      return res.status(400).json({ success: false, message: 'Verified counted quantity cannot be negative.' });
+    }
+
+    await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation);
+    const partScope = { dealerCode, auditId, partNumber };
+    const existingPartEvents = await AuditCountEvent.find(partScope).sort({ timestamp: 1, createdAt: 1 }).lean();
+    const partCount = summarizeAuditCounts(existingPartEvents, partScope).get(partNumber);
+    const binCount = partCount?.bins.find((item) => item.binLocation === binLocation);
+    const requestedMode = captureMode === 'UNIT' ? 'UNIT' : 'MANUAL';
+    const actor = req.user || {};
+
+    if (captureMode === 'UNIT') {
+      const existingItem = await AuditCountEvent.findOne({ dealerCode, auditId, uniqueItemKey }).lean();
+      if (existingItem) {
+        if (existingItem.partNumber !== partNumber || existingItem.binLocation !== binLocation) {
+          return res.status(409).json({
+            success: false, code: 'AUDIT_ITEM_ALREADY_COUNTED',
+            message: 'This unique item was already counted under a different part or bin.'
+          });
+        }
+        return res.json({ success: true, duplicate: true, auditCountedQty: partCount?.auditCountedQty || 0 });
+      }
+    }
+
+    if (binCount?.countMode && binCount.countMode !== requestedMode) {
+      return res.status(409).json({
+        success: false, code: 'AUDIT_COUNT_METHOD_MISMATCH',
+        message: 'This part/bin was counted using a different method. Contact an Admin for a controlled recount.'
+      });
+    }
+
+    let eventType = captureMode === 'UNIT' ? 'UNIT_CAPTURE' : 'MANUAL_SNAPSHOT';
+    let reason = captureMode === 'UNIT' ? 'Verified unique-item audit count' : 'Initial verified manual audit count';
+    const previousQty = Number(binCount?.countedQty || 0);
+    if (captureMode === 'SNAPSHOT' && binCount) {
+      if (previousQty === quantity) return res.json({ success: true, unchanged: true, auditCountedQty: partCount.auditCountedQty });
+      if (!auth.isAdminRole(actor.role) || !String(body.reason || '').trim()) {
+        return res.status(403).json({
+          success: false, code: 'AUDIT_COUNT_CORRECTION_REQUIRED',
+          message: 'A changed count requires an Admin correction with a reason.'
+        });
+      }
+      eventType = 'CORRECTION';
+      reason = String(body.reason).trim();
+    }
+
+    const priorEventsForPart = existingPartEvents;
+    const lockedPrice = priorEventsForPart.length
+      ? Number(priorEventsForPart[0].dlcSnapshot || 0)
+      : Number((await getPricesFromPartMaster([partNumber], dealerCode)).get(partNumber)?.dlc || 0);
+    const requestId = String(body.clientScanId || body.uniqueScanId || body.scanId || randomUUID()).trim();
+    const eventKey = captureMode === 'UNIT'
+      ? `UNIT:${dealerCode}:${auditId}:${uniqueItemKey}`
+      : `SNAPSHOT:${dealerCode}:${auditId}:${partNumber}:${binLocation}:${requestId}`;
+    const timestamp = new Date();
+    const row = {
+      eventKey,
+      dealerCode,
+      auditId,
+      partNumber,
+      binLocation,
+      eventType,
+      countMode: requestedMode,
+      uniqueItemKey: captureMode === 'UNIT' ? uniqueItemKey : null,
+      quantity: captureMode === 'UNIT' ? 1 : quantity,
+      dlcSnapshot: Number.isFinite(lockedPrice) ? lockedPrice : 0,
+      pricePolicy: PRICE_POLICY,
+      reason,
+      userId: String(actor.id || actor._id || ''),
+      username: String(actor.username || actor.email || ''),
+      userRole: String(actor.role || ''),
+      approvedByUserId: eventType === 'CORRECTION' ? String(actor.id || actor._id || '') : null,
+      approvedByUsername: eventType === 'CORRECTION' ? String(actor.username || actor.email || '') : null,
+      approvedAt: eventType === 'CORRECTION' ? timestamp : null,
+      timestamp
+    };
+
+    let saved;
+    try {
+      saved = await AuditCountEvent.create(row);
+    } catch (error) {
+      const duplicate = captureMode === 'UNIT'
+        ? await AuditCountEvent.findOne({ dealerCode, auditId, uniqueItemKey }).lean()
+        : await AuditCountEvent.findOne({ eventKey }).lean();
+      if (!duplicate) throw error;
+      return res.json({ success: true, duplicate: true, auditCountedQty: partCount?.auditCountedQty || 0 });
+    }
+
+    const allCountEvents = await AuditCountEvent.find(partScope).sort({ timestamp: 1, createdAt: 1 }).lean();
+    const updatedCount = summarizeAuditCounts(allCountEvents, partScope).get(partNumber);
+    invalidateInventoryCaches({ dealerCode, auditId }, ['audit-count', 'report']);
+    return res.status(201).json({
+      success: true,
+      eventId: String(saved.id || saved._id || ''),
+      eventType,
+      auditCountedQty: updatedCount?.auditCountedQty || 0,
+      auditCountDlc: updatedCount?.dlcSnapshot || 0,
+      pricePolicy: PRICE_POLICY
+    });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, code: error.code, message: error.message || 'Audit count could not be saved.' });
+  }
+}
+
 router.get('/verify', auth.requireAuth, verifyPartRequest);
 router.post('/verify', auth.requireAuth, verifyPartRequest);
 
@@ -4321,6 +4517,7 @@ async function smartBinCheckHandler(req, res) {
 router.post('/duplicate-check', auth.requireAuth, duplicateCheckHandler);
 router.post('/check-duplicate', auth.requireAuth, duplicateCheckHandler);
 router.post('/smart-bin-check', auth.requireAuth, smartBinCheckHandler);
+router.post('/audit-count', auth.requireAuth, recordAuditCount);
 
 router.post('/process', auth.requireAuth, processScanRequest);
 router.post('/process-scan', auth.requireAuth, processScanRequest);
@@ -4644,12 +4841,12 @@ router.post('/sync', auth.requireAuth, async (req, res) => {
         let autoDetectedBin = false;
         let binSelectionMode = ['INWARD', 'OUTWARD', 'FITTED', 'DAMAGE'].includes(type) ? 'MANUAL' : '';
         let stockDeductedFromBin = '';
-        if (['OUTWARD', 'FITTED'].includes(type)) {
+        if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(type)) {
           if (!binLocation) {
             failed.push({ uniqueScanId, message: BIN_REQUIRED_MESSAGE, item });
             continue;
           }
-          const detected = await autoDetectOutwardBin({ dealerCode, auditId, partNumber: part, binLocation });
+          const detected = await autoDetectOutwardBin({ dealerCode, auditId, partNumber: part, binLocation, quantity: finalQty });
           if (!detected || !detected.binLocation) {
             failed.push({ uniqueScanId, message: NO_OUTWARD_STOCK_MESSAGE, item });
             continue;
@@ -4763,6 +4960,10 @@ router.post('/sync', auth.requireAuth, async (req, res) => {
           pricePeriodStatus: valueFields.pricePeriodStatus,
           dlc: valueFields.currentCatalogueDLC || valueFields.dlc || 0,
           dlc: finalDlc,
+          inwardQuantitySnapshot: type === 'INWARD' ? finalQty : null,
+          inwardDlcSnapshot: type === 'INWARD' ? finalDlc : null,
+          inwardLedgerRecordedAt: type === 'INWARD' ? timestamp : null,
+          inwardLedgerTransactionRef: type === 'INWARD' ? uniqueScanId : '',
           bin: finalBinLocation,
           binLocation: finalBinLocation,
           autoDetectedBin,
@@ -4885,16 +5086,18 @@ router.get('/resolve-code', auth.requireAuth, async (req, res) => {
     if (!decoded.success) return res.status(422).json({ success: false, message: decoded.message,
       rawValue: decoded.rawValue, extractedPartNumber: decoded.partNumber || '', reason: decoded.reason,
       failureReason: decoded.failureReason || decoded.message });
-    const bins = decoded.identityKind === 'SKU' && audit
-      ? await require('../services/SkuStockService').loadSkuBins({ dealerCode, auditId: clean(audit.auditId || audit._id), partNumber: decoded.partNumber }) : [];
-    return res.json({ success: true, parsedCode: { ...decoded, price: undefined },
-      master: decoded.price?.masterRecord, binOptions: bins });
+    const stockEligibility = decoded.identityKind === 'SKU' && audit
+      ? await require('../services/SkuStockService').loadSkuStockEligibility({ dealerCode, auditId: clean(audit.auditId || audit._id), partNumber: decoded.partNumber }) : null;
+    const defaultQuantity = defaultQuantityFromMoq(decoded.price?.moq || decoded.price?.masterRecord?.moq);
+    return res.json({ success: true, parsedCode: { ...decoded, price: undefined, defaultQuantity },
+      master: decoded.price?.masterRecord ? { ...decoded.price.masterRecord, defaultQuantity } : undefined,
+      binOptions: stockEligibility?.binOptions || [], stockEligibility });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/set-bin', auth.requireAuth, async (req, res) => {
+async function setScanBin(req, res, { create = false } = {}) {
   try {
     const dealerCode = normalizeDealerCode(req.body.dealerCode);
     const binLocation = upper(req.body.binLocation);
@@ -4902,19 +5105,23 @@ router.post('/set-bin', auth.requireAuth, async (req, res) => {
       || ['NULL', 'UNDEFINED'].includes(binLocation)) {
       return res.status(400).json({ success: false, valid: false, message: 'Enter a valid bin location.' });
     }
-    // Typing/selecting a location is an explicit request to use it for this
-    // dealer. Register missing locations and restore locations deactivated in
-    // error; bin codes are scoped to a dealer.
-    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation);
-    if (result.created || result.reactivated) req.io?.emit('master:update', { dealerCode, scope: 'bins' });
-    const message = result.created ? `Bin ${binLocation} created and ready`
-      : result.reactivated ? `Bin ${binLocation} activated and ready` : `Bin ${binLocation} ready`;
+    const scanType = upper(req.body.scanType || req.body.type || 'INWARD');
+    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
+      createForInward: create && scanType === 'INWARD',
+      reactivateForInward: scanType === 'INWARD'
+    });
     return res.json({ success: true, valid: true, binLocation, created: result.created,
-      reactivated: result.reactivated, message });
+      reactivated: result.reactivated,
+      message: result.created ? `Bin ${binLocation} created and ready for inward scan`
+        : result.reactivated ? `Bin ${binLocation} restored and ready for inward scan`
+          : `Authorized bin ${binLocation} ready` });
   } catch (error) {
-    return res.status(500).json({ success: false, valid: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, valid: false, message: error.message });
   }
-});
+}
+
+router.post('/set-bin', auth.requireAuth, (req, res) => setScanBin(req, res));
+router.post('/create-bin', auth.requireAuth, (req, res) => setScanBin(req, res, { create: true }));
 
 router.get('/validate-bin', auth.requireAuth, async (req, res) => {
   try {
@@ -4922,12 +5129,15 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
     const binLocation = upper(req.query.binLocation);
     if (!dealerCode || !binLocation) return res.status(400).json({ success: false, valid: false,
       binLocation, message: 'Enter a dealer and bin location.' });
-    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation);
-    if (result.created || result.reactivated) req.io?.emit('master:update', { dealerCode, scope: 'bins' });
+    const scanType = upper(req.query.scanType || req.query.type || 'INWARD');
+    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
+      reactivateForInward: scanType === 'INWARD'
+    });
     return res.json({ success: true, valid: true, binLocation,
-      created: result.created, reactivated: result.reactivated, message: `Bin ${binLocation} ready` });
+      created: false, reactivated: result.reactivated,
+      message: result.reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, valid: false, message: error.message });
   }
 });
 

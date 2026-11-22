@@ -79,7 +79,7 @@ const { parseScanValue } = require('./scanParser');
 const { MASTER_PRICE_SOURCE } = require('./partMasterPrice');
 const { movementTypeValue } = require('./inventoryMovementState');
 const { fittedPhysicalMovement, fittedWorkshopQuantity } = require('./fittedStock');
-const { stockQuantitySummary } = require('./stockQuantity');
+const { stockQuantitySummary, stockMovementType, stockUnitQuantity, activeStockTransaction } = require('./stockQuantity');
 
 const MASTER_VALUATION_SOURCES = new Set([
   MASTER_PRICE_SOURCE,
@@ -359,6 +359,28 @@ function summarizeMovementBucket(scans = [], options = {}) {
   };
 }
 
+function historicalInwardLedgerEntry(scan = {}) {
+  const type = stockMovementType(scan);
+  const syncStatus = cleanText(scan.syncStatus).toUpperCase();
+  const scanStatus = cleanText(scan.scanStatus).toUpperCase();
+  if (type !== 'INWARD' || !activeStockTransaction(scan)
+    || (syncStatus && syncStatus !== 'SYNCED')
+    || (scanStatus && !['ACCEPTED', 'SUPERVISOR_APPROVED'].includes(scanStatus))) return { quantity: 0, dlc: 0, value: 0 };
+  const quantity = Math.abs(optionalNumber(scan.inwardQuantitySnapshot) ?? stockUnitQuantity(scan));
+  const dlc = optionalNumber(scan.inwardDlcSnapshot ?? scan.inwardDLCSnapshot ?? scan.originalInwardDlc ?? scan.currentCatalogueDLC ?? scan.dlc ?? scan.dlp) ?? 0;
+  return { quantity, dlc: money(dlc), value: money(quantity * dlc) };
+}
+
+function summarizeHistoricalInwardLedger(scans = []) {
+  const total = (Array.isArray(scans) ? scans : []).reduce((result, scan) => {
+    const entry = historicalInwardLedgerEntry(scan);
+    result.actualInwardScannedQty += entry.quantity;
+    result.actualInwardScannedDlcValue += entry.value;
+    return result;
+  }, { actualInwardScannedQty: 0, actualInwardScannedDlcValue: 0 });
+  return { actualInwardScannedQty: money(total.actualInwardScannedQty), actualInwardScannedDlcValue: money(total.actualInwardScannedDlcValue) };
+}
+
 /**
  * Validates that report value calculation uses the current Part Master price.
  * @param {Object} reportRow - Row from report with values
@@ -470,6 +492,8 @@ module.exports = {
   scanValueRow,
   scanValuation,
   summarizeMovementBucket,
+  historicalInwardLedgerEntry,
+  summarizeHistoricalInwardLedger,
   reportRowFromScan,
   validateReportValueSource,
   aggregateReportValues

@@ -8,7 +8,7 @@ const files = [];
 
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (ignored.has(entry.name)) continue;
+    if (ignored.has(entry.name) || entry.name.startsWith('.perfect-daksh-build')) continue;
     if (entry.name.startsWith('.chrome-check-profile')) continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {

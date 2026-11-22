@@ -62,6 +62,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   static const _scanDebug = bool.fromEnvironment('SCAN_DECODE_LOGS');
 
   Timer? _foregroundSyncTimer;
+  Timer? _authHeartbeatTimer;
+  bool _authHeartbeatInFlight = false;
+  bool _authMonitoringEnabled = true;
+  bool _appResumed = true;
+  int _authHeartbeatIntervalSeconds = 15;
   Timer? _qrIdleTimer;
   StreamSubscription<ConnectivityResult>? _connectivitySub;
   List<ScanRecord> _lastScans = [];
@@ -83,6 +88,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   bool _syncInFlight = false;
   bool _syncRequested = false;
   Timer? _liveRefreshTimer;
+  Timer? _binCreateTimer;
   bool _duplicateDialogOpen = false;
   bool _movementPromptOpen = false;
   Map<String, dynamic> _partStock = {};
@@ -150,29 +156,49 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
     _connectivitySub = Connectivity().onConnectivityChanged.listen((result) {
       final hasNetwork = result != ConnectivityResult.none;
-      if (mounted) setState(() => _online = hasNetwork);
+      if (mounted) {
+        setState(() {
+          _online = hasNetwork;
+          // A phone can retain a Wi-Fi/mobile transport while the Daksh PC
+          // address changes (for example when moving to a phone hotspot).
+          // Never present the prior network's server as still connected.
+          _serverConnected = false;
+        });
+      }
+      _lastHealthCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
+      _lastDiscoveryAt = DateTime.fromMillisecondsSinceEpoch(0);
       if (hasNetwork) {
-        _setStatus('Online - finding Daksh server...', Colors.blue);
-        unawaited(_autoDiscoverServer(force: true).then((_) {
-          unawaited(_testServer(silent: true, force: true));
-        }));
+        _setStatus('Network changed - finding Daksh server...', Colors.blue);
+        unawaited(_reconnectToServer());
+      } else {
+        _setStatus('Offline mode - scans stay safely on this phone', Colors.orange);
       }
     });
     _foregroundSyncTimer = Timer.periodic(_backgroundSyncInterval, (_) {
-      if (!_online || _syncInFlight) return;
+      if (!_online) return;
+      // A Wi-Fi access point can reconnect without producing a connectivity
+      // event. Re-discover the Daksh PC before attempting the next sync.
+      if (!_serverConnected) {
+        unawaited(_reconnectToServer());
+        return;
+      }
+      if (_syncInFlight) return;
       if (_pendingCount > 0) {
         unawaited(_syncPending(silent: true));
       } else if (_failedCount == 0) {
         unawaited(_testServer(silent: true));
       }
     });
+    _scheduleAuthHeartbeat();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _foregroundSyncTimer?.cancel();
+    _authHeartbeatTimer?.cancel();
     _liveRefreshTimer?.cancel();
+    _binCreateTimer?.cancel();
     _qrIdleTimer?.cancel();
     _connectivitySub?.cancel();
     _defaultBinController.dispose();
@@ -191,13 +217,51 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      _appResumed = false;
       unawaited(_cameraController.stop());
     } else if (state == AppLifecycleState.resumed) {
+      _appResumed = true;
       unawaited(_cameraController.start());
-      unawaited(_autoDiscoverServer(force: true).then((_) {
-        unawaited(_testServer(silent: true, force: true));
-      }));
+      unawaited(_reconnectToServer().then((_) => _sendAuthHeartbeat()));
     }
+  }
+
+  Future<void> _sendAuthHeartbeat() async {
+    if (_authHeartbeatInFlight || !_online || !_serverConnected || !_appResumed) return;
+    _authHeartbeatInFlight = true;
+    try {
+      final response = await ApiClient(_settings).authHeartbeat();
+      if (!mounted) return;
+      _authMonitoringEnabled = response['activityMonitoringEnabled'] != false;
+      final configuredInterval = int.tryParse(
+              (response['heartbeatIntervalSeconds'] ?? '').toString()) ??
+          15;
+      if (configuredInterval != _authHeartbeatIntervalSeconds) {
+        _authHeartbeatIntervalSeconds = configuredInterval.clamp(5, 60).toInt();
+        _scheduleAuthHeartbeat();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      if (error is ApiException && error.statusCode == 401) {
+        _serverConnected = false;
+        _setStatus('Session expired. Log in again; pending scans remain saved.',
+            Colors.orange);
+        await _settings.clearSession();
+        if (!mounted) return;
+        widget.onLogout();
+      }
+    } finally {
+      _authHeartbeatInFlight = false;
+    }
+  }
+
+  void _scheduleAuthHeartbeat() {
+    _authHeartbeatTimer?.cancel();
+    _authHeartbeatTimer = Timer.periodic(
+        Duration(seconds: _authHeartbeatIntervalSeconds), (_) {
+      if (!_appResumed || !_online || !_serverConnected || !_authMonitoringEnabled) return;
+      unawaited(_sendAuthHeartbeat());
+    });
   }
 
   Future<void> _loadState() async {
@@ -282,6 +346,15 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     } catch (_) {}
   }
 
+  Future<void> _reconnectToServer() async {
+    if (!_online) return;
+    await _autoDiscoverServer(force: true);
+    await _testServer(silent: true, force: true);
+    if (_serverConnected && _pendingCount > 0 && !_syncInFlight) {
+      unawaited(_syncPending(silent: true));
+    }
+  }
+
   Future<void> _refreshRecentScans({bool forceServer = false}) async {
     List<ScanRecord> rows = [];
     if (_online && (_serverConnected || forceServer)) {
@@ -299,8 +372,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     });
     if (_online && rows.isNotEmpty && rows.first.partNumber.isNotEmpty) {
       try {
-        final totals = await ApiClient(_settings).partStock(rows.first.partNumber,
-            dealerCode: _dealerCode, auditId: _activeAuditId);
+        final totals = await ApiClient(_settings).partStock(
+            rows.first.partNumber,
+            dealerCode: _dealerCode,
+            auditId: _activeAuditId);
         if (mounted) setState(() => _partStock = totals);
       } catch (_) {}
     }
@@ -353,6 +428,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
           _statusColor = Colors.orange;
         }
       });
+      // DHCP can change the PC address while the phone is away. Retry mDNS
+      // discovery so returning to the same LAN never needs manual setup.
+      if (_online && !force) unawaited(_autoDiscoverServer(force: true));
     }
   }
 
@@ -572,16 +650,25 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 
   Future<String?> _chooseSkuBin(List<Map<String, dynamic>> bins) {
-    return showDialog<String>(context: context, builder: (dialogContext) => SimpleDialog(
-      title: const Text('Choose SKU source bin'),
-      children: [
-        const Padding(padding: EdgeInsets.all(16), child: Text('This barcode identifies a part, not a unique piece. Choose the bin you are taking it from.')),
-        ...bins.map((bin) => SimpleDialogOption(
-          onPressed: () => Navigator.pop(dialogContext, '${bin['binLocation']}'),
-          child: Text('${bin['binLocation']} — ${bin['availableQty']} available'))),
-        SimpleDialogOption(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-      ],
-    ));
+    return showDialog<String>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+              title: const Text('Choose SKU source bin'),
+              children: [
+                const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                        'This barcode identifies a part, not a unique piece. Choose the bin you are taking it from.')),
+                ...bins.map((bin) => SimpleDialogOption(
+                    onPressed: () =>
+                        Navigator.pop(dialogContext, '${bin['binLocation']}'),
+                    child: Text(
+                        '${bin['binLocation']} — ${bin['availableQty']} available'))),
+                SimpleDialogOption(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Cancel')),
+              ],
+            ));
   }
 
   Future<Map<String, String>?> _fittedDetails() async {
@@ -589,30 +676,52 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     final job = TextEditingController();
     final formKey = GlobalKey<FormState>();
     try {
-      return await showDialog<Map<String, String>>(context: context, builder: (dialogContext) => AlertDialog(
-        title: const Text('Fitted vehicle details'),
-        content: Form(key: formKey, child: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextFormField(controller: vehicle, decoration: const InputDecoration(labelText: 'Vehicle registration'),
-            validator: (value) => (value ?? '').trim().isEmpty ? 'Required' : null),
-          TextFormField(controller: job, decoration: const InputDecoration(labelText: 'Job card number'),
-            validator: (value) => (value ?? '').trim().isEmpty ? 'Required' : null),
-        ])),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          FilledButton(onPressed: () {
-            if (formKey.currentState?.validate() == true) {
-              Navigator.pop(dialogContext, {
-                'regdNo': _upper(vehicle.text), 'jobCardNo': _upper(job.text)
-              });
-            }
-          }, child: const Text('Save fitted')),
-        ],
-      ));
-    } finally { vehicle.dispose(); job.dispose(); }
+      return await showDialog<Map<String, String>>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+                title: const Text('Fitted vehicle details'),
+                content: Form(
+                    key: formKey,
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      TextFormField(
+                          controller: vehicle,
+                          decoration: const InputDecoration(
+                              labelText: 'Vehicle registration'),
+                          validator: (value) =>
+                              (value ?? '').trim().isEmpty ? 'Required' : null),
+                      TextFormField(
+                          controller: job,
+                          decoration: const InputDecoration(
+                              labelText: 'Job card number'),
+                          validator: (value) =>
+                              (value ?? '').trim().isEmpty ? 'Required' : null),
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () {
+                        if (formKey.currentState?.validate() == true) {
+                          Navigator.pop(dialogContext, {
+                            'regdNo': _upper(vehicle.text),
+                            'jobCardNo': _upper(job.text)
+                          });
+                        }
+                      },
+                      child: const Text('Save fitted')),
+                ],
+              ));
+    } finally {
+      vehicle.dispose();
+      job.dispose();
+    }
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
-    if (_movementPromptOpen) { return; }
+    if (_movementPromptOpen) {
+      return;
+    }
     if (_requiresBinBeforeScan && _upper(_defaultBinController.text).isEmpty) {
       _setStatus('Enter bin location before scanning', Colors.red);
       return;
@@ -682,8 +791,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         return;
       }
 
-      final currentBin = ['OUTWARD', 'FITTED'].contains(_scanType) && source != 'manual'
-          ? '' : _upper(draft.binLocation);
+      final currentBin =
+          ['OUTWARD', 'FITTED'].contains(_scanType) && source != 'manual'
+              ? ''
+              : _upper(draft.binLocation);
       final api = ApiClient(_settings);
       Future<Map<String, dynamic>?>? smartBinFuture;
       if (source == 'manual' &&
@@ -706,22 +817,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             .catchError((_) => null);
       }
 
-      final duplicateRecord = await _database.latestMatchingScan(
-              rawValue: draft.rawValue,
-              scanType: _scanType,
-              dealerCode: _dealerCode,
-              auditId: _activeAuditId,
-              userId: _userId,
-            );
-      if (duplicateRecord != null) {
-        await _showDuplicateScanAlert(
-          draft,
-          existingRecord: duplicateRecord,
-          reason: 'This part was already scanned.',
-        );
-        _setStatus('Already scanned', Colors.orange);
-        return;
-      }
+      // A scan can be deleted from the PC after this phone has recorded it.
+      // Local history is therefore not authoritative for duplicate decisions;
+      // the server checks current, non-deleted inventory during sync.
 
       if (_activeAuditId.isEmpty) {
         _setStatus(
@@ -739,40 +837,90 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       var resolvedQuantity = draft.quantity;
       var metadata = <String, dynamic>{};
       final captureMode = _scanType;
-      if (source != 'manual' && _online) {
+      // Inward camera scans are the high-volume path.  The raw value is
+      // durably queued below and the shared backend parser resolves it during
+      // the immediate background sync.  Avoiding a round-trip here gives the
+      // operator instant feedback even on busy or temporarily weak Wi-Fi.
+      // Stock-removing movements still resolve online because they may need a
+      // source-bin choice and must be validated before saving.
+      final requiresOnlineResolution =
+          source != 'manual' && _online && captureMode != 'INWARD';
+      if (requiresOnlineResolution) {
         _movementPromptOpen = true;
         try {
-          final resolved = await api.resolveCode(draft.rawValue, draft.barcodeFormat, dealerCode: _dealerCode);
-          final parsed = Map<String, dynamic>.from(resolved['parsedCode'] as Map? ?? {});
+          final resolved = await api.resolveCode(
+              draft.rawValue, draft.barcodeFormat,
+              dealerCode: _dealerCode);
+          final parsed =
+              Map<String, dynamic>.from(resolved['parsedCode'] as Map? ?? {});
           resolvedPart = '${parsed['partNumber'] ?? ''}';
           final decodedQuantity = parsed['quantity'];
-          if (parsed['type'] == 'HERO_QR' && decodedQuantity is num && decodedQuantity.toInt() > 0) {
+          if (parsed['type'] == 'HERO_QR' &&
+              decodedQuantity is num &&
+              decodedQuantity.toInt() > 0) {
             resolvedQuantity = decodedQuantity.toInt();
           }
           metadata['parsedCode'] = parsed;
-          final master = Map<String, dynamic>.from(resolved['master'] as Map? ?? {});
-          metadata['partDescription'] = master['partDescription'] ?? master['partName'] ?? '';
-          if (parsed['identityKind'] == 'SKU' && ['OUTWARD', 'FITTED', 'DAMAGE'].contains(captureMode)) {
-            final bins = (resolved['binOptions'] as List? ?? []).whereType<Map>().map((bin) => Map<String, dynamic>.from(bin)).toList();
-            if (bins.isEmpty) { _setStatus('No eligible physical SKU stock. Scan a unique UPI for tracked stock.', Colors.red); return; }
-            if (resolvedBin.isEmpty || !bins.any((bin) => bin['binLocation'] == resolvedBin)) {
-              resolvedBin = bins.length == 1 ? '${bins.first['binLocation']}'
+          final master =
+              Map<String, dynamic>.from(resolved['master'] as Map? ?? {});
+          // An encoded quantity always wins.  For a resolved SKU barcode/QR
+          // without one, use the same server-calculated MOQ default as manual
+          // entry.  This does not alter UPI/repeated-scan aggregation.
+          if (parsed['quantityProvided'] != true &&
+              parsed['identityKind'] == 'SKU') {
+            final moqQuantity = int.tryParse(
+                '${master['defaultQuantity'] ?? parsed['defaultQuantity'] ?? ''}');
+            if (moqQuantity != null && moqQuantity > 0) {
+              resolvedQuantity = moqQuantity;
+            }
+          }
+          metadata['partDescription'] =
+              master['partDescription'] ?? master['partName'] ?? '';
+          if (parsed['identityKind'] == 'SKU' &&
+              ['OUTWARD', 'FITTED', 'DAMAGE'].contains(captureMode)) {
+            final bins = (resolved['binOptions'] as List? ?? [])
+                .whereType<Map>()
+                .map((bin) => Map<String, dynamic>.from(bin))
+                .toList();
+            if (bins.isEmpty) {
+              _setStatus(
+                  'No eligible physical SKU stock. Scan a unique UPI for tracked stock.',
+                  Colors.red);
+              return;
+            }
+            if (resolvedBin.isEmpty ||
+                !bins.any((bin) => bin['binLocation'] == resolvedBin)) {
+              resolvedBin = bins.length == 1
+                  ? '${bins.first['binLocation']}'
                   : await _chooseSkuBin(bins) ?? '';
-              if (resolvedBin.isEmpty) { _setStatus('Source bin selection cancelled', Colors.orange); return; }
+              if (resolvedBin.isEmpty) {
+                _setStatus('Source bin selection cancelled', Colors.orange);
+                return;
+              }
             }
           }
         } on ApiException catch (error) {
           // A plain existing UPI may have no standalone Part Master match.
-          if (!['OUTWARD', 'FITTED'].contains(captureMode) || draft.rawValue.contains('/')) rethrow;
+          if (!['OUTWARD', 'FITTED'].contains(captureMode) ||
+              draft.rawValue.contains('/')) rethrow;
           if (error.statusCode != 422) rethrow;
-        } finally { _movementPromptOpen = false; }
+        } finally {
+          _movementPromptOpen = false;
+        }
       }
       if (_scanType != captureMode) return;
       if (captureMode == 'FITTED') {
         _movementPromptOpen = true;
         Map<String, String>? details;
-        try { details = await _fittedDetails(); } finally { _movementPromptOpen = false; }
-        if (details == null) { _setStatus('Fitted details cancelled', Colors.orange); return; }
+        try {
+          details = await _fittedDetails();
+        } finally {
+          _movementPromptOpen = false;
+        }
+        if (details == null) {
+          _setStatus('Fitted details cancelled', Colors.orange);
+          return;
+        }
         metadata.addAll(details);
       }
       if (draft.partDescription.isNotEmpty) {
@@ -1181,7 +1329,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     if (result is _ScanDraft) {
       await _handleDraft(result, source: 'manual');
     } else if (result is _LocalPartSaved && mounted) {
-      _setStatus('Local Part saved separately from regular stock', Colors.green);
+      _setStatus(
+          'Local Part saved separately from regular stock', Colors.green);
     }
   }
 
@@ -1252,8 +1401,13 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 
   Future<void> _logout() async {
+    try {
+      await ApiClient(_settings).logout();
+    } catch (error) {
+      debugPrint('Server logout could not be recorded; inactivity recovery remains enabled: $error');
+    }
     await _settings.clearSession();
-    widget.onLogout();
+    if (mounted) widget.onLogout();
   }
 
   Color _recordColor(ScanRecord record) {
@@ -1385,6 +1539,23 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                           text: upper,
                           selection:
                               TextSelection.collapsed(offset: upper.length));
+                    }
+                    _binCreateTimer?.cancel();
+                    if (_scanType == 'INWARD' && upper.trim().isNotEmpty) {
+                      _binCreateTimer =
+                          Timer(const Duration(milliseconds: 450), () async {
+                        if (!_online || _dealerCode.isEmpty) return;
+                        try {
+                          await ApiClient(_settings).createInwardBin(
+                            dealerCode: _dealerCode,
+                            auditId: _activeAuditId,
+                            binLocation: upper,
+                          );
+                          if (mounted) {
+                            _setStatus('Bin $upper ready', Colors.green);
+                          }
+                        } catch (_) {}
+                      });
                     }
                   },
                 ),
@@ -1556,8 +1727,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   ],
                 ),
               ),
-              if (_partStock.isNotEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(
-                '${_partStock['partNumber']} | Inward ${_partStock['inwardQty']} | Outward ${_partStock['outwardQty']} | Fitted ${_partStock['fittedQty']} | Damage ${_partStock['damageQty']} | Available ${_partStock['availableQty']}')),
+              if (_partStock.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                        '${_partStock['partNumber']} | Inward ${_partStock['inwardQty']} | Outward ${_partStock['outwardQty']} | Fitted ${_partStock['fittedQty']} | Damage ${_partStock['damageQty']} | Available ${_partStock['availableQty']}')),
               Container(
                 width: double.infinity,
                 color: Colors.white,
@@ -1577,6 +1751,16 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                           final color = _recordColor(scan);
                           final detailLine = _scanSecondaryLine(scan);
                           final detailColor = _scanSecondaryColor(scan, color);
+                          final mrp = scan.metadata['mrp'] ??
+                              scan.metadata['currentCatalogueMRP'];
+                          final dlc = scan.metadata['dlc'] ??
+                              scan.metadata['currentCatalogueDLC'];
+                          final moq = scan.metadata['moq'];
+                          final prices = [
+                            if (moq != null && '$moq' != '0') 'MOQ $moq',
+                            if (mrp != null && '$mrp' != '0') 'MRP $mrp',
+                            if (dlc != null && '$dlc' != '0') 'DLC $dlc',
+                          ].join('  ·  ');
                           return ListTile(
                             dense: true,
                             leading: Icon(
@@ -1597,6 +1781,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
+                                if (prices.isNotEmpty)
+                                  Text(prices,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12)),
                                 if (detailLine.isNotEmpty) ...[
                                   const SizedBox(height: 2),
                                   Text(
@@ -1773,10 +1962,18 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
   late final TextEditingController _mrpController;
   late final TextEditingController _dlcController;
   late final TextEditingController _remarksController;
+  Timer? _partLookupTimer;
   String _selectedDescription = '';
+  String _selectedMoq = '';
+  String _selectedMrp = '';
+  String _selectedDlc = '';
+  String _loadedMoqPart = '';
+  String _manualQuantityPart = '';
   String _error = '';
   bool _localPart = false;
   bool _savingLocalPart = false;
+  bool _settingAutoQuantity = false;
+  int _partLookupRequestId = 0;
 
   @override
   void initState() {
@@ -1791,10 +1988,13 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
     _mrpController = TextEditingController();
     _dlcController = TextEditingController();
     _remarksController = TextEditingController();
+    _partController.addListener(_onRegularPartChanged);
+    _qtyController.addListener(_onQuantityChanged);
   }
 
   @override
   void dispose() {
+    _partLookupTimer?.cancel();
     _partController.dispose();
     _qtyController.dispose();
     _binController.dispose();
@@ -1808,6 +2008,76 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
     super.dispose();
   }
 
+  int _defaultQuantity(Object? value) {
+    final parsed = int.tryParse('${value ?? ''}'.trim());
+    return parsed != null && parsed > 0 ? parsed : 1;
+  }
+
+  void _setAutoQuantity(int value) {
+    _settingAutoQuantity = true;
+    _qtyController.text = '$value';
+    _settingAutoQuantity = false;
+  }
+
+  void _onQuantityChanged() {
+    if (_settingAutoQuantity) return;
+    final part = _upper(_partController.text);
+    if (part.isNotEmpty) _manualQuantityPart = part;
+  }
+
+  void _clearRegularMaster({bool resetQuantity = false}) {
+    _selectedDescription = '';
+    _selectedMoq = '';
+    _selectedMrp = '';
+    _selectedDlc = '';
+    _loadedMoqPart = '';
+    if (resetQuantity) _setAutoQuantity(1);
+  }
+
+  void _onRegularPartChanged() {
+    final part = _upper(_partController.text);
+    final requestId = ++_partLookupRequestId;
+    _partLookupTimer?.cancel();
+    if (part != _loadedMoqPart) {
+      _manualQuantityPart = '';
+      setState(() => _clearRegularMaster(resetQuantity: true));
+    }
+    if (part.isEmpty) return;
+    _partLookupTimer = Timer(const Duration(milliseconds: 180), () {
+      _loadRegularPartMaster(part, requestId);
+    });
+  }
+
+  Future<void> _loadRegularPartMaster(String part, int requestId) async {
+    try {
+      final result = await ApiClient(widget.settings)
+          .validatePart(partNumber: part, dealerCode: widget.dealerCode);
+      if (!mounted ||
+          requestId != _partLookupRequestId ||
+          _upper(_partController.text) != part) return;
+      if (result['found'] != true) {
+        setState(_clearRegularMaster);
+        return;
+      }
+      final defaultQuantity = _defaultQuantity(result['defaultQuantity']);
+      final moq = _defaultQuantity(result['moq']);
+      setState(() {
+        _selectedDescription = '${result['partDescription'] ?? ''}'.trim();
+        _selectedMoq = '$moq units';
+        _selectedMrp = '${result['mrp'] ?? ''}'.trim();
+        _selectedDlc = '${result['dlc'] ?? ''}'.trim();
+        if (_manualQuantityPart != part) _setAutoQuantity(defaultQuantity);
+        _loadedMoqPart = part;
+      });
+    } catch (_) {
+      if (mounted &&
+          requestId == _partLookupRequestId &&
+          _upper(_partController.text) == part) {
+        setState(_clearRegularMaster);
+      }
+    }
+  }
+
   void _uppercase(TextEditingController controller, String value) {
     final upper = _upper(value);
     if (value == upper) return;
@@ -1815,12 +2085,52 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
         text: upper, selection: TextSelection.collapsed(offset: upper.length));
   }
 
+  String _suggestionText(Map<String, dynamic> part, List<String> keys) {
+    for (final key in keys) {
+      final value = '${part[key] ?? ''}'.trim();
+      if (value.isNotEmpty) return value;
+    }
+    return '';
+  }
+
+  void _applyLocalPartSuggestion(Map<String, dynamic> part) {
+    final description = _suggestionText(
+        part, const ['partDescription', 'partName', 'description']);
+    final category =
+        _suggestionText(part, const ['category', 'productCategory']);
+    final mrp = _suggestionText(part, const ['mrp']);
+    final dlc = _suggestionText(part, const ['dlc']);
+    setState(() {
+      if (description.isNotEmpty) _descriptionController.text = description;
+      if (category.isNotEmpty) _localCategoryController.text = category;
+      if (mrp.isNotEmpty) _mrpController.text = mrp;
+      if (dlc.isNotEmpty) _dlcController.text = dlc;
+      _error = '';
+    });
+  }
+
+  void _applyRegularPartSuggestion(Map<String, dynamic> part) {
+    final number = _upper(part['partNumber'] ?? part['partNo']);
+    if (number.isEmpty) return;
+    final moq = _defaultQuantity(part['moq']);
+    setState(() {
+      _selectedDescription = _suggestionText(
+          part, const ['partDescription', 'partName', 'description']);
+      _selectedMoq = '$moq units';
+      _selectedMrp = _suggestionText(part, const ['mrp']);
+      _selectedDlc = _suggestionText(part, const ['dlc']);
+      if (_manualQuantityPart != number) _setAutoQuantity(moq);
+      _loadedMoqPart = number;
+    });
+  }
+
   void _submit() {
     final part = _upper(_partController.text);
     final bin = _upper(_binController.text);
     final qty = int.tryParse(_qtyController.text.trim()) ?? 1;
     if (part.isEmpty || bin.isEmpty || qty <= 0) {
-      setState(() => _error = 'Enter a part, bin and quantity greater than zero.');
+      setState(
+          () => _error = 'Enter a part, bin and quantity greater than zero.');
       return;
     }
     Navigator.pop(
@@ -1842,11 +2152,14 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
     final mrp = _mrpController.text.trim();
     final dlc = _dlcController.text.trim();
     final description = _descriptionController.text.trim();
-    if (part.isEmpty || _upper(_binController.text).isEmpty || description.isEmpty ||
+    if (part.isEmpty ||
+        _upper(_binController.text).isEmpty ||
+        description.isEmpty ||
         (double.tryParse(quantity) ?? 0) <= 0 ||
         (double.tryParse(mrp) ?? -1) < 0 ||
         (double.tryParse(dlc) ?? -1) < 0) {
-      setState(() => _error = 'Enter bin, part, description, positive quantity, MRP and DLC.');
+      setState(() => _error =
+          'Enter bin, part, description, positive quantity, MRP and DLC.');
       return;
     }
     setState(() {
@@ -1869,7 +2182,10 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
-      if (mounted) setState(() => _error = 'Local Part could not be saved. Check the connection and try again.');
+      if (mounted) {
+        setState(() => _error =
+            'Local Part could not be saved. Check the connection and try again.');
+      }
     } finally {
       if (mounted) setState(() => _savingLocalPart = false);
     }
@@ -1897,15 +2213,20 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
           ),
           const SizedBox(height: 12),
           if (!_localPart) ...[
+            TextField(
+              controller: _binController,
+              textCapitalization: TextCapitalization.characters,
+              decoration:
+                  const InputDecoration(labelText: 'Source Bin Location *'),
+              onChanged: (value) => _uppercase(_binController, value),
+            ),
+            const SizedBox(height: 10),
             SmartPartField(
               controller: _partController,
               scopeKey: widget.dealerCode,
               search: (query) => ApiClient(widget.settings).masterSearchParts(
                   query: query, dealerCode: widget.dealerCode, limit: 8),
-              onSelected: (part) => setState(() {
-                _selectedDescription = (part['partDescription'] ?? '').toString();
-              }),
-              onEdited: () => _selectedDescription = '',
+              onSelected: _applyRegularPartSuggestion,
             ),
             if (_selectedDescription.isNotEmpty)
               Padding(
@@ -1914,18 +2235,35 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
                     style: Theme.of(context).textTheme.bodySmall),
               ),
             const SizedBox(height: 10),
-            TextField(
-              controller: _qtyController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Qty'),
+            InputDecorator(
+              decoration: const InputDecoration(labelText: 'Part Master MOQ'),
+              child: Text(_selectedMoq.isEmpty ? '—' : _selectedMoq),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                  'Auto-filled from Part Master. You can change the quantity before saving.'),
             ),
             const SizedBox(height: 10),
             TextField(
-              controller: _binController,
-              textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(labelText: 'Bin Location'),
-              onChanged: (value) => _uppercase(_binController, value),
+              controller: _qtyController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Quantity *'),
             ),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                  child: InputDecorator(
+                decoration: const InputDecoration(labelText: 'MRP'),
+                child: Text(_selectedMrp.isEmpty ? '—' : _selectedMrp),
+              )),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: InputDecorator(
+                decoration: const InputDecoration(labelText: 'DLC'),
+                child: Text(_selectedDlc.isEmpty ? '—' : _selectedDlc),
+              )),
+            ]),
           ] else ...[
             TextField(
               controller: _binController,
@@ -1934,11 +2272,12 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
               onChanged: (value) => _uppercase(_binController, value),
             ),
             const SizedBox(height: 8),
-            TextField(
+            SmartPartField(
               controller: _localPartController,
-              textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(labelText: 'Part Number'),
-              onChanged: (value) => _uppercase(_localPartController, value),
+              scopeKey: widget.dealerCode,
+              search: (query) => ApiClient(widget.settings).masterSearchParts(
+                  query: query, dealerCode: widget.dealerCode, limit: 8),
+              onSelected: _applyLocalPartSuggestion,
             ),
             const SizedBox(height: 8),
             TextField(
@@ -1948,39 +2287,47 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
             const SizedBox(height: 8),
             TextField(
               controller: _localQtyController,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(labelText: 'Quantity'),
             ),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: TextField(
+              Expanded(
+                  child: TextField(
                 controller: _mrpController,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(labelText: 'MRP'),
               )),
               const SizedBox(width: 10),
-              Expanded(child: TextField(
+              Expanded(
+                  child: TextField(
                 controller: _dlcController,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(labelText: 'DLC'),
               )),
             ]),
             const SizedBox(height: 8),
             TextField(
               controller: _localCategoryController,
-              decoration: const InputDecoration(labelText: 'Category (optional)'),
+              decoration:
+                  const InputDecoration(labelText: 'Category (optional)'),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: _remarksController,
               maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Remarks (optional)'),
+              decoration:
+                  const InputDecoration(labelText: 'Remarks (optional)'),
             ),
           ],
           if (_error.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(_error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              child: Text(_error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ),
         ],
       ),
@@ -1989,8 +2336,11 @@ class _ManualEntryDialogState extends State<_ManualEntryDialog> {
             onPressed: () => Navigator.pop(context),
             child: const Text('Cancel')),
         FilledButton(
-          onPressed: _savingLocalPart ? null : (_localPart ? _saveLocalPart : _submit),
-          child: Text(_savingLocalPart ? 'Saving…' : (_localPart ? 'Save Local Part' : 'Save')),
+          onPressed:
+              _savingLocalPart ? null : (_localPart ? _saveLocalPart : _submit),
+          child: Text(_savingLocalPart
+              ? 'Saving…'
+              : (_localPart ? 'Save Local Part' : 'Save Scan')),
         ),
       ],
     );

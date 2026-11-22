@@ -5,6 +5,16 @@ const comparisonCollator = new Intl.Collator(undefined, { numeric: true, sensiti
 const MIRROR_FIELDS = [
   'dealerCode',
   'auditId',
+  'eventKey',
+  'eventType',
+  'countMode',
+  'uniqueItemKey',
+  'dlcSnapshot',
+  'pricePolicy',
+  'userRole',
+  'approvedByUserId',
+  'approvedByUsername',
+  'approvedAt',
   'action',
   'partNumber',
   'normalizedPartNumber',
@@ -457,7 +467,7 @@ function predicateSql(filter = {}, mirrorFields = MIRROR_FIELDS) {
       const children = (Array.isArray(expected) ? expected : []).map((child) => predicateSql(child, mirrorFields));
       if (!children.length) continue;
       supported = children.every((child) => child.supported) && supported;
-      clauses.push(Prisma.sql`NOT (${Prisma.join(children.map((child) => child.sql), ' OR ')})`);
+      clauses.push(Prisma.sql`NOT COALESCE((${Prisma.join(children.map((child) => child.sql), ' OR ')}), FALSE)`);
       continue;
     }
 
@@ -480,7 +490,7 @@ function predicateSql(filter = {}, mirrorFields = MIRROR_FIELDS) {
           regexItems.forEach((item) => parts.push(regexSql(key, item, '', mirrorFields)));
           if (nullWanted) parts.push(Prisma.sql`${fieldTextSql(key, mirrorFields)} IS NULL`);
           const clause = parts.length ? Prisma.sql`(${Prisma.join(parts, ' OR ')})` : Prisma.sql`FALSE`;
-          fieldClauses.push(operator === '$nin' ? Prisma.sql`NOT ${clause}` : clause);
+          fieldClauses.push(operator === '$nin' ? Prisma.sql`NOT COALESCE(${clause}, FALSE)` : clause);
         } else if (operator === '$ne') {
           const scalar = scalarText(value);
           fieldClauses.push(scalar === null ? Prisma.sql`${fieldTextSql(key, mirrorFields)} IS NOT NULL` : Prisma.sql`${fieldTextSql(key, mirrorFields)} IS DISTINCT FROM ${scalar}`);
@@ -1138,6 +1148,7 @@ function createModel(config) {
     }
 
     static async deleteMany(filter = {}) {
+      if (tableName === 'bins') return require('../services/CentralBinService').removeMatching(filter);
       const where = predicateSql(filter, resolvedMirrorFields);
       if (where.supported) {
         const deletedCount = await getPrismaClient().$executeRaw(Prisma.sql`DELETE FROM ${Prisma.raw(quoteIdent(tableName))} WHERE ${where.sql}`);
@@ -1162,6 +1173,7 @@ function createModel(config) {
     }
 
     static async deleteOne(filter = {}) {
+      if (tableName === 'bins') return require('../services/CentralBinService').removeMatching(filter, { one: true });
       const row = await this.findOne(filter).select('_id').lean();
       if (!row) return { deletedCount: 0 };
       await this.__delegate.delete({ where: { id: row._id } });

@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS quotation_settings (
+  id TEXT PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

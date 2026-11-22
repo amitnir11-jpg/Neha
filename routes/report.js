@@ -14,6 +14,8 @@ const MasterCatalogue = require('../models/MasterCatalogue');
 const DealerStock = require('../models/DealerStock');
 const Dealer = require('../models/Dealer');
 const Audit = require('../models/Audit');
+const AuditCountEvent = require('../models/AuditCountEvent');
+const ScanAuditLog = require('../models/ScanAuditLog');
 const User = require('../models/User');
 const Device = require('../models/Device');
 const auth = require('./auth');
@@ -22,10 +24,11 @@ const reconciliationRoute = require('./reconciliation');
 const { firstNonZeroNumber, firstPositiveNumber, normalizePartNumber: normalizePartNo, cleanText: normalizedCleanText, numberValue } = require('../utils/normalize');
 const { cataloguePayload } = require('../utils/catalogue');
 const { formatDateLikeFields, formatIstDateTime, isDateLikeKey } = require('../utils/time');
-const { auditStockStatus, calculateInventoryValue, decorateScanValue, scanValueRow, validateReportValueSource } = require('../utils/inventoryValueEngine');
+const { auditStockStatus, calculateInventoryValue, decorateScanValue, scanValueRow, validateReportValueSource, summarizeHistoricalInwardLedger } = require('../utils/inventoryValueEngine');
 const { getActiveAudit } = require('../utils/audit');
 const { resolveCurrentAudit } = require('../services/InventoryCalculationService');
 const { uniqueReportScans } = require('../utils/reportScanIdentity');
+const { summarizeAuditCounts, movementAfterCount, PRICE_POLICY } = require('../services/AuditCountService');
 const { applyMovementCountRules, reportTotals, signedScanQuantity } = require('../utils/reportTotals');
 const { fittedPhysicalMovement, fittedStatus, fittedWorkshopQuantity } = require('../utils/fittedStock');
 const { applyCacheHeaders, getCachedReport, getCachedResponse } = require('../utils/reportCache');
@@ -112,10 +115,11 @@ function getDakshReportLogoId(workbook) {
 const REPORT_SCAN_SELECT = [
   'uniqueScanId scanId syncKey clientScanId clientSyncKey qrFingerprint rawUpiHash',
   'part partNumber normalizedPartNumber partName partDescription model year manufacturingYear category productCategory productGroup productType partGroup partSubGroup gstCategory superceededBy',
-  'qty quantity mrp scanMRP manualMRP valuationMRP valuationSource finalInventoryValue finalMRP defaultMRP currentCatalogueMRP currentCatalogueDLC dlc',
+  'qty quantity mrp scanMRP manualMRP valuationMRP valuationSource finalInventoryValue finalMRP defaultMRP currentCatalogueMRP currentCatalogueDLC dlc inwardQuantitySnapshot inwardDlcSnapshot inwardLedgerRecordedAt inwardLedgerTransactionRef',
   'bin binLocation autoDetectedBin binSelectionMode stockDeductedFromBin returnedToBin sourceBin sourceFittedScanId regdNo jobCardNo isFitted fittedQty fittedLocation fittedStatus billedAt returnedAt status type scanType',
   'upiId upiNo dealerCode dealerName auditId rawScan rawScanString rawBarcode rawQR rawUpi',
   'deviceId deviceName userId loginId staffName userName role timestamp scanTime createdAt serverReceivedAt',
+  'transactionUserId transactionUserName scanSourceStamp transactionTimestamp transactionDate transactionTime',
   'syncStatus synced isSynced scanStatus isReversed reversedAt source scanMode warnings remarks masterFound masterMatch isMasterMatched',
   'priceHistoryId pricePeriodFrom pricePeriodTo pricePeriodMatched pricePeriodStatus'
 ].join(' ');
@@ -149,9 +153,8 @@ async function sendCachedDownload(res, namespace, query, builder, options = {}) 
 
 async function resolveReportAuditQuery(query = {}) {
   const resolved = normalizeReportQuery(query);
-  // Complete audit packs without an explicitly selected audit should match
-  // dealer-wide report downloads instead of silently narrowing to the active
-  // audit, which may have no scans yet.
+  // A caller may explicitly request all audits. An omitted audit is resolved
+  // to the dealer's active audit so every audit export has one clear scope.
   if (query._includeAllAudits === true || query._includeAllAudits === 'true') {
     resolved.auditId = '';
     return resolved;
@@ -773,6 +776,12 @@ function highlightTotalDealerStockQty(sheet, columns, headerRowNumber = 1) {
     'actualstockvaluedlc',
     'dmsstockvaluedlc'
   ]);
+  const currentPhysicalHeaders = new Set([
+    'currentphysicalqty',
+    'currentphysicalquantity',
+    'currentphysicalvaluedlc',
+    'currentphysicalstockvaluedlc'
+  ]);
   const columnIndexes = (columns || []).reduce((indexes, column, index) => {
     const key = String(column.key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const header = String(column.header || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -787,6 +796,20 @@ function highlightTotalDealerStockQty(sheet, columns, headerRowNumber = 1) {
       const cell = sheet.getRow(rowNumber).getCell(excelColumn);
       cell.font = { bold: true, color: { argb: 'FF1F2937' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+    }
+  });
+  (columns || []).forEach((column, index) => {
+    const key = String(column.key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const header = String(column.header || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!currentPhysicalHeaders.has(key) && !currentPhysicalHeaders.has(header) && header !== 'currentphysicalqty') return;
+    const excelColumn = index + 1;
+    const headerCell = sheet.getRow(headerRowNumber).getCell(excelColumn);
+    headerCell.font = { bold: true, color: { argb: 'FF7A1736' } };
+    headerCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8C8D8' } };
+    for (let rowNumber = headerRowNumber + 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      const cell = sheet.getRow(rowNumber).getCell(excelColumn);
+      cell.font = { bold: true, color: { argb: 'FF7A1736' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE3EC' } };
     }
   });
 }
@@ -859,6 +882,32 @@ async function sendSelectedColumnsWorkbook(res, filename, sheetName, columns, ro
   }, {
     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     contentDisposition: `attachment; filename="${filename.replace(/\.xlsx$/i, '')}.xlsx"`
+  });
+}
+
+function partwiseHistoricalInwardTotals(rows = []) {
+  return (rows || []).reduce((totals, row) => {
+    totals.actualInwardScannedQty += Number(row.actualInwardScannedQty || 0);
+    totals.actualInwardScannedDlcValue += Number(row.actualInwardScannedDlcValue || 0);
+    return totals;
+  }, { actualInwardScannedQty: 0, actualInwardScannedDlcValue: 0 });
+}
+
+async function sendSelectedPartwiseInventoryAuditWorkbook(res, data, query = {}) {
+  const columns = selectedReportColumns(data.columns, query);
+  return sendCachedDownload(res, 'report-download', {
+    ...query,
+    downloadType: 'selected-partwise-audit-columns',
+    selectedColumns: requestedReportColumnKeys(query).join('|')
+  }, async () => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Daksh Inventory v2';
+    workbook.created = new Date();
+    await addPartwiseInventoryAuditSheet(workbook, data, 'Part Inventory Audit Report', columns);
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }, {
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    contentDisposition: 'attachment; filename="Partwise_Inventory_Audit_Report.xlsx"'
   });
 }
 
@@ -1296,7 +1345,7 @@ async function createWorkbook(query) {
   ], data.summary);
 
   addSheet(workbook, 'Final Compile Report', finalColumns(), data.finalRows);
-  addPartwiseInventoryAuditSheet(workbook, partwiseInventoryAuditData);
+  await addPartwiseInventoryAuditSheet(workbook, partwiseInventoryAuditData);
   if (partwiseInventoryAuditData.pricingIssues && partwiseInventoryAuditData.pricingIssues.length) {
     addSheet(workbook, 'Missing DLC Report', [
       { header: 'Part Number', key: 'partNumber', width: 18 },
@@ -2465,35 +2514,17 @@ async function buildReportData(query = {}) {
 
 function partwiseInventoryAuditColumns() {
   return [
-    { header: 'Part Number', key: 'partNumber', width: 18 },
-    { header: 'Part Description', key: 'partDescription', width: 34 },
-    { header: 'Product Category', key: 'productCategory', width: 20 },
-    { header: 'MRP', key: 'mrp', width: 12, numFmt: '#,##0.00' },
-    { header: 'DLC', key: 'dlc', width: 12, numFmt: '#,##0.00' },
-    { header: 'Pricing Status', key: 'pricingStatus', width: 24 },
-    { header: 'Pricing Source', key: 'pricingSource', width: 20 },
-    { header: 'MRP Price Date', key: 'mrpPriceDate', width: 20 },
-    { header: 'DLC Price Date', key: 'dlcPriceDate', width: 20 },
-    { header: 'Latest MRP Effective Date', key: 'latestMrpEffectiveDate', width: 24 },
-    { header: 'Physical Qty', key: 'physicalQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Fitted Qty', key: 'fittedQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Total Dealer Stock Qty', key: 'totalDealerStockQty', width: 22, numFmt: '#,##0.00' },
-    { header: 'Damage Qty', key: 'damageQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Inward Qty', key: 'inwardQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Outward Qty', key: 'outwardQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'System Qty', key: 'systemQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Variance Qty', key: 'varianceQty', width: 16, numFmt: '#,##0.00' },
-    { header: 'Actual Stock Value (DLC)', key: 'actualStockValue', width: 24, numFmt: '#,##0.00' },
-    { header: 'DMS Stock Value (DLC)', key: 'dmsStockValue', width: 24, numFmt: '#,##0.00' },
-    { header: 'Variance Value (DLC)', key: 'varianceStockValue', width: 22, numFmt: '#,##0.00' },
-    { header: 'Actual MRP Value (Reference)', key: 'actualMrpValue', width: 28, numFmt: '#,##0.00' },
-    { header: 'DMS MRP Value (Reference)', key: 'dmsMrpValue', width: 28, numFmt: '#,##0.00' },
-    { header: 'Variance MRP Value (Reference)', key: 'varianceMrpValue', width: 30, numFmt: '#,##0.00' },
-    { header: 'Inventory Risk Status', key: 'inventoryRiskStatus', width: 22 },
-    { header: 'Action / Remarks', key: 'actionRemarks', width: 34 },
-    { header: 'Bin Locations', key: 'binLocations', width: 32 }
-  ];
+    ['Part Number', 'partNumber'], ['Part Description', 'partDescription'], ['Bin Location', 'binLocations'],
+    ['System Stock Qty', 'systemStockDisplay'], ['Total Inward Scanned Qty', 'actualInwardScannedQty'],
+    ['Outward Qty', 'outwardDeductionQty'], ['Fitted Qty', 'fittedQty'], ['Damage Qty', 'damageDeductionQty'],
+    ['Current Physical Qty', 'physicalQty'], ['DLC', 'dlc'],
+    ['Current Physical Value (DLC)', 'currentPhysicalStockValueDlc'], ['Variance Qty', 'varianceDisplay'],
+    ['Reconciliation Status', 'reconciliationStatus'], ['Last Scan (IST)', 'lastScanTime'],
+    ['Source', 'compactScanSources'], ['User', 'compactUsers'], ['History', 'transactionHistory']
+  ].map(([header, key]) => ({ header, key, width: /Description|Tracking/.test(header) ? 40 : 24,
+    ...(/Qty|^DLC$|Value/.test(header) ? { numFmt: '#,##0.00' } : {}) }));
 }
+
 
 function firstPresent(...values) {
   return values.find((value) => value !== undefined && value !== null && cleanText(value) !== '');
@@ -2571,9 +2602,13 @@ function partwiseRowFrom(partNo, group = {}, catalogue = {}, system = {}, priceH
     return total;
   }, { auditQty: 0, inwardQty: 0, outwardQty: 0, fittedQty: 0, damageQty: 0 });
   const fittedQty = numberValue(breakdown.fittedQty, 0);
+  const historicalInward = summarizeHistoricalInwardLedger(scans);
   const binPhysicalQty = numberValue(group.binPhysicalQty !== undefined ? group.binPhysicalQty : group.physicalQty, 0);
   const physicalQty = binPhysicalQty;
   const totalDealerStockQty = Math.max(0, physicalQty + fittedQty);
+  const auditCount = group.auditCount || { auditCountedQty: 0, dlcSnapshot: 0, countedAt: null, bins: [] };
+  const movementCounts = movementAfterCount(auditCount, scans);
+  const auditCountedQty = numberValue(auditCount.auditCountedQty, 0);
   const auditedQty = physicalQty;
   const systemQty = hasSystemStock ? systemQtyValue(system) : 0;
   const pricing = resolvePartPricing({
@@ -2621,8 +2656,29 @@ function partwiseRowFrom(partNo, group = {}, catalogue = {}, system = {}, priceH
     system.binLoc3
   ].flatMap((value) => cleanText(value).split(',').map((item) => cleanText(item))).filter(Boolean))).join(', ');
 
+  const transactions = require('../utils/transactionTracking').transactionTrail(scans, group.modifications || []);
+  const distinctTracking = key => Array.from(new Set(transactions.map(item => item[key]).filter(Boolean))).join(', ');
+  const partInventoryVarianceQty = physicalQty - systemQty;
   return {
     partNum: partNo,
+    transactions,
+    outwardDeductionQty: Math.abs(breakdown.outwardQty),
+    damageDeductionQty: Math.abs(breakdown.damageQty),
+    partInventoryVarianceQty,
+    systemStockDisplay: hasSystemStock ? systemQty : 'n.a.',
+    varianceDisplay: hasSystemStock ? partInventoryVarianceQty : 'n.a.',
+    compactScanSources: distinctTracking('scanSourceStamp').replace(/ Scan/g, ''),
+    compactUsers: new Set(transactions.map(item => item.transactionUserName).filter(Boolean)).size === 1
+      ? transactions.find(item => item.transactionUserName)?.transactionUserName
+      : `${new Set(transactions.map(item => item.transactionUserName).filter(Boolean)).size} users`,
+    transactionHistory: 'View History',
+    reconciliationStatus: !hasSystemStock ? 'System Stock Not Uploaded' : partInventoryVarianceQty === 0 ? 'Matched' : partInventoryVarianceQty < 0 ? 'Shortage' : 'Excess',
+    scanSources: distinctTracking('scanSourceStamp'),
+    transactionUserIds: distinctTracking('transactionUserId'),
+    transactionUserNames: distinctTracking('transactionUserName'),
+    transactionDates: distinctTracking('transactionDate'),
+    transactionTimes: distinctTracking('transactionTime'),
+    transactionTrackingDetails: transactions.map(item => `${item.transactionId} | ${item.movement} ${item.quantity} | Bin ${item.binLocation} | ${item.transactionUserId || 'ID not recorded'} | ${item.transactionUserName || 'Name not recorded'} | ${item.scanSourceStamp} | ${item.transactionDate} ${item.transactionTime}`).join('\n'),
     partNumber: partNo,
     partDescription: hasCatalogue ? unknownIfBlank(pricing.partDescription || catalogue.partDescription || catalogue.partName || '') : (system.partDescription || MASTER_NOT_FOUND_LABEL),
     productCategory: displayCategory(pricing.productCategory || catalogue.productCategory || catalogue.category || ''),
@@ -2650,9 +2706,23 @@ function partwiseRowFrom(partNo, group = {}, catalogue = {}, system = {}, priceH
     physicalBinQty: binPhysicalQty,
     fittedWorkshopQty: fittedQty,
     totalDealerStockQty,
+    auditCountedQty: group.auditCount ? auditCountedQty : null,
+    auditCountStatus: group.auditCount ? 'COUNTED' : 'NOT COUNTED',
+    auditCountAction: '',
+    auditCountBins: auditCount.bins,
+    auditId: group.auditId || scans[0]?.auditId || '',
+    outwardAfterCountQty: group.auditCount ? movementCounts.outwardAfterCountQty : null,
+    fittedAfterCountQty: group.auditCount ? movementCounts.fittedAfterCountQty : null,
+    currentPhysicalQty: physicalQty,
+    auditCountDlc: group.auditCount ? numberValue(auditCount.dlcSnapshot, 0) : null,
+    auditCountedValueDlc: group.auditCount ? money(auditCountedQty * numberValue(auditCount.dlcSnapshot, 0)) : null,
+    currentPhysicalStockValueDlc: money(physicalQty * dlc),
+    auditCountedAt: auditCount.countedAt || '',
     actualAuditQty: auditedQty,
     finalAuditQty: auditedQty,
     inwardQty: breakdown.inwardQty,
+    actualInwardScannedQty: historicalInward.actualInwardScannedQty,
+    actualInwardScannedDlcValue: historicalInward.actualInwardScannedDlcValue,
     outwardQty: breakdown.outwardQty,
     fittedQty,
     regdNo: fitted.fittedRegdNo,
@@ -2807,6 +2877,15 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
   rawScans = applyMovementCountRules(uniqueReportScans(rawScans.map(inventoryRoute.publicScan)));
 
   const groups = new Map();
+  const countScopeReady = Boolean(query.dealerCode && query.auditId && !['__NO_AUDIT_SELECTED__', '__NO_ACTIVE_AUDIT__'].includes(query.auditId));
+  const auditCountEvents = countScopeReady
+    ? await AuditCountEvent.find({ dealerCode: String(query.dealerCode).trim().toUpperCase(), auditId: String(query.auditId).trim() })
+      .sort({ timestamp: 1, createdAt: 1 }).lean()
+    : [];
+  const auditCountsByPart = summarizeAuditCounts(auditCountEvents, {
+    dealerCode: query.dealerCode,
+    auditId: query.auditId
+  });
   const validationLog = {
     totalMasterParts: allCatalogueCount,
     totalScannedParts: 0,
@@ -2836,7 +2915,30 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
     if (new Date(scan.timestamp) > new Date(group.lastScanTime || 0)) group.lastScanTime = scan.timestamp;
     groups.set(key, group);
   });
+  // Partwise is a scan-ledger report: it must contain exactly the distinct
+  // scanned parts. Audit count metadata may enrich a scanned row, but must
+  // never create a new row by itself.
+  auditCountsByPart.forEach((auditCount, partNo) => {
+    const key = [partNo, String(query.dealerCode).trim().toUpperCase()].join('::');
+    const group = groups.get(key);
+    if (group) group.auditCount = auditCount;
+  });
   validationLog.totalScannedParts = groups.size;
+
+  // Reuse the append-only modification history so manual additions by other
+  // users remain visible even when the current stock row is consolidated.
+  const scanIds = rawScans.map(scan => String(scan.uniqueScanId || scan.scanId || scan._id || '')).filter(Boolean);
+  const changes = scanIds.length ? await ScanAuditLog.find({
+    ...(query.dealerCode ? { dealerCode: query.dealerCode } : {}), scanId: { $in: scanIds },
+    action: { $in: ['UPDATE', 'EDIT', 'QUANTITY_UPDATE'] }
+  }).sort({ timestamp: 1 }).lean() : [];
+  groups.forEach(group => {
+    const ids = new Set(group.scans.map(scan => String(scan.uniqueScanId || scan.scanId || scan._id || '')));
+    group.modifications = changes.filter(change => ids.has(String(change.scanId || '')));
+    group.modifications.forEach(change => {
+      if (new Date(change.timestamp) > new Date(group.lastScanTime || 0)) group.lastScanTime = change.timestamp;
+    });
+  });
 
   const scannedParts = Array.from(new Set(Array.from(groups.values()).map((group) => group.partNo).filter(Boolean)));
   const systemFilter = {};
@@ -2897,10 +2999,6 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
   validationLog.totalMasterParts = Math.max(validationLog.totalMasterParts, dealerStockRows.length || systemParts.length);
   const scannedPartSet = new Set(scannedParts);
   const partSet = new Set(scannedParts);
-  dealerStockRows.forEach(part => {
-    const partNo = masterPartNumber(part);
-    if (partNo) partSet.add(partNo);
-  });
   if (includeFullMaster) {
     systemParts.forEach((part) => {
       const partNo = masterPartNumber(part);
@@ -2938,8 +3036,10 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
   });
 
   const groupedRows = Array.from(groups.values()).map((group) => partwiseRowFrom(group.partNo, group, priceByPart.get(group.partNo), systemByPart.get(group.partNo)));
-  const zeroScanRows = allParts.filter(partNo => !scannedPartSet.has(partNo))
-    .map(partNo => partwiseRowFrom(partNo, { partNo, dealerCode: query.dealerCode, scans: [], physicalQty: 0 }, priceByPart.get(partNo), systemByPart.get(partNo)));
+  const zeroScanRows = includeFullMaster
+    ? allParts.filter(partNo => !scannedPartSet.has(partNo))
+      .map(partNo => partwiseRowFrom(partNo, { partNo, dealerCode: query.dealerCode, scans: [], physicalQty: 0 }, priceByPart.get(partNo), systemByPart.get(partNo)))
+    : [];
   log('Rows grouped', { withScans: groupedRows.length, zeroScans: zeroScanRows.length });
   const rows = applyPartwiseFilters(groupedRows.concat(zeroScanRows), query)
     .sort(sortPartwiseInventoryRows);
@@ -2967,6 +3067,11 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
     totalPhysicalBinQuantity: money(rows.reduce((sum, row) => sum + Number(row.physicalBinQty || row.physicalQty || 0), 0)),
     totalFittedWorkshopQuantity: money(rows.reduce((sum, row) => sum + Number(row.fittedWorkshopQty || row.fittedQty || 0), 0)),
     totalDealerStockQuantity: money(rows.reduce((sum, row) => sum + Number(row.totalDealerStockQty || 0), 0)),
+    auditCountedQuantity: money(rows.reduce((sum, row) => sum + Number(row.auditCountedQty || 0), 0)),
+    verifiedAuditCountParts: rows.filter((row) => row.auditCountStatus === 'COUNTED').length,
+    auditValuationDlc: money(rows.reduce((sum, row) => sum + Number(row.auditCountedValueDlc || 0), 0)),
+    currentPhysicalStockValueDlc: money(rows.reduce((sum, row) => sum + Number(row.currentPhysicalStockValueDlc || 0), 0)),
+    auditValuationPricePolicy: PRICE_POLICY,
     totalDmsValue: stockValuationTotals(rows).dmsDlcTotal,
     totalActualValue: stockValuationTotals(rows).actualDlcTotal
   };
@@ -2993,7 +3098,11 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
     status: query.status || 'All',
     action: query.action || 'All',
     binLocation: query.bin || 'All',
-    pricingCoverage
+    pricingCoverage,
+    auditCountedQuantity: pricingCoverage.auditCountedQuantity,
+    auditValuationDlc: pricingCoverage.auditValuationDlc,
+    currentPhysicalStockValueDlc: pricingCoverage.currentPhysicalStockValueDlc,
+    auditValuationPricePolicy: PRICE_POLICY
   };
 
   log('Report build complete', { finalRows: rows.length });
@@ -3002,19 +3111,29 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
   return { rows, columns: partwiseInventoryAuditColumns(), summary, validationLog, selectedDealer, selectedAudit, pricingIssues, pricingCoverage, valuationSummary, priceExceptions: valuationSummary.priceExceptions };
 }
 
-function addPartwiseInventoryAuditSheet(workbook, data, name = 'Partwise Inventory Audit') {
-  const columns = partwiseInventoryAuditColumns();
+async function addPartwiseInventoryAuditSheet(workbook, data, name = 'Part Inventory Audit Report', selectedColumns = null) {
+  const columns = Array.isArray(selectedColumns) && selectedColumns.length ? selectedColumns : partwiseInventoryAuditColumns();
   const sheet = workbook.addWorksheet(name.slice(0, 31));
   sheet.columns = columns.map((column) => ({ key: column.key, width: column.width || 18 }));
-  sheet.mergeCells(1, 1, 1, columns.length);
-  sheet.getCell(1, 1).value = 'PARTWISE INVENTORY AUDIT REPORT';
-  sheet.getCell(1, 1).font = { bold: true, size: 14 };
+  // Do not merge a range across the frozen first-column boundary. Excel can
+  // redraw/jump while scrolling when a merged title spans frozen and scrollable panes.
+  if (columns.length > 1) sheet.mergeCells(1, 2, 1, columns.length);
+  const titleCell = sheet.getCell(1, columns.length > 1 ? 2 : 1);
+  titleCell.value = 'PART INVENTORY AUDIT REPORT';
+  titleCell.font = { bold: true, size: 14 };
   sheet.addRow(['Dealer', data.summary.dealerName || 'All', 'Dealer Code', data.summary.dealerCode || 'All', 'Audit', data.summary.auditId || 'All']);
   sheet.addRow(['Date Range', `${data.summary.fromDate || 'All'} to ${data.summary.toDate || 'All'}`, 'Product Category', data.summary.productCategory || 'All', 'Status', data.summary.status || 'All']);
   sheet.addRow([]);
   sheet.addRow(columns.map((column) => column.header));
   const headerRowNumber = sheet.rowCount;
   data.rows.forEach((row) => sheet.addRow(row));
+  const historicalInwardTotals = partwiseHistoricalInwardTotals(data.rows);
+  const totalRow = sheet.addRow(columns.map((column, index) => {
+    if (index === 0) return 'TOTAL INWARD SCANNED';
+    if (column.key === 'actualInwardScannedQty') return historicalInwardTotals.actualInwardScannedQty;
+    if (column.key === 'actualInwardScannedDlcValue') return historicalInwardTotals.actualInwardScannedDlcValue;
+    return '';
+  }));
   columns.forEach((column, index) => {
     if (column.numFmt) sheet.getColumn(index + 1).numFmt = column.numFmt;
   });
@@ -3022,7 +3141,7 @@ function addPartwiseInventoryAuditSheet(workbook, data, name = 'Partwise Invento
   header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF153A5B' } };
   header.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-  sheet.views = [{ state: 'frozen', ySplit: headerRowNumber }];
+  sheet.views = [{ state: 'frozen', xSplit: 1, ySplit: headerRowNumber, topLeftCell: 'B6', activeCell: 'A1', showGridLines: true }];
   sheet.autoFilter = {
     from: { row: headerRowNumber, column: 1 },
     to: { row: headerRowNumber, column: columns.length }
@@ -3039,6 +3158,58 @@ function addPartwiseInventoryAuditSheet(workbook, data, name = 'Partwise Invento
     });
   });
   highlightTotalDealerStockQty(sheet, columns, headerRowNumber);
+  ['actualInwardScannedQty', 'actualInwardScannedDlcValue'].forEach((key) => {
+    const index = columns.findIndex((column) => column.key === key) + 1;
+    if (!index) return;
+    sheet.getColumn(index).eachCell({ includeEmpty: false }, (cell, rowNumber) => {
+      if (rowNumber < headerRowNumber) return;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2F0D9' } };
+      cell.font = { ...(cell.font || {}), bold: true, color: { argb: 'FF375623' } };
+      cell.protection = { locked: true };
+    });
+  });
+  totalRow.eachCell({ includeEmpty: true }, (cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6E0B4' } };
+    cell.font = { ...(cell.font || {}), bold: true, color: { argb: 'FF375623' } };
+    cell.protection = { locked: true };
+    cell.border = {
+      top: { style: 'medium', color: { argb: 'FF70AD47' } },
+      left: { style: 'thin', color: { argb: 'FF70AD47' } },
+      bottom: { style: 'medium', color: { argb: 'FF70AD47' } },
+      right: { style: 'thin', color: { argb: 'FF70AD47' } }
+    };
+  });
+  await sheet.protect('daksh-audit-ledger', { spinCount: 1000, selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, deleteColumns: false, deleteRows: false, sort: true, autoFilter: true });
+  if (!workbook.getWorksheet('Transaction Tracking')) {
+    const trail = workbook.addWorksheet('Transaction Tracking');
+    trail.columns = [
+      ['Part Number', 'partNumber'], ['Transaction ID', 'transactionId'], ['Movement', 'movement'],
+      ['Quantity / Adjustment', 'quantity'], ['Bin Location', 'binLocation'], ['User ID', 'transactionUserId'],
+      ['User Name', 'transactionUserName'], ['Scan Source', 'scanSourceStamp'],
+      ['Transaction Date (IST)', 'transactionDate'], ['Transaction Time (IST)', 'transactionTime'], ['Reason', 'reason']
+    ].map(([header, key]) => ({ header, key, width: 24 }));
+    data.rows.forEach(row => (row.transactions || []).forEach(transaction => trail.addRow({ partNumber: row.partNumber, ...transaction })));
+    trail.views = [{ state: 'frozen', ySplit: 1 }];
+    trail.autoFilter = { from: 'A1', to: 'K1' };
+    trail.getRow(1).font = { bold: true };
+  }
+  const trackingSheet = workbook.getWorksheet('Transaction Tracking');
+  const firstHistoryRow = new Map();
+  trackingSheet.eachRow((row, index) => {
+    if (index > 1 && !firstHistoryRow.has(String(row.getCell(1).value))) firstHistoryRow.set(String(row.getCell(1).value), index);
+  });
+  const historyColumn = columns.findIndex(column => column.key === 'transactionHistory') + 1;
+  const dateColumn = columns.findIndex(column => column.key === 'lastScanTime') + 1;
+  data.rows.forEach((row, index) => {
+    const excelRow = sheet.getRow(headerRowNumber + index + 1);
+    if (historyColumn && firstHistoryRow.has(row.partNumber)) excelRow.getCell(historyColumn).value = {
+      text: 'View History', hyperlink: `#'Transaction Tracking'!A${firstHistoryRow.get(row.partNumber)}`
+    };
+    if (dateColumn && row.lastScanTime) {
+      excelRow.getCell(dateColumn).value = new Date(new Date(row.lastScanTime).getTime() + 19800000);
+      excelRow.getCell(dateColumn).numFmt = 'dd-mmm-yy hh:mm';
+    }
+  });
   return sheet;
 }
 
@@ -3046,14 +3217,15 @@ function buildPartwiseInventoryAuditPdfBuffer(data) {
   const columns = partwiseInventoryAuditColumns();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a3' });
   doc.setFontSize(14);
-  doc.text('PARTWISE INVENTORY AUDIT REPORT', 24, 28);
+  doc.text('PART INVENTORY AUDIT REPORT', 24, 28);
   doc.setFontSize(8);
   doc.text(`Dealer: ${data.summary.dealerName || 'All'} | Code: ${data.summary.dealerCode || 'All'} | Audit: ${data.summary.auditId || 'All'} | Date: ${data.summary.fromDate || 'All'} to ${data.summary.toDate || 'All'}`, 24, 44);
   autoTable(doc, {
     startY: 58,
     head: [columns.map((column) => column.header)],
     body: data.rows.map((row) => columns.map((column) => {
-      const value = row[column.key];
+      const value = column.key === 'lastScanTime' ? formatIstDateTime(row.lastScanTime)
+        : column.key === 'transactionHistory' ? 'See history pages' : row[column.key];
       return typeof value === 'number' ? value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(value ?? '');
     })),
     styles: { fontSize: 5, cellPadding: 1.5, overflow: 'linebreak' },
@@ -3061,6 +3233,20 @@ function buildPartwiseInventoryAuditPdfBuffer(data) {
     alternateRowStyles: { fillColor: [248, 250, 252] },
     margin: { left: 12, right: 12 }
   });
+  if (data.rows.some(row => row.transactions?.length)) {
+  doc.addPage();
+  doc.setFontSize(14);
+  doc.text('TRANSACTION HISTORY', 24, 28);
+  autoTable(doc, {
+    startY: 44,
+    head: [['Part Number', 'Date & Time (IST)', 'Movement', 'Qty / Adjustment', 'Bin', 'User', 'Source', 'User ID', 'Transaction ID']],
+    body: data.rows.flatMap(row => (row.transactions || []).map(item => [row.partNumber,
+      `${item.transactionDate} ${item.transactionTime}`, item.movement, item.quantity, item.binLocation,
+      item.transactionUserName || 'Not recorded', item.scanSourceStamp, item.transactionUserId || 'Not recorded', item.transactionId])),
+    styles: { fontSize: 7, cellPadding: 3, overflow: 'linebreak' },
+    headStyles: { fillColor: [21, 58, 91] }, margin: { left: 24, right: 24 }
+  });
+  }
   return Buffer.from(doc.output('arraybuffer'));
 }
 
@@ -4380,21 +4566,22 @@ router.get('/partwise-inventory-audit', auth.requireAuth, async (req, res) => {
     const reconciliation = await validateValuationReports(reportQuery, { partwise: data });
     if (req.query.format === 'excel') {
       if (hasRequestedReportColumns(reportQuery)) {
-        return sendSelectedColumnsWorkbook(res, 'Partwise_Inventory_Audit_Report.xlsx', 'Partwise Inventory Audit', data.columns, data.rows, reportQuery);
+        return sendSelectedPartwiseInventoryAuditWorkbook(res, data, reportQuery);
       }
       return sendCachedDownload(res, 'report-download', {
         ...reportQuery,
         reportType: 'partwise-inventory-audit',
-        downloadType: 'excel'
+        downloadType: 'excel',
+        exportFormatVersion: 'current-physical-pink-v1'
       }, async () => {
         const workbook = new ExcelJS.Workbook();
         workbook.creator = 'Daksh Inventory v2';
         workbook.created = new Date();
-        addPartwiseInventoryAuditSheet(workbook, data);
+        await addPartwiseInventoryAuditSheet(workbook, data);
         return Buffer.from(await workbook.xlsx.writeBuffer());
       }, {
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        contentDisposition: 'attachment; filename="Partwise_Inventory_Audit_Report.xlsx"'
+        contentDisposition: 'attachment; filename="Part_Inventory_Audit_Report.xlsx"'
       });
     }
     if (req.query.format === 'pdf') {
@@ -4404,13 +4591,13 @@ router.get('/partwise-inventory-audit', auth.requireAuth, async (req, res) => {
         downloadType: 'pdf'
       }, async () => buildPartwiseInventoryAuditPdfBuffer(data), {
         contentType: 'application/pdf',
-        contentDisposition: 'attachment; filename="Partwise_Inventory_Audit_Report.pdf"'
+        contentDisposition: 'attachment; filename="Part_Inventory_Audit_Report.pdf"'
       });
     }
     return res.json({
       success: true,
       type: 'partwise-inventory-audit',
-      title: 'PARTWISE INVENTORY AUDIT REPORT',
+      title: 'PART INVENTORY AUDIT REPORT',
       columns: data.columns.map(({ header, key }) => ({ header, key })),
       rows: data.rows,
       summary: data.summary,
@@ -4486,7 +4673,7 @@ router.post('/partwise-inventory-audit/email', auth.requireAuth, auth.requireAdm
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Daksh Inventory v2';
     workbook.created = new Date();
-    addPartwiseInventoryAuditSheet(workbook, data);
+    await addPartwiseInventoryAuditSheet(workbook, data);
     const attachments = [];
     if (attachmentType === 'excel' || attachmentType === 'both') {
       attachments.push({ filename: 'Partwise_Inventory_Audit_Report.xlsx', content: Buffer.from(await workbook.xlsx.writeBuffer()) });
@@ -4504,8 +4691,8 @@ router.post('/partwise-inventory-audit/email', auth.requireAuth, auth.requireAdm
       from: process.env.REPORT_EMAIL || process.env.SMTP_USER,
       to,
       cc: cc || undefined,
-      subject: req.body.subject || 'Daksh Inventory - PARTWISE INVENTORY AUDIT REPORT',
-      text: req.body.message || 'Please find attached the PARTWISE INVENTORY AUDIT REPORT.',
+      subject: req.body.subject || 'Daksh Inventory - PART INVENTORY AUDIT REPORT',
+      text: req.body.message || 'Please find attached the PART INVENTORY AUDIT REPORT.',
       attachments
     });
     return res.json({ success: true, message: 'Report email sent' });
@@ -4752,6 +4939,7 @@ module.exports.createWorkbook = createWorkbook;
 module.exports.buildCategoryWiseVarianceSummary = cachedBuildCategoryWiseVarianceSummary;
 module.exports.buildStockSummaryReport = cachedBuildStockSummaryReport;
 module.exports.buildPartwiseInventoryAuditReport = cachedBuildPartwiseInventoryAuditReport;
+module.exports.resolveReportAuditQuery = resolveReportAuditQuery;
 module.exports.buildPartsInventoryRefreshRows = cachedBuildPartsInventoryRefreshRows;
 module.exports.addStockSummarySheet = addStockSummarySheet;
 module.exports.validateValuationReports = validateValuationReports;

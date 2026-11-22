@@ -298,6 +298,16 @@ class SyncService {
           duplicateRecords: duplicateRecords);
     } on ApiException catch (error) {
       final statusCode = error.statusCode ?? 0;
+      if (statusCode == 401) {
+        // Keep the scan queue intact. An expired session must not convert
+        // Pending scans into lost/failed records or clear their local data.
+        for (final record in pending) {
+          await database.updateStatus(record.localId, 'Pending',
+              errorMessage:
+                  'Authentication expired. Login again, then retry sync.');
+        }
+        await settings.clearSession();
+      }
       final hasRowFailureDetails = (error.data['logs'] is List &&
               (error.data['logs'] as List).isNotEmpty) ||
           (error.data['failedRows'] is List &&

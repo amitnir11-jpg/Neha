@@ -4,8 +4,7 @@ const { jsPDF } = require('jspdf');
 const ExcelJS = require('exceljs');
 const auth = require('./auth');
 const Bin = require('../models/Bin');
-const Inventory = require('../models/Inventory');
-const MasterPart = require('../models/MasterPart');
+const { getAvailableQrStock } = require('../services/QrAvailableStockService');
 const { serverInfo } = require('../utils/network');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
 
@@ -248,7 +247,8 @@ async function hydratePlainBinAvailableParts(items = [], input = {}) {
       continue;
     }
     const parts = await findBinParts({ dealerCode, binLocation: item.binLocation, category: input.category });
-    const partNumbers = new Set(item.partNumbers || []);
+    if (!parts.length) continue;
+    const partNumbers = new Set();
     parts.forEach((part) => {
       if (part.partNumber) partNumbers.add(cleanCode(part.partNumber));
     });
@@ -294,33 +294,21 @@ async function findBins({ dealerCode, category, selectedBins, rangeFrom, rangeTo
   if (!dealer) return [];
   const query = { active: { $ne: false } };
   query.dealerCode = dealer;
-  if (category) query.category = { $regex: escapeRegex(category), $options: 'i' };
-  let bins = await Bin.find(query).sort({ binCode: 1 }).lean();
-  const categoryText = clean(category);
-  const stockCategoryFilter = categoryText ? { $or: [{ category: { $regex: escapeRegex(categoryText), $options: 'i' } }, { productCategory: { $regex: escapeRegex(categoryText), $options: 'i' } }] } : {};
-  const [inventoryBinLocations, inventoryBins, masterBinLocations, masterBins] = await Promise.all([
-    Inventory.distinct('binLocation', { dealerCode: dealer, ...stockCategoryFilter }).catch(() => []),
-    Inventory.distinct('bin', { dealerCode: dealer, ...stockCategoryFilter }).catch(() => []),
-    MasterPart.distinct('binLocation', { dealerCode: dealer, ...stockCategoryFilter }).catch(() => []),
-    MasterPart.distinct('bin', { dealerCode: dealer, ...stockCategoryFilter }).catch(() => [])
+  // The Central Active Bin Ledger is authoritative for every selectable or
+  // printable bin.  Master/history rows cannot manufacture active choices.
+  const [masterBins, stock] = await Promise.all([
+    require('../services/CentralBinService').activeLedger(dealer).then(result => result.bins), getAvailableQrStock(dealer)
   ]);
-  [...inventoryBinLocations, ...inventoryBins, ...masterBinLocations, ...masterBins].forEach((binCode) => {
-    const code = cleanCode(binCode);
-    if (code && !bins.some((bin) => cleanCode(bin.binCode) === code)) {
-      bins.push({ binCode: code, binName: code, dealerCode: dealer, category: categoryText, active: true });
-    }
-  });
+  const categoryBins = category ? new Set(stock.parts.filter(part =>
+    part.category.toLowerCase().includes(clean(category).toLowerCase())
+  ).map(part => part.binLocation)) : null;
+  let bins = masterBins.filter(bin => !categoryBins || categoryBins.has(cleanCode(bin.binCode)));
 
   const selected = Array.isArray(selectedBins) ? selectedBins.map(cleanCode).filter(Boolean) : [];
   const range = rangeBins(rangeFrom, rangeTo).map(cleanCode);
   const wanted = new Set([...selected, ...range]);
   if (wanted.size) {
     bins = bins.filter((bin) => wanted.has(cleanCode(bin.binCode)));
-    range.forEach((binCode) => {
-      if (!bins.some((bin) => cleanCode(bin.binCode) === binCode)) {
-        bins.push({ binCode, binName: binCode, dealerCode: dealer, category: clean(category), active: true });
-      }
-    });
   }
 
   return bins
@@ -329,7 +317,8 @@ async function findBins({ dealerCode, category, selectedBins, rangeFrom, rangeTo
       binLocation: cleanCode(bin.binCode),
       binName: clean(bin.binName),
       dealerCode: cleanCode(bin.dealerCode || dealer),
-      category: clean(bin.category)
+      category: clean(bin.category),
+      availableQty: stock.bins.get(cleanCode(bin.binCode)) || 0
     }))
     .sort(naturalBinSort);
 }
@@ -338,35 +327,15 @@ async function findBinParts({ dealerCode, binLocation, category }) {
   const dealer = cleanCode(dealerCode);
   if (!dealer) return [];
   const bin = cleanCode(binLocation);
-  const categoryText = clean(category);
-  const binPattern = bin ? new RegExp(`^\\s*${escapeRegex(bin)}\\s*$`, 'i') : null;
-  const binFilter = bin ? { $or: [{ binLocation: binPattern }, { bin: binPattern }] } : {};
-  const dealerFilter = dealer ? { dealerCode: dealer } : {};
-  const categoryFilter = categoryText ? { $or: [{ category: { $regex: escapeRegex(categoryText), $options: 'i' } }, { productCategory: { $regex: escapeRegex(categoryText), $options: 'i' } }] } : {};
-
-  const [scanRows, masterRows] = await Promise.all([
-    Inventory.find({ ...dealerFilter, ...binFilter, ...(categoryText ? { category: { $regex: escapeRegex(categoryText), $options: 'i' } } : {}) }).sort({ timestamp: -1 }).limit(2000).lean(),
-    MasterPart.find({ ...dealerFilter, ...binFilter, ...categoryFilter }).sort({ partNo: 1 }).limit(5000).lean()
+  const categoryText = clean(category).toLowerCase();
+  const [stock, masterBins] = await Promise.all([
+    getAvailableQrStock(dealer), require('../services/CentralBinService').activeLedger(dealer).then(result => result.bins)
   ]);
-
-  const byPart = new Map();
-  masterRows.forEach((row) => {
-    const part = normalizePart(row);
-    if (part.partNumber) byPart.set(part.partNumber, part);
-  });
-  scanRows.forEach((row) => {
-    const part = normalizePart(row);
-    if (!part.partNumber) return;
-    const existing = byPart.get(part.partNumber) || {};
-    byPart.set(part.partNumber, {
-      ...existing,
-      ...part,
-      partDescription: existing.partDescription || part.partDescription,
-      category: existing.category || part.category,
-      qty: Number(existing.qty || 0) + Number(part.qty || 0)
-    });
-  });
-  return Array.from(byPart.values()).sort((a, b) => a.partNumber.localeCompare(b.partNumber, undefined, { numeric: true }));
+  const authorized = new Set(masterBins.map(row => cleanCode(row.binCode)));
+  return stock.parts.filter(part => authorized.has(part.binLocation)
+    && (!bin || part.binLocation === bin)
+    && (!categoryText || part.category.toLowerCase().includes(categoryText)))
+    .sort((a, b) => naturalBinSort(a, b) || a.partNumber.localeCompare(b.partNumber, undefined, { numeric: true }));
 }
 
 function addWrappedText(doc, text, x, y, width, lineHeight, maxLines = 2) {
@@ -498,6 +467,23 @@ async function renderPlainBinLabelsPdf(items, input) {
   });
 
   return Buffer.from(doc.output('arraybuffer'));
+}
+
+function partBinQrLabelItems(items = []) {
+  const seen = new Set();
+  const labels = [];
+  items.forEach((item) => {
+    const binLocation = cleanCode(item.binLocation || item.binCode || item.bin);
+    const dealerCode = cleanCode(item.dealerCode);
+    (item.partNumbers || []).forEach((partNumber) => {
+      const part = cleanCode(partNumber);
+      const key = `${dealerCode}|${binLocation}|${part}`;
+      if (!binLocation || !part || seen.has(key)) return;
+      seen.add(key);
+      labels.push({ dealerCode, binLocation, partNumber: part, partDescription: '', category: '' });
+    });
+  });
+  return labels;
 }
 
 async function attachQrImages(items, labelType, mode) {
@@ -647,7 +633,9 @@ router.get('/pairing', auth.requireAuth, async (req, res) => {
       serverIp: info.ip,
       lanIp: info.lanIp,
       port: info.port,
-      serverUrl: info.serverUrl,
+      serverUrl: info.remoteUrl || info.serverUrl,
+      localServerUrl: info.serverUrl,
+      remoteUrl: info.remoteUrl,
       mdnsUrl: info.mdnsUrl,
       lanUrl: info.lanUrl,
       mobileWebUrl: info.mobileWebUrl,
@@ -679,6 +667,7 @@ router.get('/pairing', auth.requireAuth, async (req, res) => {
       ip: info.ip,
       port: info.port,
       serverUrl: info.serverUrl,
+      remoteUrl: info.remoteUrl,
       mobileWebUrl: info.mobileWebUrl,
       mobileScannerUrl: info.mobileScannerUrl,
       legacyMobileScannerUrl: info.legacyMobileScannerUrl,
@@ -818,6 +807,17 @@ router.post('/bin-location-label-pdf', auth.requireAuth, async (req, res) => {
     }
     items = await hydratePlainBinAvailableParts(items, req.body);
     if (!items.length) return res.status(400).json({ success: false, message: 'At least one bin location is required' });
+    const format = clean(req.body.format || 'pdf').toLowerCase();
+    if (clean(req.body.outputMode).toLowerCase() === 'part-bin-qr') {
+      const labels = partBinQrLabelItems(items);
+      if (!labels.length) return res.status(400).json({ success: false, message: 'Enter Part Numbers or choose Selected Bin + Available Parts for QR + Bin + Part Number labels.' });
+      if (format === 'json') return res.json({ success: true, outputMode: 'part-bin-qr', items: await attachQrImages(labels, 'part', 'combined') });
+      const pdf = await renderLabelsPdf(labels, { ...req.body, mode: 'combined' }, 'part');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="Daksh_QR_Bin_Part_Labels.pdf"');
+      return res.send(pdf);
+    }
+    if (format === 'json') return res.json({ success: true, outputMode: 'plain', items, settings: plainBinLabelSettings(req.body) });
     const pdf = await renderPlainBinLabelsPdf(items, req.body);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'attachment; filename="Daksh_Bin_Location_Labels.pdf"');

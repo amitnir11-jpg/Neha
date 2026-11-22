@@ -15,7 +15,7 @@ function harness() {
   let audits = [];
   const clone = value => value == null ? value : structuredClone(value);
   const db = { excelStockUploadBatch: {
-    findUnique: async () => clone(batch),
+    findUnique: async ({ where }) => clone(batches.find(row => row.batchId === where.batchId || row.id === where.id)),
     findFirst: async ({ where }) => clone(batches.find(row => Object.entries(where).every(([key, value]) => row[key] === value))),
     findMany: async ({ where }) => clone(batches.filter(row => row.dealerCode === where.dealerCode && row.status !== where.status?.not)),
     create: async ({ data }) => { batch = { id: `batch-${batches.length}`, ...clone(data) }; batches.push(batch); return clone(batch); },
@@ -30,7 +30,16 @@ function harness() {
     '../models/Bin': { findOne: () => ({ lean: async () => ({}) }), create: async () => ({}) },
     '../models/Inventory': {
       create: async row => { ledger.push({ _id: `scan-${ledger.length}`, ...clone(row) }); },
-      find: () => ({ lean: async () => clone(ledger.filter(row => row.source === 'EXCEL_MANUAL' && !row.isDeleted)) })
+      find: query => ({ lean: async () => clone(ledger.filter(row => (Array.isArray(query.source?.$in) ? query.source.$in.includes(row.source) : row.source === 'EXCEL_MANUAL')
+        && (!query.uploadBatchId || row.uploadBatchId === query.uploadBatchId)
+        && (!query.isDeleted || !row.isDeleted))) }),
+      findOne: query => ({ lean: async () => clone(ledger.find(row => row._id === query._id)) }),
+      findOneAndUpdate: (query, update) => ({ lean: async () => {
+        const row = ledger.find(item => item._id === query._id && !item.isDeleted);
+        if (!row) return null;
+        Object.assign(row, clone(update.$set));
+        return clone(row);
+      } })
     },
     '../models/ScanAuditLog': { create: async audit => { if (auditBlocked) throw new Error('Audit storage failed'); audits.push(clone(audit)); return {}; } },
     '../utils/audit': { getActiveAudit: async () => ({ auditId: 'AUD1' }) },
@@ -55,7 +64,7 @@ function harness() {
   vm.runInNewContext(fs.readFileSync('routes/excelStockUpload.js', 'utf8'), context);
   async function call(method, path, body = {}, file) {
     let output; let error; let status = 200;
-    const req = { body, query: body, file, params: { batchId: batch?.batchId, sourceRow: body.sourceRow }, user: { id: 'u1', username: 'Auditor' }, app: { get: () => null } };
+    const req = { body, query: body, file, params: { batchId: body.batchId || batch?.batchId, sourceRow: body.sourceRow }, user: { id: 'u1', username: 'Auditor' }, app: { get: () => null } };
     const res = { status(code) { status = code; return this; }, json(value) { output = clone(value); return this; } };
     await routes.get(`${method} ${path}`)(req, res, value => { error = value; });
     return { status: error?.statusCode || error?.status || (error ? 500 : status), data: output, error };
@@ -69,7 +78,7 @@ function harness() {
     }
     return call('post', '/preview', { dealerCode: 'D1' }, fixtureFile);
   }
-  return { call, preview, batch: () => clone(batch), ledger: () => clone(ledger), audits: () => clone(audits), blockDeletion: () => { deletionBlocked = true; }, blockAudit: () => { auditBlocked = true; } };
+  return { call, preview, batch: () => clone(batch), ledger: () => clone(ledger), audits: () => clone(audits), addManual: row => { ledger.push({ _id: `scan-${ledger.length}`, source: 'manual', scanType: 'INWARD', ...row }); }, markLedgerDeleted: index => { ledger[index].isDeleted = true; }, blockDeletion: () => { deletionBlocked = true; }, blockAudit: () => { auditBlocked = true; } };
 }
 
 test('deleting a pending upload removes it from compact history and keeps an audit receipt', async () => {
@@ -89,6 +98,38 @@ test('deleting a partially committed upload removes its stock once and excludes 
   assert.equal((await h.call('delete', '/batches/:batchId')).status, 200);
   assert.equal(h.ledger()[0].isDeleted, true);
   assert.equal((await h.call('get', '/batches', { dealerCode: 'D1' })).data.batches.length, 0);
+});
+
+test('deleting an upload succeeds when some or all committed scans were already deleted', async () => {
+  const h = harness(); await h.preview(); let rows = h.batch().rows;
+  rows[1].partNumber = 'PART1'; rows[1].binLocation = 'BIN1';
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  rows = h.batch().rows; rows.forEach(row => { row.checked = true; });
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  h.markLedgerDeleted(0);
+  assert.equal((await h.call('delete', '/batches/:batchId')).status, 200);
+  assert.equal(h.ledger().filter(scan => !scan.isDeleted).length, 0);
+  assert.equal(h.batch().status, 'DELETED');
+
+  const h2 = harness(); await h2.preview(); const selected = h2.batch().rows; selected[0].checked = true;
+  await h2.call('patch', '/batches/:batchId/rows', { rows: selected });
+  await h2.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  h2.markLedgerDeleted(0);
+  assert.equal((await h2.call('delete', '/batches/:batchId')).status, 200);
+  assert.equal(h2.batch().status, 'DELETED');
+});
+
+test('deleting an upload accepts a previously deleted row receipt', async () => {
+  const h = harness(); await h.preview(); let rows = h.batch().rows;
+  rows[1].partNumber = 'PART1'; rows[1].binLocation = 'BIN1';
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  rows = h.batch().rows; rows.forEach(row => { row.checked = true; });
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  assert.equal((await h.call('delete', '/batches/:batchId/rows/:sourceRow', { sourceRow: 2 })).status, 200);
+  assert.equal((await h.call('delete', '/batches/:batchId')).status, 200);
+  assert.equal(h.ledger().filter(scan => !scan.isDeleted).length, 0);
 });
 
 test('batch deletion rolls back all stock and history changes when audit storage fails', async () => {
@@ -168,6 +209,8 @@ test('manual Excel upload previews, partially commits, corrects remaining rows, 
   const h = harness();
   const preview = await h.preview();
   assert.equal(preview.status, 201); assert.equal(preview.data.batch.acceptedRows, 1); assert.equal(preview.data.batch.rejectedRows, 1);
+  assert.equal(preview.data.batch.rows[0].checked, true, 'validated rows are ready for one-click save');
+  assert.equal(preview.data.batch.rows[1].checked, false, 'rejected rows are never selected');
   assert.equal(preview.data.batch.rows[0].partDescription, 'Catalogue test part', 'upload accepts the shared catalogue lookup result');
   assert.equal(h.ledger().length, 0, 'preview must never change stock');
   let rows = h.batch().rows; rows[0].checked = true;
@@ -317,29 +360,64 @@ test('selecting a sheet does not send it; Upload Sheet sends it once and refresh
   assert.equal(requests.length, 1, 'a second click without selecting another sheet does nothing');
 });
 
-test('upload UI only presents exception rows and disables confirmation after a closed batch', () => {
+test('upload UI presents valid and rejected rows together and disables confirmation after a closed batch', () => {
   const source = fs.readFileSync('public/ui.js', 'utf8');
   const nodes = new Map();
   const $ = selector => {
     if (!nodes.has(selector)) nodes.set(selector, { value: selector === '#excelRowsPerPage' ? '50' : '', querySelectorAll: () => [] });
     return nodes.get(selector);
   };
-  const context = { $, excelStockBatch: { batchId: 'EXL1', status: 'PARTIALLY_COMMITTED', rows: [
-    { partNumber: 'PART1', binLocation: 'BIN1', qty: 2, status: 'ACCEPTED', checked: true, committed: true },
-    { partNumber: 'PART1', binLocation: 'BIN2', qty: 3, status: 'ACCEPTED', checked: true }
-  ] }, excelStockPage: 1, excelStockVisibleRows: () => context.excelStockBatch.rows.map((row, index) => ({ row, index })), excelHtml: String };
-  const start = source.indexOf('const renderExcelStockBatch =');
+  const context = { $, clean: value => String(value || '').trim(), excelStockBatch: { batchId: 'EXL1', status: 'PARTIALLY_COMMITTED', rows: [
+    { sourceRow: 2, partNumber: 'PART1', binLocation: 'BIN1', qty: 2, status: 'ACCEPTED', checked: true, committed: true },
+    { sourceRow: 3, partNumber: 'PART2', binLocation: 'BIN2', qty: 3, status: 'ACCEPTED', checked: true },
+    { sourceRow: 4, partNumber: 'UNKNOWN', binLocation: 'BIN3', qty: 1, status: 'REJECTED', reason: 'Part not found in Part Master' }
+  ] }, excelStockPage: 1, excelHtml: String };
+  const start = source.indexOf('const excelStockVisibleRows =');
   vm.createContext(context);
   vm.runInContext(source.slice(start, source.indexOf('const saveExcelStockRows =', start)) + '\nrenderExcelStockBatch();', context);
   assert.equal($('#excelConfirmUpload').disabled, false);
+  assert.match($('#excelStockRows').innerHTML, /PART2/);
+  assert.match($('#excelStockRows').innerHTML, /UNKNOWN/);
+  assert.match($('#excelStockRows').innerHTML, /Needs correction/);
+  $('#excelStockFilter').value = 'REJECTED';
+  vm.runInContext('renderExcelStockBatch();', context);
+  assert.doesNotMatch($('#excelStockRows').innerHTML, /PART2/);
+  assert.match($('#excelStockRows').innerHTML, /UNKNOWN/);
   context.excelStockBatch.status = 'REVERSED';
   vm.runInContext('renderExcelStockBatch();', context);
   assert.equal($('#excelConfirmUpload').disabled, true);
   const html = fs.readFileSync('public/Daksh.html', 'utf8');
   assert.equal((html.match(/id="excelStockRows"/g) || []).length, 1);
   assert.equal((html.match(/id="excelInvalidPartsCount"/g) || []).length, 1);
-  assert.match($('#excelStockRows').innerHTML, /data-excel-exception-check/);
+  assert.match($('#excelStockRows').innerHTML, /data-excel-check/);
   assert.equal($('#excelReviewStatus').textContent, 'Reversed');
+});
+
+test('saving selected valid upload rows refreshes Recent Scan History', async () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const nodes = new Map(); const requests = []; let refreshed = 0;
+  const $ = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, { handlers: {}, addEventListener(event, handler) { this.handlers[event] = handler; } });
+    return nodes.get(selector);
+  };
+  const context = { $, window: { confirm: () => true }, state: { scanHistoryPage: 3 }, console,
+    excelStockApi: '/api/excel-stock-upload', excelStockBatch: { batchId: 'EXL1', dealerCode: 'D1', rows: [
+      { sourceRow: 2, status: 'ACCEPTED', checked: true, qty: 2 },
+      { sourceRow: 3, status: 'REJECTED', checked: false, qty: 1 }
+    ] },
+    excelSelectedDealer: () => 'D1', renderExcelStockBatch: () => {}, loadExcelUploadHistory: async () => {},
+    loadScanHistory: async () => { refreshed++; }, refreshScanViewsSoon: () => {}, excelStockNotice: () => {},
+    api: async path => { requests.push(path); return path.endsWith('/confirm')
+      ? { acceptedRows: 1, uploadedQty: 2, rejectedRows: 1 }
+      : { batch: { batchId: 'EXL1', dealerCode: 'D1', rows: [] } }; }
+  };
+  vm.createContext(context);
+  const start = source.indexOf("$('#excelConfirmUpload')?.addEventListener('click'");
+  vm.runInContext(source.slice(start, source.indexOf("$('#excelEditPart')?.addEventListener('input'", start)), context);
+  await $('#excelConfirmUpload').handlers.click();
+  assert.deepEqual(requests, ['/api/excel-stock-upload/batches/EXL1/confirm', '/api/excel-stock-upload/batches/EXL1']);
+  assert.equal(refreshed, 1);
+  assert.equal(context.state.scanHistoryPage, 1);
 });
 
 test('CSV preview stays draft-only and applies the same part-master validation', async () => {
@@ -352,13 +430,107 @@ test('CSV preview stays draft-only and applies the same part-master validation',
   assert.equal(h.ledger().length, 0, 'validation does not save inventory');
 });
 
-test('duplicate part/bin rows are clearly flagged while retaining source-row receipts', async () => {
+test('same part and bin with a different quantity remains a valid separate stock entry', async () => {
   const h = harness(); await h.preview();
   const rows = h.batch().rows;
   rows[1].partNumber = 'PART1'; rows[1].binLocation = 'BIN1';
   const result = await h.call('patch', '/batches/:batchId/rows', { rows });
   assert.equal(result.status, 200);
-  assert.equal(result.data.batch.rows[1].validationStatus, 'DUPLICATE_RECORD');
+  assert.equal(result.data.batch.rows[1].validationStatus, 'VALID');
   assert.equal(result.data.batch.rows[1].status, 'ACCEPTED');
-  assert.equal(result.data.batch.validationSummary.duplicateRows, 1);
+  assert.equal(result.data.batch.validationSummary.duplicateRows, 0);
+});
+
+test('reuploaded exact part, quantity and bin requires review, then merges into one scan record', async () => {
+  const h = harness(); await h.preview(); const first = h.batch().rows;
+  first[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows: first });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  const originalBatchId = h.batch().batchId;
+  const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet('Stock');
+  sheet.addRow(['Part Number', 'Qty', 'Bin Location']); sheet.addRow(['PART1', 2, 'BIN1']); sheet.addRow(['UNKNOWN', 1, 'BIN2']);
+  const file = { buffer: await workbook.xlsx.writeBuffer(), originalname: 'stock-with-added-row.xlsx' };
+  const repeat = await h.call('post', '/preview', { dealerCode: 'D1' }, file);
+  assert.equal(repeat.status, 201);
+  assert.equal(repeat.data.batch.rows[0].validationStatus, 'DUPLICATE_STOCK');
+  assert.equal(repeat.data.batch.rows[0].status, 'REJECTED');
+  assert.equal(repeat.data.batch.rows[0].checked, false);
+  assert.match(repeat.data.batch.rows[0].reason, /Already uploaded/);
+  assert.equal((await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' })).status, 400);
+  const approved = h.batch().rows; approved[0].duplicateAcknowledged = true; approved[0].checked = true;
+  const review = await h.call('patch', '/batches/:batchId/rows', { rows: approved });
+  assert.equal(review.data.batch.rows[0].validationStatus, 'APPROVED_ADDITIONAL_QTY');
+  assert.equal(review.data.batch.rows[0].status, 'ACCEPTED');
+  assert.equal((await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' })).status, 200);
+  assert.equal(h.ledger().length, 1, 'approved duplicate must update the original scan, not create another');
+  assert.equal(h.ledger()[0].qty, 4);
+  assert.equal(h.ledger()[0].uploadBatchId, originalBatchId);
+  assert.equal(h.batch().rows[0].mergedIntoInventoryId, h.ledger()[0]._id);
+  assert.equal((await h.call('delete', '/batches/:batchId')).status, 200);
+  assert.equal(h.ledger()[0].qty, 2, 'deleting the later upload removes only its added quantity');
+  assert.equal(h.ledger()[0].isDeleted, undefined);
+});
+
+test('a combined scan retains later upload stock if the original upload is deleted', async () => {
+  const h = harness(); await h.preview(); let rows = h.batch().rows; rows[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  const firstBatchId = h.batch().batchId;
+  const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet('Stock');
+  sheet.addRow(['Part Number', 'Qty', 'Bin Location']); sheet.addRow(['PART1', 2, 'BIN1']); sheet.addRow(['UNKNOWN', 4, 'BIN2']);
+  await h.call('post', '/preview', { dealerCode: 'D1' }, { buffer: await workbook.xlsx.writeBuffer(), originalname: 'second.xlsx' });
+  rows = h.batch().rows; rows[0].duplicateAcknowledged = true; rows[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  assert.equal(h.ledger()[0].qty, 4);
+  assert.equal((await h.call('delete', '/batches/:batchId', { batchId: firstBatchId })).status, 200);
+  assert.equal(h.ledger().length, 1);
+  assert.equal(h.ledger()[0].qty, 2);
+  assert.equal(h.ledger()[0].isDeleted, undefined);
+  const thirdWorkbook = new ExcelJS.Workbook(); const thirdSheet = thirdWorkbook.addWorksheet('Stock');
+  thirdSheet.addRow(['Part Number', 'Qty', 'Bin Location']); thirdSheet.addRow(['PART1', 2, 'BIN1']); thirdSheet.addRow(['UNKNOWN', 5, 'BIN2']);
+  const third = await h.call('post', '/preview', { dealerCode: 'D1' }, { buffer: await thirdWorkbook.xlsx.writeBuffer(), originalname: 'third.xlsx' });
+  assert.equal(third.data.batch.rows[0].validationStatus, 'DUPLICATE_STOCK', 'the still-active merged contribution must block another identical upload');
+});
+
+test('an exact duplicate in the same sheet is not selected by default', async () => {
+  const h = harness(); const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet('Stock');
+  sheet.addRow(['Part Number', 'Qty', 'Bin Location']); sheet.addRow(['PART1', 2, 'BIN1']); sheet.addRow(['PART1', 2, 'BIN1']);
+  const result = await h.call('post', '/preview', { dealerCode: 'D1' }, { buffer: await workbook.xlsx.writeBuffer(), originalname: 'twice.xlsx' });
+  assert.equal(result.data.batch.rows[0].status, 'ACCEPTED');
+  assert.equal(result.data.batch.rows[1].validationStatus, 'DUPLICATE_STOCK');
+  assert.equal(result.data.batch.rows[1].checked, false);
+});
+
+test('an exact manual scan is reviewed and additional Excel quantity updates that record', async () => {
+  const h = harness(); h.addManual({ dealerCode: 'D1', auditId: 'AUD1', partNumber: 'PART1', normalizedPartNumber: 'PART1', binLocation: 'BIN1', qty: 2, quantity: 2, remainingQty: 2 });
+  const preview = await h.preview();
+  assert.equal(preview.data.batch.rows[0].validationStatus, 'DUPLICATE_STOCK');
+  const rows = h.batch().rows; rows[0].duplicateAcknowledged = true; rows[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  assert.equal((await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' })).status, 200);
+  assert.equal(h.ledger().length, 1);
+  assert.equal(h.ledger()[0].source, 'manual');
+  assert.equal(h.ledger()[0].qty, 4);
+  assert.equal((await h.call('delete', '/batches/:batchId')).status, 200);
+  assert.equal(h.ledger()[0].qty, 2);
+});
+
+test('a combined upload can be reversed using its saved quantity receipt', async () => {
+  const h = harness(); await h.preview(); let rows = h.batch().rows; rows[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet('Stock');
+  sheet.addRow(['Part Number', 'Qty', 'Bin Location']); sheet.addRow(['PART1', 2, 'BIN1']);
+  await h.call('post', '/preview', { dealerCode: 'D1' }, { buffer: await workbook.xlsx.writeBuffer(), originalname: 'additional.xlsx' });
+  rows = h.batch().rows; rows[0].duplicateAcknowledged = true; rows[0].checked = true;
+  await h.call('patch', '/batches/:batchId/rows', { rows });
+  await h.call('post', '/batches/:batchId/confirm', { dealerCode: 'D1' });
+  assert.equal(h.batch().status, 'COMMITTED');
+  const reversal = await h.call('post', '/batches/:batchId/reverse', { dealerCode: 'D1' });
+  assert.equal(reversal.status, 200);
+  assert.equal(reversal.data.reversedQty, 2);
+  assert.equal(h.batch().status, 'REVERSED');
+  assert.equal(h.ledger()[0].qty, 4);
+  assert.equal(h.ledger()[1].scanType, 'OUTWARD');
 });

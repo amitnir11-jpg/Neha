@@ -224,6 +224,7 @@ function asPriceRecord(record = {}, source = 'MASTER_PART', dealerCode = '') {
                       : record.purchasePrice,
     0
   );
+  const moq = numberValue(record.moq, 0);
   const payload = {
     source,
     pricingSource: source === 'MASTER_CATALOGUE' ? 'Master Catalogue' : 'Part Master',
@@ -258,6 +259,7 @@ function asPriceRecord(record = {}, source = 'MASTER_PART', dealerCode = '') {
     createdAt: record.createdAt || null,
     mrp,
     dlc,
+    moq,
     hasValidMrp: mrp > 0,
     hasValidDlc: dlc > 0,
     missingMrp: !(mrp > 0),
@@ -285,6 +287,7 @@ function asPriceRecord(record = {}, source = 'MASTER_PART', dealerCode = '') {
     manufacturingYear: payload.manufacturingYear,
     mrp,
     dlc,
+    moq,
     masterFound: true,
     masterMatch: true,
     isMasterMatched: true

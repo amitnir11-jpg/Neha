@@ -7,6 +7,7 @@ const Inventory = require('../models/Inventory');
 const Dealer = require('../models/Dealer');
 const Audit = require('../models/Audit');
 const Bin = require('../models/Bin');
+const centralBins = require('../services/CentralBinService');
 const VerificationLog = require('../models/VerificationLog');
 const User = require('../models/User');
 const auth = require('./auth');
@@ -558,17 +559,7 @@ async function importParts(parts, dealerCode) {
   }));
 
   await MasterPart.bulkWrite(operations, { ordered: false });
-  await Promise.all(cleanParts.filter((part) => part.bin).map((part) => Bin.findOneAndUpdate(
-    { binCode: normalizePart(part.bin), dealerCode: part.dealerCode || '' },
-    {
-      binCode: normalizePart(part.bin),
-      binName: part.bin,
-      dealerCode: part.dealerCode || '',
-      category: part.productCategory || part.category || '',
-      active: true
-    },
-    { upsert: true, setDefaultsOnInsert: true }
-  )));
+  // Catalogue bin text is descriptive history; importing parts never creates operational bins.
 
   if (cleanParts[0]) void ('[master-import] sample imported record:', cleanParts[0]);
 
@@ -626,7 +617,7 @@ router.post('/upload', auth.requireAuth, auth.requireAdmin, upload.single('file'
     invalidateMasterCaches();
     res.json({ success: true, imported: result.successCount, clearedMasterRows: 0, ...result });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -675,7 +666,7 @@ router.post('/parts/upload', auth.requireAuth, auth.requireAdmin, upload.single(
     invalidateMasterCaches();
     res.json({ success: true, clearedMasterRows: 0, ...result });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -702,7 +693,7 @@ router.get('/parts', auth.requireAuth, async (req, res) => {
     const result = (await MasterPart.find(dealerScopedMasterFilter(filter, dealerCode)).sort({ partNo: 1 }).limit(limit).lean()).map(formatPart);
     res.json({ success: true, parts: result });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -727,7 +718,7 @@ router.post('/parts', auth.requireAuth, auth.requireAdmin, async (req, res) => {
     invalidateMasterCaches();
     res.json({ success: true, part, ...result });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -791,14 +782,14 @@ router.get('/filters', auth.requireAuth, async (req, res) => {
       };
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
 router.get('/dealers', auth.requireAuth, async (req, res) => {
   try {
     const userAccess = await auth.userDealerAccessCodes(req.user);
-    const canSeeAll = auth.isAdminRole(req.user.role);
+    const canSeeAll = auth.canSeeAllDealers(req.user);
     const allowedDealerSet = new Set(userAccess);
     // Audit status is an access boundary. Avoid returning a cached dealer
     // list that could include a dealer whose audit was just completed.
@@ -848,7 +839,7 @@ router.get('/dealers', auth.requireAuth, async (req, res) => {
       : allDealers.filter((dealer) => allowedDealerSet.has(normalizePart(dealer.dealerCode)));
     res.json({ success: true, dealers });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -867,7 +858,7 @@ router.get('/categories', auth.requireAuth, async (req, res) => {
       return { success: true, categories: cleanCategories };
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -881,7 +872,7 @@ router.get('/parts/categories', auth.requireAuth, async (req, res) => {
       return { success: true, categories: cleanCategories };
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -922,7 +913,7 @@ router.post('/dealers', auth.requireAuth, auth.requireAdmin, async (req, res) =>
     invalidateMasterCaches();
     return res.json({ success: true, dealer, audit: activeAudit, activeAudit: activeAudit ? publicAudit(activeAudit) : null });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1043,7 +1034,7 @@ router.delete('/dealers/:dealerCode', auth.requireAuth, auth.requireAdmin, async
       message: 'Dealer deactivated; historical audits and inventory were retained.'
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1053,9 +1044,7 @@ router.get('/bins', auth.requireAuth, async (req, res) => {
     if (!dealerCode) {
       return res.json({ success: true, bins: [], count: 0, message: 'Select dealer to view bins' });
     }
-    const removedDuplicates = await removeDuplicateBins(dealerCode);
     const filter = { dealerCode };
-    const masterFilter = { dealerCode };
     if (req.query.q) {
       const safeQ = escapeRegExp(String(req.query.q).trim());
       filter.$or = [
@@ -1063,31 +1052,19 @@ router.get('/bins', auth.requireAuth, async (req, res) => {
         { binName: { $regex: safeQ, $options: 'i' } },
         { category: { $regex: safeQ, $options: 'i' } }
       ];
-      masterFilter.$or = [
-        { bin: { $regex: safeQ, $options: 'i' } },
-        { binLocation: { $regex: safeQ, $options: 'i' } },
-        { category: { $regex: safeQ, $options: 'i' } },
-        { productCategory: { $regex: safeQ, $options: 'i' } }
-      ];
     }
-    const [savedBins, masterBinValues, masterBinLocationValues] = await Promise.all([
-      Bin.find(filter).sort({ binCode: 1 }).lean(),
-      MasterPart.distinct('bin', { ...masterFilter, bin: { $nin: [null, ''] } }),
-      MasterPart.distinct('binLocation', { ...masterFilter, binLocation: { $nin: [null, ''] } })
-    ]);
-    const masterBins = Array.from(new Set(masterBinValues.concat(masterBinLocationValues).filter(Boolean)));
-    const map = new Map();
-    savedBins.forEach((bin) => map.set(`${bin.dealerCode || ''}:${bin.binCode}`, bin));
-    masterBins.filter(Boolean).forEach((bin) => {
-      const key = `${dealerCode}:${normalizePart(bin)}`;
-      if (!map.has(key)) {
-        map.set(key, { binCode: normalizePart(bin), binName: bin, dealerCode, active: true });
-      }
+    // The stock-derived ledger is the shared source for this endpoint too.
+    // Master rows with no available stock stay in history, not active choices.
+    const { bins: savedBins } = await centralBins.activeLedger(dealerCode, { q: req.query.q });
+    const unique = new Map();
+    savedBins.forEach((bin) => {
+      const key = normalizePart(bin.binCode);
+      if (key && !unique.has(key)) unique.set(key, bin);
     });
-    const bins = Array.from(map.values()).sort((a, b) => String(a.binCode).localeCompare(String(b.binCode), undefined, { numeric: true }));
-    res.json({ success: true, dealerCode, bins, count: bins.length, removedDuplicates });
+    const bins = Array.from(unique.values()).sort((a, b) => String(a.binCode).localeCompare(String(b.binCode), undefined, { numeric: true }));
+    res.json({ success: true, dealerCode, bins, count: bins.length, removedDuplicates: 0 });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1097,22 +1074,12 @@ router.post('/bins', auth.requireAuth, auth.requireAdmin, async (req, res) => {
     if (!binCode) return res.status(400).json({ success: false, message: 'Bin code is required' });
     const dealerCode = normalizePart(req.body.dealerCode);
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
-    const bin = await Bin.findOneAndUpdate(
-      { binCode, dealerCode },
-      {
-        binCode,
-        binName: req.body.binName || req.body.name || binCode,
-        dealerCode,
-        category: req.body.category || '',
-        active: req.body.active !== false
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    const { bin } = await centralBins.create(dealerCode, binCode, req.body);
     req.io.emit('master:update');
     invalidateMasterCaches();
     res.json({ success: true, bin });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1120,15 +1087,13 @@ router.delete('/bins/dealer/:dealerCode', auth.requireAuth, auth.requireAdmin, a
   try {
     const dealerCode = normalizePart(req.params.dealerCode || req.body.dealerCode);
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
-    const [result, masterUpdate] = await Promise.all([
-      Bin.deleteMany({ dealerCode }),
-      MasterPart.updateMany({ dealerCode }, { $set: { bin: '', binLocation: '' } })
-    ]);
+    const result = await Bin.deleteMany({ dealerCode });
+    const masterUpdate = { modifiedCount: 0 };
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     invalidateMasterCaches({ dealerCode });
     res.json({ success: true, dealerCode, deletedCount: result.deletedCount || 0, masterUpdated: masterUpdate.modifiedCount || 0 });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1139,18 +1104,13 @@ router.post('/bins/delete-selected', auth.requireAuth, auth.requireAdmin, async 
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
     if (!binCodes.length) return res.status(400).json({ success: false, message: 'Select at least one bin' });
     const uniqueBinCodes = Array.from(new Set(binCodes));
-    const [result, masterUpdate] = await Promise.all([
-      Bin.deleteMany({ dealerCode, binCode: { $in: uniqueBinCodes } }),
-      MasterPart.updateMany(
-        { dealerCode, ...binFieldMatch(uniqueBinCodes) },
-        { $set: { bin: '', binLocation: '' } }
-      )
-    ]);
+    const result = await Bin.deleteMany({ dealerCode, binCode: { $in: uniqueBinCodes } });
+    const masterUpdate = { modifiedCount: 0 };
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     invalidateMasterCaches({ dealerCode });
     res.json({ success: true, dealerCode, deletedCount: result.deletedCount || 0, masterUpdated: masterUpdate.modifiedCount || 0, binCodes: uniqueBinCodes });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1160,18 +1120,13 @@ router.delete('/bins/:binCode', auth.requireAuth, auth.requireAdmin, async (req,
     const binCode = normalizePart(req.params.binCode);
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
     if (!binCode) return res.status(400).json({ success: false, message: 'Bin code is required' });
-    const [result, masterUpdate] = await Promise.all([
-      Bin.deleteOne({ dealerCode, binCode }),
-      MasterPart.updateMany(
-        { dealerCode, ...binFieldMatch([binCode]) },
-        { $set: { bin: '', binLocation: '' } }
-      )
-    ]);
+    const result = await Bin.deleteOne({ dealerCode, binCode });
+    const masterUpdate = { modifiedCount: 0 };
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     invalidateMasterCaches({ dealerCode });
     res.json({ success: true, dealerCode, binCode, deletedCount: result.deletedCount || 0, masterUpdated: masterUpdate.modifiedCount || 0 });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1217,7 +1172,7 @@ router.post('/bins/bulk-sequence', auth.requireAuth, auth.requireAdmin, async (r
     const newBins = bins.filter((bin) => !existingSet.has(bin.binCode));
 
     if (newBins.length) {
-      await Bin.insertMany(newBins, { ordered: false });
+      await withDatabaseTransaction(async () => { for (const bin of newBins) await centralBins.create(dealerCode, bin.binCode, bin); });
     }
 
     req.io.emit('master:update');
@@ -1231,7 +1186,7 @@ router.post('/bins/bulk-sequence', auth.requireAuth, auth.requireAdmin, async (r
       duplicates: bins.filter((bin) => existingSet.has(bin.binCode)).map((bin) => bin.binCode)
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1251,57 +1206,73 @@ router.post('/bins/merge', auth.requireAuth, auth.requireAdmin, async (req, res)
       return res.status(400).json({ success: false, message: 'Select one dealer before merging bins.' });
     }
 
-    const masterFilter = { bin: sourceBin };
-    const inventoryFilter = { $or: [{ bin: sourceBin }, { binLocation: sourceBin }] };
-    const binFilter = { binCode: sourceBin };
-    masterFilter.dealerCode = dealerCode;
-    inventoryFilter.dealerCode = dealerCode;
-    binFilter.dealerCode = dealerCode;
-
-    const [masterUpdate, inventoryUpdate] = await Promise.all([
-      MasterPart.updateMany(masterFilter, { $set: { bin: destBin } }),
-      Inventory.updateMany(inventoryFilter, { $set: { bin: destBin, binLocation: destBin } }),
-      Bin.deleteMany(binFilter),
-      Bin.findOneAndUpdate({ binCode: destBin, dealerCode: dealerCode || '' }, { $setOnInsert: { binCode: destBin, binName: destBin, active: true } }, { upsert: true })
-    ]);
-
-    req.io.emit('master:update');
-    invalidateMasterCaches();
-    req.io.emit('stats:update');
-
-    res.json({
-      success: true,
-      masterUpdated: masterUpdate.modifiedCount || 0,
-      inventoryUpdated: inventoryUpdate.modifiedCount || 0
-    });
+    return res.status(409).json({ success: false, message: 'Bin identities with different codes cannot be silently merged. Transfer stock to the destination, then archive the empty source; historical records will be retained.' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
+function masterSearchScope(req, query) {
+  const dealerCode = normalizePart(req.activeDealerId || query.dealerCode || query.activeDealerId || '');
+  // The shared Part Master is available before the first dealer/audit exists.
+  // Without a dealer, the scope helper includes shared reference rows only.
+  const filter = dealerScopedMasterFilter(advancedMasterFilter(query), dealerCode);
+  filter.activeStatus = { $ne: false };
+  const sortFields = new Set(['partNumber', 'productCategory', 'productGroup', 'model', 'year', 'mrp', 'dlc', 'moq', 'updatedAt']);
+  const requestedSort = String(query.sort || 'partNumber');
+  const sortField = sortFields.has(requestedSort) ? requestedSort : 'partNumber';
+  const sortDirection = String(query.direction || 'asc').toLowerCase() === 'desc' ? -1 : 1;
+  return { filter, sort: sortField === 'partNumber' ? { partNumber: sortDirection } : { [sortField]: sortDirection, partNumber: 1 } };
+}
+
 router.get('/search', auth.requireAuth, async (req, res) => {
   try {
+    if (req.query.format === 'csv') {
+      const { filter, sort } = masterSearchScope(req, req.query);
+      const csvCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="Master_Part_Filtered_Results.csv"');
+      res.write('\uFEFF');
+      res.write('Part Number,Part Description,Category,Product Group,Product Sub Group,Year,Model,MRP,DLC,MOQ,Last Updated\r\n');
+      let offset = 0;
+      const batchSize = 500;
+      while (!res.destroyed) {
+        const parts = await MasterCatalogue.find(filter).sort(sort).skip(offset).limit(batchSize).lean();
+        if (!parts.length) break;
+        for (const raw of parts) {
+          const part = cataloguePayload(raw);
+          const values = [part.partNumber || part.partNo, part.partDescription || part.partName,
+            part.productCategory || part.category, part.productGroup, part.partSubGroup,
+            part.manufacturingYear || part.year, part.model, part.mrp ?? 0, part.dlc ?? 0, part.moq ?? 0,
+            part.updatedAt || part.uploadedAt || part.createdAt || ''];
+          if (res.destroyed) return;
+          if (!res.write(`${values.map(csvCell).join(',')}\r\n`)) {
+            await new Promise((resolve) => {
+              res.once('drain', resolve);
+              res.once('close', resolve);
+            });
+          }
+        }
+        offset += parts.length;
+        if (parts.length < batchSize) break;
+      }
+      return res.end();
+    }
     return await sendCachedJson(res, 'search', req.query, async (normalizedQuery) => {
-      const dealerCode = normalizePart(req.activeDealerId || normalizedQuery.dealerCode || normalizedQuery.activeDealerId || '');
-      if (!dealerCode || dealerCode === 'ALL') throw Object.assign(new Error('Select one dealer before searching dealer inventory.'), { status: 400 });
       const page = Math.max(Number(normalizedQuery.page || 1), 1);
       const limit = Math.min(Math.max(Number(normalizedQuery.limit || 25), 1), 100);
       const skip = (page - 1) * limit;
-      const filter = dealerScopedMasterFilter(advancedMasterFilter(normalizedQuery), dealerCode);
-      filter.activeStatus = { $ne: false };
-      const sortFields = new Set(['partNumber', 'productCategory', 'productGroup', 'model', 'year', 'mrp', 'dlc', 'updatedAt']);
-      const requestedSort = String(normalizedQuery.sort || 'partNumber');
-      const sortField = sortFields.has(requestedSort) ? requestedSort : 'partNumber';
-      const sortDirection = String(normalizedQuery.direction || 'asc').toLowerCase() === 'desc' ? -1 : 1;
+      const { filter, sort } = masterSearchScope(req, normalizedQuery);
 
       const [total, parts] = await Promise.all([
         MasterCatalogue.countDocuments(filter),
-        MasterCatalogue.find(filter).sort({ [sortField]: sortDirection, partNumber: 1 }).skip(skip).limit(limit).lean()
+        MasterCatalogue.find(filter).sort(sort).skip(skip).limit(limit).lean()
       ]);
       const formatted = parts.map(cataloguePayload);
       return { success: true, parts: formatted, page, limit, total, totalPages: Math.ceil(total / limit) };
     });
   } catch (error) {
+    if (res.headersSent) return res.destroy(error);
     res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
@@ -1415,7 +1386,7 @@ router.post('/migrate', auth.requireAuth, auth.requireAdmin, async (req, res) =>
     const migrated = await runMigration();
     res.json({ success: true, migrated });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1467,7 +1438,7 @@ router.get('/intelligence/:partNo', auth.requireAuth, async (req, res) => {
       }))
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1554,7 +1525,7 @@ router.get('/scan-validator', auth.requireAuth, auth.requireAdmin, async (req, r
       missingRows: invalidRows
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1577,7 +1548,7 @@ router.post('/scan-validator/normalize-master', auth.requireAuth, auth.requireAd
     invalidateMasterCaches();
     res.json({ success: true, updatedCount: operations.length });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1615,7 +1586,7 @@ router.post('/scan-validator/normalize-scans', auth.requireAuth, auth.requireAdm
     invalidateMasterCaches({}, ['scan', 'report', 'dashboard']);
     res.json({ success: true, updatedCount: operations.length });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1641,7 +1612,7 @@ router.post('/scan-validator/ignore', auth.requireAuth, auth.requireAdmin, async
     );
     res.json({ success: true, updatedCount: result.modifiedCount || 0, message: 'Invalid part ignored' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1661,7 +1632,7 @@ router.post('/scan-validator/map', auth.requireAuth, auth.requireAdmin, async (r
     );
     res.json({ success: true, updatedCount: result.modifiedCount || 0, message: 'Invalid scans mapped with existing part' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1674,7 +1645,7 @@ router.post('/scan-validator/delete-invalid', auth.requireAuth, auth.requireAdmi
     const result = await VerificationLog.deleteMany({ _id: { $in: ids }, dealerCode });
     res.json({ success: true, deletedCount: result.deletedCount || 0, message: 'Invalid scan records deleted' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1690,7 +1661,7 @@ router.post('/scan-validator/mark-corrected', auth.requireAuth, auth.requireAdmi
     );
     res.json({ success: true, updatedCount: result.modifiedCount || 0, message: 'Invalid scans marked as corrected' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1740,7 +1711,7 @@ router.get('/scan-validator/missing-master/export', auth.requireAuth, auth.requi
     res.setHeader('Content-Disposition', 'attachment; filename="Invalid_Master_Parts.xlsx"');
     res.send(Buffer.from(buffer));
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 

@@ -6,6 +6,7 @@
     binTransfer: ['Bin Transfer', 'Move parts, print bin labels, and review transfer history.'],
     reconciliation: ['Reconciliation', 'Dealer stock upload, reconciliation reports, and final summary.'],
     master: ['Master Data', 'Part master, dealer setup, approvals, backup, and tools.'],
+    accessControl: ['User Control', 'Manage user, report, dealer, audit, and tab permissions.'],
     validator: ['Validator', 'Validate scanned parts against master data.'],
     qr: ['QR / Barcode', 'Generate barcode and bin labels.'],
     devices: ['Device Control', 'Pair scanners and monitor connected devices.'],
@@ -74,10 +75,54 @@
     if (viewTitle) viewTitle.textContent = meta[0];
   }
 
+  // Keep the horizontal desktop ribbon compact.  Tabs that do not fit move
+  // into one native menu, retaining their existing click handlers and state.
+  function installOverflowMenu() {
+    const nav = document.querySelector('.side-nav');
+    if (!nav || nav.dataset.overflowReady === 'true') return;
+    nav.dataset.overflowReady = 'true';
+    const more = el('button', 'side-nav-more', 'More ▾');
+    more.type = 'button'; more.setAttribute('aria-haspopup', 'true'); more.setAttribute('aria-expanded', 'false');
+    const menu = el('div', 'side-nav-overflow-menu'); menu.hidden = true;
+    document.body.append(menu); nav.append(more);
+    const originalLinks = Array.from(nav.querySelectorAll('.side-link'));
+    const close = () => { menu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+    const open = () => { position(); menu.hidden = false; more.setAttribute('aria-expanded', 'true'); };
+    const position = () => { const box = more.getBoundingClientRect(); menu.style.top = `${box.bottom + 4}px`; menu.style.right = `${Math.max(8, window.innerWidth - box.right)}px`; };
+    const refresh = () => {
+      // Restore before measuring, then reserve space for the More trigger.
+      originalLinks.forEach(link => nav.insertBefore(link, more));
+      if (window.innerWidth <= 1100) { more.hidden = true; close(); return; }
+      more.hidden = false;
+      const userControl = originalLinks.find(link => link.dataset.userControl === 'true' && !link.classList.contains('hidden'));
+      const visible = originalLinks.filter(link => link !== userControl && !link.classList.contains('hidden'));
+      const reserve = more.offsetWidth + 12;
+      let used = 0;
+      visible.forEach(link => { used += link.getBoundingClientRect().width; });
+      while (visible.length && used + reserve > nav.clientWidth) {
+        const link = visible.pop(); used -= link.getBoundingClientRect().width; menu.prepend(link);
+      }
+      if (userControl) menu.prepend(userControl);
+      if (!menu.children.length) { more.hidden = true; close(); }
+      // An active item in the menu remains reachable and is visibly marked.
+      const activeView = document.querySelector('.view.active');
+      const userControlActive = activeView?.id === 'accessControl';
+      menu.querySelectorAll('.side-link').forEach(link => link.classList.toggle('active', link.dataset.userControl === 'true' ? userControlActive : link.dataset.view === activeView?.id && !userControlActive));
+    };
+    more.addEventListener('click', event => { event.stopPropagation(); menu.hidden ? open() : close(); });
+    document.addEventListener('click', event => { if (!event.target.closest('.side-nav-overflow-menu, .side-nav-more')) close(); });
+    menu.addEventListener('click', close);
+    new ResizeObserver(refresh).observe(nav);
+    new MutationObserver(refresh).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    window.addEventListener('resize', refresh);
+    refresh();
+  }
+
   function init() {
     document.querySelectorAll('.view').forEach(normalizeView);
     normalizeControls(document);
     syncTitle();
+    installOverflowMenu();
     document.addEventListener('click', (event) => {
       if (event.target.closest('[data-view], .side-link')) window.setTimeout(syncTitle, 0);
     });
@@ -105,6 +150,7 @@
   window.AppLayout = {
     init,
     normalizeView,
-    syncTitle
+    syncTitle,
+    installOverflowMenu
   };
 })();

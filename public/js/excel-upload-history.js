@@ -88,7 +88,7 @@
         button.querySelector('span').textContent = active ? direction === 1 ? '↑' : '↓' : '↕';
       });
     }
-    async function load() {
+    async function load(show = false) {
       const current = options.getDealer();
       if (!current) throw new Error('Select a dealer first.');
       if (current !== dealer) { dealer = current; selected.clear(); batches = []; page = 1; $('#excelHistorySearch').value = ''; render(); }
@@ -98,7 +98,8 @@
       batches = response.batches || [];
       const ids = new Set(batches.map(batch => batch.batchId));
       Array.from(selected).forEach(id => { if (!ids.has(id)) selected.delete(id); });
-      panel.hidden = false; render();
+      if (show) panel.hidden = false;
+      render();
     }
     async function run(action, ids) {
       if (busy || !ids.length) return;

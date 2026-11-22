@@ -230,11 +230,12 @@
     }
     const keyed = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key.replace(/[^A-Z0-9]/g, ''), value]));
     const part = keyed.PARTNUMBER || keyed.PARTNO || keyed.PART || keyed.PN || keyed.SKU || keyed.ITEMCODE;
+    const binLocation = normalizeDecodedValue(keyed.BINLOCATION || keyed.BIN || keyed.LOCATION || keyed.RACK || '');
     const explicitUpi = normalizeDecodedValue(keyed.UPI || keyed.UPIID || keyed.UNIQUEID || '') || null;
     const quantityProvided = Object.hasOwn(keyed, 'QTY') || Object.hasOwn(keyed, 'QUANTITY') || Object.hasOwn(keyed, 'Q');
     const rawQuantity = keyed.QTY ?? keyed.QUANTITY ?? keyed.Q;
     const quantityValid = !quantityProvided || isQuantityToken(rawQuantity);
-    if (part) return { ...base, success: quantityValid, reason: quantityValid ? '' : 'INVALID_QTY', type: 'STRUCTURED_CODE', partNumber: normalizeDecodedValue(part),
+    if (part) return { ...base, success: quantityValid, reason: quantityValid ? '' : 'INVALID_QTY', type: 'STRUCTURED_CODE', partNumber: normalizeDecodedValue(part), binLocation,
       upi: explicitUpi, identityKind: explicitUpi ? 'UNIQUE_UPI' : 'SKU', hasUniqueItemId: Boolean(explicitUpi),
       quantityProvided, rawQuantity, quantity: quantityValid ? (quantityProvided ? Number(rawQuantity) : 1) : 0 };
     // No guessed prefix/suffix removal and no similar-part substitution.
@@ -244,8 +245,22 @@
     return { ...base, success: false, reason: 'UNSUPPORTED_CODE' };
   }
 
+  // The dashboard accepts a scanner capture only after this lightweight
+  // client-side check.  Master-data and UPI ownership are still confirmed by
+  // the server, but this keeps valid pasted/scanned Hero QR values from being
+  // dropped before the save request is made.
+  function validateScannerSequence(rawValue, format) {
+    const parsed = parseScannedCode(rawValue, format);
+    return {
+      valid: parsed.success === true,
+      requiresIdentityLookup: false,
+      parsed,
+      reason: parsed.reason || ''
+    };
+  }
+
   const cameraBarcodeFormats = ['QR_CODE', 'CODE_128', 'CODE_39', 'CODE_93', 'EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'ITF', 'CODABAR', 'RSS_14', 'DATA_MATRIX', 'AZTEC', 'PDF_417'];
-  const api = { cameraBarcodeFormats, clean, normalizePartToken, parseScanValue, parseScannedCode, parseHeroSkuLabel, parseHeroLegacyOneDLabel, normalizeDecodedValue, normalizeBarcodeFormat, isQuantityToken, isLikelyPartToken, resolveHeroPartIndex, resolveDecodedQuantity };
+  const api = { cameraBarcodeFormats, clean, normalizePartToken, parseScanValue, parseScannedCode, validateScannerSequence, parseHeroSkuLabel, parseHeroLegacyOneDLabel, normalizeDecodedValue, normalizeBarcodeFormat, isQuantityToken, isLikelyPartToken, resolveHeroPartIndex, resolveDecodedQuantity };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.DakshScanParser = api;
   global.scanParser = api;

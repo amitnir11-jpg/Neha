@@ -1,6 +1,7 @@
 const express = require('express');
 const Setting = require('../models/Setting');
 const auth = require('./auth');
+const authSessions = require('../services/AuthSessionService');
 
 const router = express.Router();
 const SMART_BIN_KEY = 'smart-bin-suggestion';
@@ -117,6 +118,24 @@ router.post('/smart-bin-suggestion', auth.requireAuth, auth.requireAdmin, async 
       success: false,
       message: error.message || 'Failed to save smart bin suggestion settings'
     });
+  }
+});
+
+router.get('/auth-session', auth.requireAuth, auth.requireSuperAdmin, async (_req, res) => {
+  try {
+    return res.json({ success: true, ...(await authSessions.getSettings({ force: true })) });
+  } catch (error) {
+    return res.status(503).json({ success: false, message: error.message || 'Failed to load session settings' });
+  }
+});
+
+router.post('/auth-session', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
+  try {
+    const updatedBy = req.user.username || req.user.email || req.user.name || req.user.id;
+    const settings = await authSessions.saveSettings(req.body || {}, updatedBy);
+    return res.json({ success: true, ...settings });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message || 'Failed to save session settings' });
   }
 });
 

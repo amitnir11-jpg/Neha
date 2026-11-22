@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261011-camera-decode-recovery-v1';
+  const APP_VERSION = '20261112-moq-v1';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -64,6 +64,11 @@
       label: 'Inward',
       requiresBin: true,
       note: 'Bin required'
+    },
+    AUDIT_COUNT: {
+      label: 'Audit Count',
+      requiresBin: true,
+      note: 'Verified audit count only; unique UPI scans count once. Use Manual Entry for an exact quantity.'
     },
     OUTWARD: {
       label: 'Outward',
@@ -137,6 +142,10 @@
     duplicateAlertOpen: false,
     manualRaw: '',
     manualEntryLocal: false,
+    manualMoqLookupRequestId: 0,
+    manualMoqLookupTimer: null,
+    manualMoqPart: '',
+    manualQuantityPart: '',
     pendingSourcePart: '',
     manualResumeAfterClose: false,
     manualMode: loadMode(),
@@ -603,6 +612,11 @@
   }
 
   function api(path, options = {}) {
+    const request = apiInternal(path, options);
+    return window.DAKSH_NAV ? window.DAKSH_NAV.trackRequest(path, options, request) : request;
+  }
+
+  function apiInternal(path, options = {}) {
     const { auth, timeoutMs = API_TIMEOUT_MS, ...fetchOptions } = options;
     const headers = { ...(fetchOptions.headers || {}) };
     const body = fetchOptions.body && typeof fetchOptions.body === 'object' && !(fetchOptions.body instanceof FormData)
@@ -1496,6 +1510,7 @@
     const binInput = byId('manualBinLocation');
     const regInput = byId('manualRegdNo');
     const jobInput = byId('manualJobCardNo');
+    const correctionWrap = byId('auditCountCorrectionWrap');
 
     binWrap.classList.toggle('hidden', !info.requiresBin && !['OUTWARD', 'FITTED'].includes(state.mode));
     mrpWrap.classList.toggle('hidden', verification);
@@ -1515,25 +1530,30 @@
     binWrap.classList.toggle('hidden', ['OUTWARD', 'FITTED'].includes(state.mode) && Boolean(state.manualRaw));
     qtyInput.readOnly = Boolean(state.manualRaw);
     qtyInput.required = !verification;
+    qtyInput.min = state.mode === 'AUDIT_COUNT' ? '0' : '1';
     mrpInput.required = false;
     if (dlcInput) dlcInput.required = false;
     regInput.required = fitted;
     jobInput.required = fitted;
+    if (correctionWrap) {
+      const isAdmin = ['admin', 'super_admin'].includes(String(state.session?.user?.role || state.session?.role || '').toLowerCase());
+      correctionWrap.classList.toggle('hidden', state.mode !== 'AUDIT_COUNT' || !isAdmin);
+    }
   }
 
   function inwardBinReady(bin = loadActiveBin()) {
     return Boolean(bin) && state.validatedInwardBin === `${activeDealerCode()}|${upper(bin)}`;
   }
 
-  async function validateInwardBin(bin = loadActiveBin(), { createIfMissing = false } = {}) {
+  async function validateInwardBin(bin = loadActiveBin(), { createNew = false, source = 'scanner' } = {}) {
     const key = `${activeDealerCode()}|${upper(bin)}`;
     if (state.validatedInwardBin === key && bin) return true;
     if (!bin || !activeDealerCode()) return false;
     const requestId = state.binValidationRequestId = (state.binValidationRequestId || 0) + 1;
     try {
-      const result = createIfMissing
-        ? await api('/api/scans/set-bin', { method: 'POST', body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin) } })
-        : await api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode: activeDealerCode(), binLocation: upper(bin) })}`);
+      const result = createNew
+        ? await api('/api/scans/create-bin', { method: 'POST', body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin) } })
+        : await api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode: activeDealerCode(), binLocation: upper(bin), source })}`);
       if (key.split('|')[0] !== activeDealerCode() || requestId !== state.binValidationRequestId) return false;
       state.validatedInwardBin = result.valid ? key : '';
       renderModeFields();
@@ -1570,16 +1590,18 @@
     const panel = byId('binPanel');
     const input = byId('activeBinLocation');
     const message = byId('binPanelMessage');
+    const createButton = byId('createBinBtn');
     const info = currentModeInfo();
     const current = loadActiveBin();
     if (!panel || !input || !message) return;
 
+    if (createButton) createButton.classList.toggle('hidden', state.mode !== 'INWARD');
     panel.classList.toggle('hidden', ['OUTWARD', 'FITTED', 'VERIFICATION'].includes(state.mode));
     byId('activeBinField')?.classList.toggle('hidden', partFirstMode() && !state.pendingSourcePart);
     // Health/session refreshes must not erase a bin while the operator is typing.
     if (document.activeElement !== input) input.value = state.mode === 'OUTWARD' ? '' : current;
     input.readOnly = state.mode === 'OUTWARD';
-    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter bin (created automatically if new)';
+    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter an existing source bin';
     if (['OUTWARD', 'FITTED'].includes(state.mode)) {
       panel.classList.remove('blocked');
       message.textContent = 'Auto-detected from scanned QR / UPI';
@@ -1600,7 +1622,7 @@
           ? state.pendingSourcePart
             ? `No bin was selected for ${state.pendingSourcePart}. Choose an available bin or enter the source bin, then scan its UPI / QR code.`
             : 'Scan or enter the part number first. The system will find its source bin.'
-          : `Enter the source bin and tap Set Bin before ${info.label.toLowerCase()} scans. New bins are created automatically.`;
+          : `Enter an existing source bin and tap Use Existing Bin before ${info.label.toLowerCase()} scans. To add a missing bin, tap Create Bin.`;
     } else if (state.mode === 'VERIFICATION') {
       panel.classList.remove('blocked');
       panel.classList.remove('ready');
@@ -1633,7 +1655,7 @@
     return bin;
   }
 
-  async function saveBinAndStartCamera({ openCapture = true } = {}) {
+  async function saveBinAndStartCamera({ openCapture = true, createNew = false } = {}) {
     const input = byId('activeBinLocation');
     const bin = setActiveBin(input?.value || '');
     if (!bin) {
@@ -1641,7 +1663,7 @@
       input?.focus();
       return '';
     }
-    if (state.mode === 'INWARD' && !(await validateInwardBin(bin, { createIfMissing: true }))) return '';
+    if (state.mode === 'INWARD' && !(await validateInwardBin(bin, { createNew }))) return '';
     const startKey = `${state.mode}:${bin}`;
     const now = Date.now();
     if (state.lastBinStartValue === startKey && now - Number(state.lastBinStartAt || 0) < 700) return bin;
@@ -2636,6 +2658,7 @@
     const manufacturingYear = clean(data.manufacturingYear || data.year || '');
     const mrp = Number(data.mrp || 0);
     const dlc = Number(data.dlc || 0);
+    const defaultQuantity = Number(data.defaultQuantity || 0);
     return {
       partName: partDescription,
       partDescription,
@@ -2653,6 +2676,8 @@
       valuationMRP: mrp,
       dlc,
       currentCatalogueDLC: dlc,
+      moq: Number(data.moq || 0),
+      defaultQuantity: Number.isInteger(defaultQuantity) && defaultQuantity > 0 ? defaultQuantity : 1,
       masterFound: true,
       masterMatch: true,
       isMasterMatched: true,
@@ -3127,6 +3152,25 @@
     return { response, saved };
   }
 
+  async function saveAuditCountRecord(record = {}, { manual = false, reason = '' } = {}) {
+    if (!navigator.onLine || !state.session?.token) {
+      throw new Error('Audit Count requires an online connection and active login. It is not queued as a stock movement.');
+    }
+    if (!manual && !record.upiCode) {
+      throw new Error('This barcode has no unique item code. Use Manual Entry to enter the verified bin quantity.');
+    }
+    return api('/api/scans/audit-count', {
+      method: 'POST',
+      body: {
+        ...record,
+        captureMode: manual ? 'SNAPSHOT' : 'UNIT',
+        quantity: manual ? Number(record.qty || record.quantity || 0) : 1,
+        reason: clean(reason)
+      },
+      timeoutMs: API_TIMEOUT_MS
+    });
+  }
+
   async function markDuplicateRecord(record = {}, existing = {}, message = '') {
     const latest = await getRecord(record.uniqueLocalId || record.scanId || record.uniqueScanId || record.localId || '').catch(() => null);
     const source = latest || record;
@@ -3553,22 +3597,38 @@
       toast(`Raw barcode: ${raw || '(empty)'}. Reason: no part number could be extracted from a supported barcode structure.`, 'error');
       return;
     }
+    const decoded = window.DakshScanParser?.parseScannedCode?.(raw, decodeMetadata?.barcodeFormat || 'UNKNOWN') || null;
+    let defaultQuantity = 1;
+    // A UPI/QR quantity is authoritative. A plain SKU barcode has no encoded
+    // quantity, so it gets the same editable Part Master MOQ default as
+    // manual entry. Offline capture remains responsive with the safe default.
+    if (mode !== 'AUDIT_COUNT' && decoded?.quantityProvided !== true
+      && decoded?.identityKind !== 'UNIQUE_UPI' && partNumber) {
+      const master = await lookupMasterFields(partNumber, activeDealerCode()).catch(() => null);
+      defaultQuantity = manualMoqValue(master?.defaultQuantity || master?.moq);
+    }
     let record = createScanRecord({
       rawText: raw,
       manual: false,
       decodeMetadata,
       partNumber,
+      qty: defaultQuantity,
       binLocation: requiresBin() ? loadActiveBin() : ''
     });
     try {
-      await saveRecord(record, { silent: true, deferSync: false });
+      if (mode === 'AUDIT_COUNT') {
+        const result = await saveAuditCountRecord(record);
+        toast(result.duplicate ? 'This unique item was already counted.' : 'Verified audit count saved.', result.duplicate ? 'warning' : 'success');
+      } else {
+        await saveRecord(record, { silent: true, deferSync: false });
+      }
       state.pendingSourcePart = '';
       renderBinPanel();
       byId('manualRawPreview').hidden = true;
-      cameraState(navigator.onLine && state.session?.token ? 'Saving' : 'Network pending');
+      cameraState(mode === 'AUDIT_COUNT' ? 'Audit count saved' : navigator.onLine && state.session?.token ? 'Saving' : 'Network pending');
       beep('ok');
       vibrate(40);
-      if (navigator.onLine && state.session?.token) scheduleSync(0);
+      if (mode !== 'AUDIT_COUNT' && navigator.onLine && state.session?.token) scheduleSync(0);
     } catch (error) {
       if (authExpired(error)) {
         handleAuthExpired(error);
@@ -3831,8 +3891,62 @@
         }
         byId('manualPartNumber').focus();
         container.innerHTML = '';
+        selectManualPart(partNo);
       });
     });
+  }
+
+  function manualMoqValue(value) {
+    const parsed = Number(String(value ?? '').replace(/,/g, '').trim());
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  }
+
+  function clearManualPartMaster({ resetQuantity = false } = {}) {
+    const moq = byId('manualMoq');
+    if (moq) moq.value = '';
+    byId('manualMrp').value = '';
+    if (byId('manualDlc')) byId('manualDlc').value = '';
+    byId('manualPartDetails').textContent = '';
+    state.manualMoqPart = '';
+    if (resetQuantity) byId('manualQty').value = '1';
+  }
+
+  function applyManualPartMaster(partNumber, master, requestId) {
+    if (requestId !== state.manualMoqLookupRequestId
+      || upper(byId('manualPartNumber').value) !== partNumber) return;
+    if (!master) {
+      clearManualPartMaster();
+      return;
+    }
+    const moq = manualMoqValue(master.moq);
+    const defaultQuantity = manualMoqValue(master.defaultQuantity || moq);
+    const moqInput = byId('manualMoq');
+    if (moqInput) moqInput.value = String(moq);
+    byId('manualMrp').value = Number(master.mrp) > 0 ? String(master.mrp) : '';
+    if (byId('manualDlc')) byId('manualDlc').value = Number(master.dlc) > 0 ? String(master.dlc) : '';
+    byId('manualPartDetails').textContent = [master.partDescription, master.category].filter(Boolean).join(' · ');
+    if (state.manualQuantityPart !== partNumber) byId('manualQty').value = String(defaultQuantity);
+    state.manualMoqPart = partNumber;
+  }
+
+  function selectManualPart(value, { delay = 0 } = {}) {
+    const partNumber = normalizePartCandidateValue(value);
+    const requestId = ++state.manualMoqLookupRequestId;
+    clearTimeout(state.manualMoqLookupTimer);
+    if (partNumber !== state.manualMoqPart) {
+      state.manualQuantityPart = '';
+      clearManualPartMaster({ resetQuantity: true });
+    }
+    if (!isValidPartCandidate(partNumber)) return;
+    state.manualMoqLookupTimer = setTimeout(async () => {
+      try {
+        const master = await lookupMasterFields(partNumber, activeDealerCode());
+        applyManualPartMaster(partNumber, master, requestId);
+      } catch (_) {
+        if (requestId === state.manualMoqLookupRequestId
+          && upper(byId('manualPartNumber').value) === partNumber) clearManualPartMaster();
+      }
+    }, delay);
   }
 
   function bindManualSearch() {
@@ -3841,7 +3955,7 @@
       getScope: () => `${state.session?.token || ''}|${activeDealerCode()}|${activeAuditId()}`,
       isEnabled: () => Boolean(state.session?.token),
       maxResults: 5,
-      displayPrice: false,
+      displayPrice: true,
       widthMode: 'panel',
       widthSelector: '#mobileRegularPartPanel',
       debounceMs: 180,
@@ -3849,15 +3963,16 @@
       fetchSuggestions: (q, options) => api(`/api/parts/suggestions?${new URLSearchParams({ q, dealerCode: activeDealerCode(), limit: '5' })}`, { ...options, timeoutMs: 5000 }),
       onSelect: (part) => {
         input.value = upper(part.partNumber);
-        byId('manualMrp').value = Number(part.mrp) > 0 ? String(part.mrp) : '';
-        if (byId('manualDlc')) byId('manualDlc').value = Number(part.dlc) > 0 ? String(part.dlc) : '';
-        byId('manualPartDetails').textContent = [part.partDescription, part.category].filter(Boolean).join(' · ');
+        selectManualPart(part.partNumber);
+        const requestId = state.manualMoqLookupRequestId;
+        applyManualPartMaster(upper(part.partNumber), {
+          ...part,
+          defaultQuantity: part.moq
+        }, requestId);
       }
     });
     input.addEventListener('input', () => {
-      byId('manualMrp').value = '';
-      if (byId('manualDlc')) byId('manualDlc').value = '';
-      byId('manualPartDetails').textContent = '';
+      selectManualPart(input.value, { delay: 180 });
     });
   }
 
@@ -3915,6 +4030,7 @@
       });
       closeManualDialog();
       toast(result.message || 'Local Part saved separately from regular stock', 'success');
+      window.DAKSH_NAV?.markSaved?.(form);
     } catch (error) {
       message.textContent = error.message || 'Local Part could not be saved';
       toast(message.textContent, 'error');
@@ -3939,6 +4055,9 @@
     byId('manualTitle').textContent = title || (state.mode === 'FITTED' ? 'Complete fitted details' : state.mode === 'VERIFICATION' ? 'Verification entry' : 'Add scan manually');
     byId('manualPartNumber').value = upper(autoPartNumber || state.pendingSourcePart || parsePartCandidate(rawText));
     byId('manualQty').value = '1';
+    state.manualQuantityPart = '';
+    state.manualMoqPart = '';
+    ++state.manualMoqLookupRequestId;
     byId('manualMrp').value = '';
     if (byId('manualDlc')) byId('manualDlc').value = '';
     byId('manualBinLocation').value = requiresBin() ? (partFirstMode() && !state.pendingSourcePart ? '' : loadActiveBin()) : '';
@@ -3946,6 +4065,8 @@
     byId('manualJobCardNo').value = '';
     byId('partSuggestions').innerHTML = '';
     byId('manualPartDetails').textContent = '';
+    const initialManualPart = byId('manualPartNumber').value;
+    if (initialManualPart) selectManualPart(initialManualPart);
     if (state.manualRaw) {
       byId('manualRawPreview').hidden = false;
       byId('manualRawPreview').textContent = `Captured code: ${parseRawPreview(state.manualRaw)}`;
@@ -3975,11 +4096,12 @@
 
   async function submitManual(event) {
     event.preventDefault();
+    const formElement = event.currentTarget;
     if (!state.session?.token) {
       toast('Please login first', 'error');
       return;
     }
-    const form = new FormData(event.currentTarget);
+    const form = new FormData(formElement);
     const mode = currentScanType();
     const qty = Number(form.get('qty') || 1);
     let binLocation = upper(form.get('binLocation') || '');
@@ -4013,7 +4135,7 @@
       }
     }
 
-    if (mode === 'INWARD') {
+    if (mode === 'INWARD' || mode === 'AUDIT_COUNT') {
       if (!(await validateInwardBin(binLocation))) return;
       setActiveBin(binLocation);
     }
@@ -4034,7 +4156,20 @@
       jobCardNo
     });
     try {
+      if (mode === 'AUDIT_COUNT') {
+        const result = await saveAuditCountRecord(record, {
+          manual: true,
+          reason: byId('auditCountCorrectionReason')?.value || ''
+        });
+        state.pendingSourcePart = '';
+        renderBinPanel();
+        closeManualDialog();
+        toast(result.unchanged ? 'Audit count is unchanged.' : 'Verified manual audit count saved.', 'success');
+        window.DAKSH_NAV?.markSaved?.(formElement);
+        return;
+      }
       await saveRecord(record, { silent: true, deferSync: false });
+      window.DAKSH_NAV?.markSaved?.(formElement);
       state.pendingSourcePart = '';
       renderBinPanel();
       closeManualDialog();
@@ -4072,7 +4207,12 @@
     byId('loginForm').addEventListener('submit', (event) => {
       void submitLogin(event);
     });
-    byId('logoutBtn')?.addEventListener('click', () => logout());
+    byId('logoutBtn')?.addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(logout) : logout());
+    window.DAKSH_NAV?.commitView('scan', next => { if (next === 'dashboard') window.location.assign('/dashboard'); });
+    window.DAKSH_NAV?.registerSave('manualForm', async form => {
+      if (state.manualEntryLocal) await saveMobileLocalPart();
+      else await submitManual({ preventDefault() {}, currentTarget: form });
+    });
     document.addEventListener('click', (event) => {
       const copyButton = event.target.closest('.copy-part-btn');
       if (copyButton) {
@@ -4103,6 +4243,9 @@
     }, true);
     byId('saveBinBtn').addEventListener('click', () => {
       saveBinAndStartCamera({ openCapture: true });
+    });
+    byId('createBinBtn')?.addEventListener('click', () => {
+      saveBinAndStartCamera({ openCapture: true, createNew: true });
     });
     byId('clearBinBtn').addEventListener('click', () => {
       setActiveBin('');
@@ -4154,8 +4297,12 @@
       renderModeFields();
       clearTimeout(state.manualBinValidationTimer);
     });
+    byId('manualQty').addEventListener('input', () => {
+      const partNumber = normalizePartCandidateValue(byId('manualPartNumber').value);
+      if (partNumber) state.manualQuantityPart = partNumber;
+    });
     byId('manualBinLocation').addEventListener('change', (event) => {
-      if (state.mode === 'INWARD') void validateInwardBin(event.target.value, { createIfMissing: true });
+      if (state.mode === 'INWARD') void validateInwardBin(event.target.value, { source: 'manual' });
     });
     byId('localPartBinLocation').addEventListener('input', (event) => {
       event.target.value = upper(event.target.value);
@@ -4167,13 +4314,15 @@
       saveBinAndStartCamera({ openCapture: true });
     });
     byId('activeBinLocation').addEventListener('change', () => {
-      if (byId('activeBinLocation').value) saveBinAndStartCamera({ openCapture: false });
+      // Typing a source bin is an explicit inward-location request. Create it
+      // immediately so QR and manual saves never fail later during sync.
+      if (byId('activeBinLocation').value) saveBinAndStartCamera({ openCapture: false, createNew: true });
     });
     qsa('.mode-btn').forEach((button) => {
       button.addEventListener('click', () => setMode(button.dataset.mode));
     });
-    byId('manualCancelBtn').addEventListener('click', () => closeManualDialog());
-    byId('manualCloseBtn').addEventListener('click', () => closeManualDialog());
+    byId('manualCancelBtn').addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(closeManualDialog) : closeManualDialog());
+    byId('manualCloseBtn').addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(closeManualDialog) : closeManualDialog());
     byId('mobileRegularPartTab').addEventListener('click', () => setManualEntryType(false));
     byId('mobileLocalPartTab').addEventListener('click', () => setManualEntryType(true));
     byId('mobileSaveLocalPartBtn').addEventListener('click', () => { void saveMobileLocalPart(); });
@@ -4406,7 +4555,7 @@
     const nextMode = MODE_INFO[upper(mode)] ? upper(mode) : 'INWARD';
     if (nextMode !== state.mode) state.pendingSourcePart = '';
     if (['OUTWARD', 'FITTED'].includes(nextMode)) saveActiveBin('');
-    if (nextMode === 'INWARD') {
+    if (nextMode === 'INWARD' || nextMode === 'AUDIT_COUNT') {
       validateInwardBin().catch(() => undefined);
       setTimeout(() => byId('activeBinLocation')?.focus(), 0);
     }

@@ -11,6 +11,9 @@ _archive_unused/
 Audit Data/
 *.zip
 *.apk
+# The production ARM64 scanner package is intentionally distributed with the
+# server. Keep other local APK builds ignored.
+!public/downloads/daksh-lite-scanner.apk
 DEPLOYMENT_NOTES_*.md
 
 # Runtime markers and local caches
@@ -38,6 +41,8 @@ installer/payload/
 release/
 *.pfx
 *.p12
+.local-https/
+.perfect-daksh-build/
 DAKSH-DEPLOYMENT/build/
 DAKSH-DEPLOYMENT/staging/
 DAKSH-DEPLOYMENT/runtime/

@@ -10,7 +10,7 @@ const LoggerService = require('../services/LoggerService');
 const MdnsDiscoveryService = require('../services/MdnsDiscoveryService');
 const { serverInfo } = require('../utils/network');
 
-const envKeys = ['CONNECTION_MODE', 'DAKSH_CONNECTION_MODE', 'PORT', 'APP_PORT', 'PUBLIC_BASE_URL', 'SERVER_URL', 'DAKSH_MDNS_HOSTNAME', 'MDNS_ENABLED', 'DAKSH_DATA_ROOT'];
+const envKeys = ['CONNECTION_MODE', 'DAKSH_CONNECTION_MODE', 'PORT', 'APP_PORT', 'PUBLIC_BASE_URL', 'SERVER_URL', 'DAKSH_REMOTE_ACCESS_URL', 'DAKSH_PUBLIC_REMOTE_URL', 'DAKSH_HTTPS_PORT', 'DAKSH_LOCAL_HTTPS_ENABLED', 'DAKSH_MDNS_HOSTNAME', 'MDNS_ENABLED', 'DAKSH_DATA_ROOT'];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 
 test.after(() => {
@@ -33,6 +33,28 @@ test('local connection config uses the stable hostname and configured port', () 
   assert.equal(info.serverUrl, 'http://daksh.local:4321');
   assert.equal(info.mdnsUrl, info.serverUrl);
   assert.match(info.lanUrl, /^http:\/\/\d+\.\d+\.\d+\.\d+:4321$/);
+});
+
+test('local HTTPS proxy is advertised for browser camera scanning', () => {
+  process.env.CONNECTION_MODE = 'LOCAL';
+  process.env.PORT = '3302';
+  process.env.DAKSH_LOCAL_HTTPS_ENABLED = 'true';
+  process.env.DAKSH_HTTPS_PORT = '3444';
+  const info = serverInfo(3302);
+  assert.match(info.serverUrl, /^https:\/\/\d+\.\d+\.\d+\.\d+:3444$/);
+  assert.match(info.mobileWebUrl, /^https:\/\/\d+\.\d+\.\d+\.\d+:3444\/mobile-web$/);
+  assert.equal(info.port, 3444);
+});
+
+test('local pairing can advertise only a secure public remote endpoint', () => {
+  process.env.CONNECTION_MODE = 'LOCAL';
+  process.env.PORT = '3302';
+  process.env.DAKSH_LOCAL_HTTPS_ENABLED = 'true';
+  process.env.DAKSH_HTTPS_PORT = '3444';
+  process.env.DAKSH_REMOTE_ACCESS_URL = 'https://daksh.example.test/';
+  assert.equal(serverInfo(3302).remoteUrl, 'https://daksh.example.test');
+  process.env.DAKSH_REMOTE_ACCESS_URL = 'http://10.0.0.4:3302';
+  assert.equal(serverInfo(3302).remoteUrl, '', 'LAN HTTP must never be offered for mobile-data access');
 });
 
 test('server identity persists and mDNS records contain no credentials', () => {

@@ -17,10 +17,20 @@ const EXPORT_COLUMNS = [
   { header: 'Product Type', key: 'productType', width: 18 },
   { header: 'MRP', key: 'mrp', width: 14, style: { numFmt: '#,##0.00' } },
   { header: 'DLP', key: 'dlc', width: 14, style: { numFmt: '#,##0.00' } },
+  { header: 'MOQ', key: 'moq', width: 12, style: { numFmt: '0.##' } },
   { header: 'Superceeded By', key: 'superceededBy', width: 20 },
   { header: 'Part Group', key: 'partGroup', width: 20 },
   { header: 'GST Category', key: 'gstCategory', width: 18 },
-  { header: 'Split Flag', key: 'splitFlag', width: 14 }
+  { header: 'Split Flag', key: 'splitFlag', width: 14 },
+  { header: 'Selling Price', key: 'sellingPrice', width: 16, style: { numFmt: '#,##0.00' } },
+  { header: 'HSN', key: 'hsnCode', width: 16, style: { numFmt: '@' } },
+  { header: 'SAC', key: 'sacCode', width: 16, style: { numFmt: '@' } },
+  { header: 'Variant', key: 'variant', width: 22 },
+  { header: 'BR Id', key: 'brId', width: 16, style: { numFmt: '@' } },
+  { header: 'Effective To', key: 'effectiveTo', width: 20 },
+  { header: 'Source SKU', key: 'sourceSku', width: 44 },
+  { header: 'Source File', key: 'sourceFileName', width: 28 },
+  { header: 'Source Row', key: 'hmclSourceRow', width: 14 }
 ];
 
 function textCell(value) {
@@ -43,6 +53,10 @@ function exportRow(record) {
   row.manufacturingYear = textCell(data.manufacturingYear ?? data.year);
   row.mrp = priceCell(data.mrp);
   row.dlc = priceCell(data.dlc ?? data.dlp);
+  row.moq = priceCell(data.moq);
+  row.sellingPrice = priceCell(data.sellingPrice);
+  row.effectiveTo = textCell(data.hmclSource?.['Effective To'] || data.effectiveTo);
+  row.sourceSku = textCell(data.hmclSource?.SKU || data.sourceSku);
   return row;
 }
 
@@ -53,7 +67,7 @@ async function writePartMasterWorkbook(db, file, { signal, stats = {} } = {}) {
   workbook.creator = 'Daksh Inventory';
   const sheet = workbook.addWorksheet('Part Master', { views: [{ state: 'frozen', ySplit: 1 }] });
   sheet.columns = EXPORT_COLUMNS;
-  sheet.autoFilter = 'A1:O1';
+  sheet.autoFilter = `A1:${String.fromCharCode(64 + EXPORT_COLUMNS.length)}1`;
   sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF153A5B' } };
   sheet.getRow(1).height = 22;

@@ -27,11 +27,14 @@ const latest = asPriceRecord({
   productGroup: 'Parts',
   mrp: 240,
   dlc: 180,
+  moq: 5,
   uploadedAt: '2026-06-01T00:00:00.000Z'
 }, 'MASTER_CATALOGUE');
 
 assert.equal(pickBestPriceRecord([{ normalized: older }, { normalized: latest }]).mrp, 240);
 assert.equal(masterPriceMissing(latest), false);
+assert.equal(latest.moq, 5);
+assert.equal(latest.masterRecord.moq, 5);
 assert.equal(masterPriceMissing({ mrp: 240, dlc: 0 }), true);
 assert.equal(MISSING_PART_MASTER_PRICE_MESSAGE, 'MRP/DLC missing in Part Master. Please update Part Master first.');
 

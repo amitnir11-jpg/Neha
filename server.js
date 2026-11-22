@@ -130,12 +130,14 @@ const io = new Server(server, {
   maxHttpBufferSize: 10 * 1024 * 1024
 });
 
+require('./services/CentralBinService').events.on('changed', payload => io.emit('master:update', payload));
+
 const PORT = Number(process.env.PORT || process.env.APP_PORT || 3000);
 const HOST = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 const RELEASE_BUILD = require('./utils/buildInfo').readBuildInfo();
 const APP_VERSION = RELEASE_BUILD.appVersion || RELEASE_BUILD.version;
-const WEB_SCANNER_BUILD = '20261011-camera-decode-recovery-v1';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.17';
+const WEB_SCANNER_BUILD = '20261112-moq-v1';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.37';
 const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const DEFAULT_ADMIN_PIN = String(process.env.DEFAULT_ADMIN_PIN ?? '1234').trim();
@@ -178,6 +180,8 @@ const MOBILE_DISCOVERY_PORT = Number(process.env.MOBILE_DISCOVERY_PORT || connec
 const MOBILE_DISCOVERY_REQUEST = 'DAKSH_DISCOVER_V1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PROTECTED_BROWSER_PAGES = new Set([
+  '/access-control',
+  '/access-control/',
   '/audit-dashboard',
   '/audit-dashboard/',
   '/audit-dashboard.html',
@@ -336,6 +340,7 @@ function runtimePayload(port, info = serverInfo(port)) {
     mdnsEnabled: config.mdnsEnabled,
     mdnsStatus: mdnsDiscoveryService ? mdnsDiscoveryService.status() : null,
     serverUrl: info.serverUrl,
+    remoteUrl: info.remoteUrl,
     lanUrl: info.lanUrl,
     mdnsUrl: info.mdnsUrl
   };
@@ -525,10 +530,20 @@ app.get(['/apk', '/download-apk', '/api/apk/download'], (req, res) => {
 });
 
 app.get(['/lite-apk', '/download-lite-apk', '/api/apk/lite'], (req, res) => {
-  // Both APK names previously pointed to byte-for-byte identical packages.
-  // Keep the legacy Lite download URL while storing a single APK on disk.
-  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-mobile-scanner.apk');
+  // ARM64 is used by current Android phones and is substantially smaller than
+  // the universal package because it excludes unused CPU libraries.
+  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-lite-scanner.apk');
   res.download(apkPath, 'daksh-lite-scanner.apk');
+});
+
+// The permanent local launcher creates this public root certificate locally.
+// A phone downloads and trusts it once so Chrome can use its camera on the
+// secure LAN URL. The private key/PFX never leaves the PC.
+app.get('/daksh-local-root-ca.cer', (req, res) => {
+  const certificatePath = path.join(process.env.DAKSH_HTTPS_DATA_ROOT || path.join(__dirname, '.local-https'), 'daksh-local-root-ca.cer');
+  if (!fs.existsSync(certificatePath)) return res.status(404).send('Local HTTPS certificate has not been created yet. Start START_DAKSH.bat first.');
+  res.type('application/x-x509-ca-cert');
+  return res.download(certificatePath, 'daksh-local-root-ca.cer');
 });
 
 app.get(['/scan', '/scan/'], (req, res) => {
@@ -546,19 +561,8 @@ app.get(['/mobile', '/mobile-scanner', '/mobile-scanner/', '/mobile-web', '/mobi
 });
 
 app.get('/force-login', (req, res) => {
-  authRoutes.clearAuthCookie(res, req);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(`<!doctype html>
-<html><head><meta charset="utf-8"><title>Daksh Logout</title></head>
-<body>
-  <script>
-    localStorage.removeItem('dakshToken');
-    localStorage.removeItem('dakshUser');
-    sessionStorage.clear();
-    window.location.replace('/');
-  </script>
-  <p>Opening Daksh login...</p>
-</body></html>`);
+  // GET navigation, including a restored Back entry, cannot terminate login.
+  res.redirect(302, '/');
 });
 
 app.get('/live', (req, res) => {
@@ -631,6 +635,7 @@ app.get('/api/health', (req, res) => {
     currentLanIp: info.lanIp,
     port: info.port,
     serverUrl: info.serverUrl,
+    remoteUrl: info.remoteUrl,
     scanUrl: info.scanUrl,
     mobileWebUrl: info.mobileWebUrl,
     mobileScannerUrl: info.mobileScannerUrl,
@@ -698,6 +703,7 @@ app.get('/api/discovery', (req, res) => {
     currentLanIp: info.lanIp,
     port: info.port,
     serverUrl: info.serverUrl,
+    remoteUrl: info.remoteUrl,
     scanUrl: info.scanUrl,
     mobileWebUrl: info.mobileWebUrl,
     mobileScannerUrl: info.mobileScannerUrl,
@@ -759,6 +765,7 @@ app.use('/api', (req, res, next) => {
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/admin-delete', require('./routes/adminDelete'));
 app.use('/api/users', require('./routes/users'));
+app.use('/api/access-control', require('./routes/accessControl'));
 app.use('/api/bin', require('./routes/bin'));
 app.use('/api/bin-master', require('./routes/binMaster'));
 app.use('/api/bin-transfer', require('./routes/binTransfer'));
@@ -772,6 +779,7 @@ app.use('/api/excel-stock-upload', require('./routes/excelStockUpload'));
 app.use('/api/reports', reportsRouter);
 app.use('/api/report-filter-settings', require('./routes/reportFilterSettings'));
 app.use('/api/settings', settingsRoutes);
+app.use('/api/quotations', require('./routes/quotations'));
 app.use('/api/dealers', require('./routes/dealer'));
 app.use('/api/devices', require('./routes/devices'));
 app.use('/api/master', require('./routes/master'));
@@ -796,6 +804,14 @@ app.get(['/', '/login'], (req, res) => {
 
 app.get('/dashboard', (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'Daksh.html'));
+});
+
+// This explicit URL is deliberately protected in addition to the SPA view
+// guard, so a bookmarked or manually typed Access Control URL cannot expose
+// the workspace to any non-Super-Admin session.
+app.get(['/access-control', '/access-control/'], authRoutes.requirePageAuth, (req, res) => {
+  if (authRoutes.normalizeRole(req.user?.role) !== 'super_admin') return res.status(403).send('Forbidden');
+  return res.sendFile(path.join(PUBLIC_DIR, 'Daksh.html'));
 });
 
 app.get('/audit-dashboard', (req, res) => {
@@ -1045,6 +1061,10 @@ io.on('connection', async (socket) => {
 });
 
 async function createDefaultAdmin() {
+  // Only the self-contained installer opts its local owner into full access.
+  // Preserve existing Super Admin accounts on every deployment and restart.
+  const installedOwner = process.env.DAKSH_INSTALLED_OWNER === 'true'
+    && process.env.DAKSH_DEPLOY_TARGET === 'local';
   const existingAdmin = await User.findOne({ username: DEFAULT_ADMIN_USERNAME });
   const passwordHash = await bcrypt.hash(DEFAULT_ADMIN_PASSWORD, 10);
   const defaultPinEnabled = /^\d{4}$/.test(DEFAULT_ADMIN_PIN);
@@ -1055,7 +1075,8 @@ async function createDefaultAdmin() {
     if (existingAdmin.approved === false || existingAdmin.approved === undefined) update.approved = true;
     if (existingAdmin.active === false || existingAdmin.active === undefined) update.active = true;
     if (existingAdmin.isActive === false || existingAdmin.isActive === undefined) update.isActive = true;
-    if (existingAdmin.role !== 'admin') update.role = 'admin';
+    const ownerRole = installedOwner || authRoutes.normalizeRole(existingAdmin.role) === 'super_admin' ? 'super_admin' : 'admin';
+    if (existingAdmin.role !== ownerRole) update.role = ownerRole;
     if (!existingAdmin.name) update.name = 'Administrator';
     if (!Array.isArray(existingAdmin.dealerAccess) || !existingAdmin.dealerAccess.includes('ALL')) update.dealerAccess = ['ALL'];
     update.permissions = { ...(existingAdmin.permissions || {}), ...ADMIN_PERMISSIONS };
@@ -1086,7 +1107,7 @@ async function createDefaultAdmin() {
     passwordHash,
     password: passwordHash,
     ...(defaultPinEnabled ? { pinHash, pin: pinHash } : {}),
-    role: 'admin',
+    role: installedOwner ? 'super_admin' : 'admin',
     name: 'Administrator',
     dealerAccess: ['ALL'],
     permissions: ADMIN_PERMISSIONS,
@@ -1100,6 +1121,9 @@ async function createDefaultAdmin() {
 }
 
 async function runPostgresStartupTasks() {
+  if (process.env.DAKSH_INSTALLED_OWNER === 'true' && process.env.DAKSH_DEPLOY_TARGET === 'local') {
+    await require('./services/InstalledCatalogueService').ensureInstalledCatalogue();
+  }
   await createDefaultAdmin();
   const roleMigration = await authRoutes.migrateLegacyUserRoles();
   if (roleMigration.migrated) console.log(`Canonicalized ${roleMigration.migrated} legacy user role(s).`);
@@ -1187,6 +1211,13 @@ function setNoStoreHeaders(res) {
 }
 
 function setStaticAssetHeaders(res, filePath) {
+  const baseName = path.basename(filePath || '').toLowerCase();
+  // These scripts contain client-side scan validation and cache lifecycle
+  // code. Never make a stock-rule correction wait for a browser cache expiry.
+  if (['ui.js', 'runtime.js', 'navigation-guard.js', 'app.js', 'scan.js', 'sw.js'].includes(baseName)) {
+    setNoStoreHeaders(res);
+    return;
+  }
   const ext = path.extname(filePath || '').toLowerCase();
   if (!ext || ext === '.html') {
     setNoStoreHeaders(res);

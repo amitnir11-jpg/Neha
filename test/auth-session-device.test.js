@@ -1,0 +1,305 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  current,
+  deviceType,
+  start,
+  validate,
+  end,
+  browserCloseNotice,
+  sessionInfo,
+  normalizeSessionSettings,
+  DEFAULT_SESSION_SETTINGS
+} = require('../services/AuthSessionService');
+const User = require('../models/User');
+const Setting = require('../models/Setting');
+const AuditLog = require('../models/AuditLog');
+const { prisma } = require('../services/prisma');
+
+Setting.findOne = () => ({ async lean() { return { ...DEFAULT_SESSION_SETTINGS }; } });
+
+function windowsRequest(deviceId, remoteAddress = '') {
+  return {
+    headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0' },
+    body: { deviceId },
+    socket: { remoteAddress }
+  };
+}
+
+test('browser login identifies a WEB device as Windows, not Android', () => {
+  assert.equal(deviceType(windowsRequest('WEB-PC-123')), 'Windows PC');
+});
+
+test('an active session remains current regardless of device ID', () => {
+  const now = Date.now();
+  const user = { activeSessionId: 'session-1', activeSessionLastActivityAt: new Date(now) };
+  assert.equal(current(user, 'session-1', now), true);
+  assert.equal(current(user, 'session-2', now), false);
+});
+
+test('a fresh password login from the same browser replaces its stale session', async () => {
+  const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create, transaction: prisma.$transaction };
+  const user = { _id: 'user-1', username: 'operator', activeSessionId: 'session-1',
+    activeSessionLastActivityAt: new Date(), activeSessionDeviceId: 'WEB-PC-123',
+    activeSessionDeviceType: 'Windows PC' };
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    let saved;
+    User.findOneAndUpdate = async (_filter, update) => { saved = update.$set; return { ...user, ...saved }; };
+    AuditLog.create = async () => ({});
+    const result = await start(user, windowsRequest('WEB-PC-123'));
+    assert.notEqual(result.sessionId, 'session-1');
+    assert.equal(saved.activeSessionId, result.sessionId);
+    assert.equal(saved.activeSessionDeviceId, 'WEB-PC-123');
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('a fresh browser login from the same local Windows PC replaces its prior browser session', async () => {
+  const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create, transaction: prisma.$transaction };
+  const user = { _id: 'user-1', username: 'operator', activeSessionId: 'session-1',
+    activeSessionLastActivityAt: new Date(), activeSessionDeviceId: 'WEB-OLD-PROFILE',
+    activeSessionDeviceType: 'Windows PC' };
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    let saved;
+    User.findOneAndUpdate = async (_filter, update) => { saved = update.$set; return { ...user, ...saved }; };
+    AuditLog.create = async () => ({});
+    const result = await start(user, windowsRequest('WEB-NEW-PROFILE', '::ffff:127.0.0.1'));
+    assert.notEqual(result.sessionId, 'session-1');
+    assert.equal(saved.activeSessionDeviceId, 'WEB-NEW-PROFILE');
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('a login from a different browser is still blocked while the first session is active', async () => {
+  const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create, transaction: prisma.$transaction };
+  const user = { _id: 'user-1', username: 'operator', activeSessionId: 'session-1',
+    activeSessionLastActivityAt: new Date(), activeSessionDeviceId: 'WEB-PC-123',
+    activeSessionDeviceType: 'Windows PC' };
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = () => { throw new Error('Existing session must remain unchanged'); };
+    AuditLog.create = async () => ({});
+    await assert.rejects(start(user, windowsRequest('WEB-PC-456')), error =>
+      error.code === 'ACTIVE_SESSION_EXISTS' && error.status === 409);
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('simultaneous logins serialize so only one device acquires the session', async () => {
+  const original = {
+    findOne: User.findOne,
+    findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create,
+    transaction: prisma.$transaction
+  };
+  const user = { _id: 'user-race', username: 'operator', activeSessionId: '' };
+  const events = [];
+  let transactionTail = Promise.resolve();
+  try {
+    prisma.$transaction = async work => {
+      let release;
+      const previous = transactionTail;
+      transactionTail = new Promise(resolve => { release = resolve; });
+      await previous;
+      try {
+        return await work({ $executeRawUnsafe: async () => 1 });
+      } finally {
+        release();
+      }
+    };
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async (_filter, update) => {
+      Object.assign(user, update.$set);
+      return { ...user };
+    };
+    AuditLog.create = async entry => { events.push(entry); return {}; };
+    const results = await Promise.allSettled([
+      start(user, windowsRequest('WEB-PC-100')),
+      start(user, windowsRequest('WEB-PC-200'))
+    ]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    const rejected = results.find(result => result.status === 'rejected');
+    assert.equal(rejected.reason.code, 'ACTIVE_SESSION_EXISTS');
+    assert.ok(user.activeSessionId);
+    assert.ok(events.some(entry => entry.eventType === 'auth.login.rejected_active_session'));
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('an abandoned session expires after the configured inactivity timeout', () => {
+  const now = Date.now();
+  const user = { activeSessionId: 'stale-session', activeSessionLastActivityAt: new Date(now - 60001) };
+  assert.equal(current(user, 'stale-session', now, 60000), false);
+  assert.deepEqual(sessionInfo(user, DEFAULT_SESSION_SETTINGS, now).status, 'Expired');
+  assert.deepEqual(sessionInfo({ activeSessionId: '' }, DEFAULT_SESSION_SETTINGS, now).status, 'Offline');
+});
+
+test('a later login atomically recovers an expired session and audits its expiry', async () => {
+  const original = {
+    findOne: User.findOne,
+    findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create,
+    transaction: prisma.$transaction
+  };
+  const user = {
+    _id: 'user-expired',
+    username: 'operator',
+    activeSessionId: 'old-session',
+    activeSessionStartedAt: new Date(Date.now() - 120000),
+    activeSessionLastActivityAt: new Date(Date.now() - 120000),
+    activeSessionDeviceId: 'APK-OLD',
+    activeSessionDeviceType: 'Android APK'
+  };
+  const events = [];
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async (_filter, update) => {
+      Object.assign(user, update.$set);
+      return { ...user };
+    };
+    AuditLog.create = async entry => { events.push(entry); return {}; };
+    const result = await start(user, windowsRequest('WEB-PC-999'));
+    assert.notEqual(result.sessionId, 'old-session');
+    assert.equal(user.activeSessionId, result.sessionId);
+    assert.ok(events.some(entry => entry.eventType === 'auth.session.timeout'));
+    assert.ok(events.some(entry => entry.eventType === 'auth.session.relogin'));
+    assert.ok(events.some(entry => entry.eventType === 'auth.login'));
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('expired tokens are rejected, cleared from the user, and audited once', async () => {
+  const original = {
+    findOne: User.findOne,
+    findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create,
+    transaction: prisma.$transaction
+  };
+  const user = {
+    _id: 'user-timeout',
+    username: 'operator',
+    activeSessionId: 'expired-session',
+    activeSessionLastActivityAt: new Date(Date.now() - 120000),
+    activeSessionStartedAt: new Date(Date.now() - 180000),
+    activeSessionDeviceId: 'APK-OLD',
+    activeSessionDeviceType: 'Android APK'
+  };
+  const events = [];
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async (_filter, update) => {
+      Object.assign(user, update.$set);
+      return { ...user };
+    };
+    AuditLog.create = async entry => { events.push(entry); return {}; };
+    assert.equal(await validate(user, 'expired-session', windowsRequest('WEB-PC-999')), false);
+    assert.equal(user.activeSessionId, '');
+    assert.equal(user.lastSessionExpiredId, 'expired-session');
+    assert.equal(events.filter(entry => entry.eventType === 'auth.session.timeout').length, 1);
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('force logout revokes the active session and records the administrator action', async () => {
+  const original = {
+    findOne: User.findOne,
+    findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create,
+    transaction: prisma.$transaction
+  };
+  const user = {
+    _id: 'user-force',
+    username: 'operator',
+    activeSessionId: 'session-to-revoke',
+    activeSessionLastActivityAt: new Date(),
+    activeSessionDeviceId: 'APK-1',
+    activeSessionDeviceType: 'Android APK'
+  };
+  const events = [];
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async (_filter, update) => {
+      Object.assign(user, update.$set);
+      return { ...user };
+    };
+    AuditLog.create = async entry => { events.push(entry); return {}; };
+    assert.equal(await end('user-force', 'session-to-revoke', {
+      user: { id: 'admin-1', username: 'root' },
+      body: {},
+      headers: {},
+      socket: {}
+    }, 'auth.force_logout', 'Confirmed by admin'), true);
+    assert.equal(user.activeSessionId, '');
+    assert.equal(await validate(user, 'session-to-revoke', windowsRequest('APK-OLD')), false);
+    assert.equal(events[0].eventType, 'auth.force_logout');
+    assert.equal(events[0].metadata.performedByUserId, 'admin-1');
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+  }
+});
+
+test('pagehide notices do not revoke the current browser session', async () => {
+  const original = { findOne: User.findOne, auditCreate: AuditLog.create };
+  const user = { _id: 'user-pagehide', username: 'operator', activeSessionId: 'live-session' };
+  const events = [];
+  try {
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    AuditLog.create = async entry => { events.push(entry); return {}; };
+    assert.equal(await browserCloseNotice('user-pagehide', 'live-session', windowsRequest('WEB-PC-100')), true);
+    assert.equal(user.activeSessionId, 'live-session');
+    assert.equal(events[0].eventType, 'auth.browser_close_notice');
+  } finally {
+    User.findOne = original.findOne;
+    AuditLog.create = original.auditCreate;
+  }
+});
+
+test('session settings enforce a heartbeat shorter than the expiry timeout', () => {
+  assert.deepEqual(normalizeSessionSettings({
+    heartbeatIntervalSeconds: 30,
+    sessionExpiryTimeoutSeconds: 20
+  }), {
+    automaticRecoveryEnabled: true,
+    heartbeatIntervalSeconds: 30,
+    sessionExpiryTimeoutSeconds: 60,
+    activityMonitoringEnabled: true
+  });
+});

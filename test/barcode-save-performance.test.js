@@ -28,6 +28,7 @@ function scannerHarness(options = {}) {
     $: node, $$: () => [], state: { barcodeCaptureQueue: [], barcodeAutoSaving: false, barcodeLastRaw: '', barcodeLastAt: 0 },
     normalizePartText: value => String(value).trim().toUpperCase(),
     Date: { now: () => clock },
+    window: { DakshScanParser: { validateScannerSequence: () => ({ valid: true, requiresIdentityLookup: false }) } },
     setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, at: clock + delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
     currentDealerCode: () => '11646', activeAuditIdForScope: () => 'AUD1',

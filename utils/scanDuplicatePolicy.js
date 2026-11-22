@@ -244,6 +244,10 @@ function activeUpiDuplicateFilter(input = {}) {
   const filter = {
     deletedAt: null,
     isDeleted: { $ne: true },
+    // A UPI must be blocked only while it represents physical stock that is
+    // still available.  Historical movement rows and soft-deleted scans must
+    // never prevent a fresh scan after the item was removed from the PC.
+    activeInventory: true,
     syncStatus: { $nin: EXCLUDED_SYNC_STATUSES },
     $nor: [{ scanType: 'VERIFICATION' }, { type: 'VERIFICATION' }],
     $or: terms.length ? terms : [{ upiCode: '__NO_UPI__' }]

@@ -280,10 +280,16 @@ router.post('/mobile-device/block', auth.requireAuth, auth.requireAdmin, async (
   }
 });
 
-router.post('/mobile-device/force-logout', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+router.post('/mobile-device/force-logout', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
   try {
     const deviceId = cleanText(req.body.deviceId || req.body.id || '');
+    const reason = cleanText(req.body.reason || '');
     if (!deviceId) return res.status(400).json({ success: false, message: 'Device ID is required' });
+    if (!reason) return res.status(400).json({ success: false, message: 'A reason is required for force logout.' });
+    const sessionUser = await User.findOne({ activeSessionDeviceId: deviceId }).lean();
+    if (sessionUser?.activeSessionId) {
+      await require('../services/AuthSessionService').end(sessionUser._id, sessionUser.activeSessionId, req, 'auth.force_logout', reason);
+    }
     const device = await Device.findOneAndUpdate(
       { deviceId },
       {

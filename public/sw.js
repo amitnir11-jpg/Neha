@@ -1,6 +1,6 @@
 /* eslint-disable no-restricted-globals */
 (function () {
-  const APP_VERSION = '2.0.47';
+  const APP_VERSION = '2.0.125';
   const CACHE_NAME = `daksh-static-${APP_VERSION}`;
   const STATIC_EXTENSIONS = new Set([
     '.css',
@@ -37,6 +37,10 @@
     if (url.pathname.startsWith('/api/')) return false;
     if (url.pathname.startsWith('/socket.io/')) return false;
     if (url.pathname === '/config.js' || url.pathname === '/health') return false;
+    // Runtime code controls stock validation and must never be served from a
+    // cache-first worker after a backend update. The dashboard gets these
+    // scripts from the network on every load.
+    if (['/ui.js', '/js/runtime.js', '/js/navigation-guard.js', '/js/app.js', '/scan.js', '/sw.js'].includes(url.pathname)) return false;
     if (url.pathname === '/' || url.pathname === '/login' || url.pathname === '/dashboard' || url.pathname === '/report' || url.pathname === '/scan') return false;
     const ext = extensionFromUrl(url.href);
     return STATIC_EXTENSIONS.has(ext);

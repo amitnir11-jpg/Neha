@@ -11,9 +11,25 @@ const { updateScan, softDeleteScans } = require('../services/ScanModificationSer
 const scan = { _id: 'scan1', dealerCode: '10297', auditId: 'AUD1', partNumber: '20K211S', binLocation: '1', qty: 1, quantity: 1 };
 const req = { user: { role: 'audit_user', username: 'darshil', dealerAccess: ['10297'] }, activeDealerId: '10297', authorizedAuditId: 'AUD1', body: { reason: 'Wrong quantity' } };
 
-test('audit scan modifications are restricted by role, dealer and audit', () => {
+test('scan modifications remain restricted while confirmed inward quantity additions use scan permission', () => {
   assert.equal(canModifyScans(req.user), true);
   assert.doesNotThrow(() => assertScanModificationAccess(req, scan));
+  const mobileRequest = {
+    ...req,
+    user: {
+      role: 'mobile_user',
+      permissions: { canScanInward: true },
+      dealerAccess: ['10297']
+    }
+  };
+  assert.throws(() => assertScanModificationAccess(mobileRequest, scan),
+    error => error.status === 403 && error.message === 'Scan modification permission required.');
+  assert.doesNotThrow(() => assertScanModificationAccess(mobileRequest,
+    { ...scan, scanType: 'INWARD' }, { inwardQuantityAddition: true }));
+  assert.throws(() => assertScanModificationAccess({
+    ...mobileRequest,
+    user: { ...mobileRequest.user, permissions: { canScanInward: false } }
+  }, { ...scan, scanType: 'INWARD' }, { inwardQuantityAddition: true }), error => error.status === 403);
   for (const blocked of [
     { ...req, user: { ...req.user, role: 'mobile_user' } },
     { ...req, user: { ...req.user, role: 'unknown' } },
@@ -66,9 +82,9 @@ test('mixed-dealer deletion is rejected before any row is changed', async () => 
   } finally { Inventory.find = original.find; prisma.$transaction = original.transaction; }
 });
 
-test('manual repeat-entry confirmation adds available quantity once, including retry protection', async () => {
+test('mobile inward permission permits confirmed same-bin quantity addition and retry protection', async () => {
   const source = fs.readFileSync(require.resolve('../routes/inventory.js'), 'utf8');
-  let current = { ...scan, remainingQty: 1 };
+  let current = { ...scan, scanType: 'INWARD', remainingQty: 1 };
   let updates = 0;
   function expression(value) {
     if (typeof value === 'string' && value.startsWith('$')) return current[value.slice(1)];
@@ -82,10 +98,11 @@ test('manual repeat-entry confirmation adds available quantity once, including r
     numberValue: (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback,
     firstValue: (input, keys) => keys.map(key => input[key]).find(value => value !== undefined),
     clean: value => String(value || '').trim(), normalizePartNumber: value => value,
+    upper: value => String(value || '').trim().toUpperCase(), upiCodeValue: () => '',
     getPriceFromPartMaster: async () => null, masterPriceMissing: () => true,
     Inventory: { findById: () => ({ lean: async () => ({ ...current }) }) },
-    scanModification: { updateScan: async (before, pipeline, request) => {
-      assertScanModificationAccess(request, before);
+    scanModification: { updateScan: async (before, pipeline, request, options) => {
+      assertScanModificationAccess(request, before, options);
       updates++;
       const fields = Object.fromEntries(Object.entries(pipeline[0].$set).map(([key, value]) => [key, expression(value)]));
       current = { ...current, ...fields };
@@ -96,8 +113,12 @@ test('manual repeat-entry confirmation adds available quantity once, including r
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('async function addManualQuantity('), source.indexOf('async function updateFittedScanQuantity(')), context);
-  const request = { ...req, headers: {} };
-  const input = { qty: 2, manualAddRequestId: 'ADD1', reason: 'Manual quantity addition' };
+  const request = {
+    ...req,
+    user: { role: 'mobile_user', permissions: { canScanInward: true }, dealerAccess: ['10297'] },
+    headers: {}
+  };
+  const input = { qty: 2, manualAddRequestId: 'ADD1' };
   const first = await context.addManualQuantity(current, input, request);
   assert.equal(first.updated.qty, 3);
   assert.equal(first.updated.remainingQty, 3);

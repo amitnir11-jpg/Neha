@@ -1,8 +1,14 @@
 # Scan flow and shared stock calculation validation
 
-## Mobile Web bin registration and decoder recovery — 2026-10-08
+## Current bin selection and creation permissions
 
-Mobile Web now registers a missing dealer bin when the operator enters it and uses Set Bin or confirms the field. This addresses the reported A1/A5 rejection when those bins had not been created in Bin Master. `POST /api/scans/set-bin` runs through authenticated dealer/audit access checks and a serializable transaction, returns an existing active bin unchanged, creates a missing bin, and rejects inactive bins. Concurrent requests create one record. Manual-entry bin confirmation uses the same operation; typing partial bin codes does not create records.
+Set Bin only selects an existing active bin scoped to the authorized dealer. Mobile Web uses `GET /api/scans/validate-bin`; the legacy `POST /api/scans/set-bin` also validates an existing bin and never creates or reactivates one. Both use the Barcode / QR Scan view permission (manual-entry validation uses Manual Entry view). A missing or inactive bin is rejected without changing Bin Master.
+
+Creating a bin is a separate explicit Mobile Web action using `POST /api/scans/create-bin`. It requires the `function:scan-bin-create` Create permission, which is denied by default and configurable through the existing Access Control role or user overrides. Dealer/audit authorization remains enforced, and scan posting continues to require its own permission.
+
+## Mobile Web bin registration and decoder recovery — original behavior, superseded
+
+The original implementation registered a missing dealer bin when an operator entered it and used Set Bin or confirmed the field. That automatic behavior has been replaced by the explicit permission boundary above; the original acceptance results below describe the earlier behavior only.
 
 Camera decoder initialization now has an eight-second timeout and falls back to the JavaScript QR/1D decoder. Repeated WASM frame exceptions also trigger that fallback on the existing stream. Late initialization after Camera Off cannot restart detection, and a temporary video pause no longer permanently stops native detection. Full-frame decoding remains enabled for QR and 1D codes, and scanner assets/build identifiers advance to `20261008-bin-camera-v9`.
 
@@ -59,7 +65,7 @@ Final A1 has one store unit plus one workshop unit attributed to A1, for two tot
 - `routes/sync.js`: exact plain-UPI resolution, FITTED validation, INWARD bin enforcement, manual allocation validation, and OUTWARD/FITTED transaction-time stock checks.
 - `routes/reconciliation.js`, `routes/report.js`, `routes/reports.js`: common stock calculation and complete bin balances.
 - `public/ui.js`, `public/Daksh.html`, `public/style.css`: mode-specific source-bin visibility, bin validation gates, live part line, and retained FITTED capture.
-- `public/scan.js`, `public/scan.html`, `public/scan.css`: mobile web auto-bin FITTED, INWARD gates, part summary, and history device/date display.
+- `public/scan.js`, `public/scan.html`, `public/scan.css`: permission-aware existing-bin selection and explicit creation, FITTED / INWARD gates, part summary, and history device/date display.
 - `routes/mobile.js`, `server.js`: matching scanner build identifiers, retaining the earlier recent-history correction.
 - `package.json`, `test/scan-flow-stock.test.js`, `test/scan-outward-summary.test.js`, `test/barcode-save-performance.test.js`, `test/scan-history-outward.test.js`: shared calculation, mode gates, plain-UPI, metadata capture, summary response, and transaction regression tests.
 - `public/barcode-workspace.css`, `public/Daksh.html`: fix layered CSS overriding the hidden OUTWARD/FITTED source-bin field, workflow step, and clear button; update the stylesheet cache identifier.
@@ -95,3 +101,13 @@ npm run test:scan:acceptance
 ```
 
 With Playwright enabled, Chrome on Windows is used by default; `CHROME_PATH` overrides its executable. `SCAN_ACCEPTANCE_PORT` overrides the API test port (55439). Without Playwright the runner performs eight database/API checks. Logs, screenshots, and `results.json` are written to the ignored `.codex-artifacts/scan-acceptance/` directory. The local PostgreSQL cluster used for this verification is stopped after final checks; its data remains available there for inspection.
+
+## Verified audit counts
+
+The Mobile Web Audit Count mode writes to the dedicated `audit_count_events` history table; it does not post an inventory movement. Unique UPI scans add one item once per dealer/audit, while manual entry records an exact per-bin quantity snapshot, including a verified zero. Switching a part/bin between unique-item and manual snapshot counting is blocked to prevent accidental double-counting. A changed manual snapshot requires an Admin correction reason and records the approving user and timestamp.
+
+Partwise Inventory Audit reports keep the existing live-stock columns and append audit-counted quantity, outward/fitted movements after the last count in each bin, current physical quantity, and both valuations. The audit DLC is captured on the part's first verified count for that audit and remains locked through later counts/corrections; current physical stock uses the report's current DLC. Historical inward/outward rows are not backfilled as verified counts.
+
+## UPI price fallback (2.0.73)
+For a registered part whose DLC is missing or zero, a verified Hero UPI scan may fill Part Master DLC from its encoded price. Existing positive DLC and MRP remain unchanged. When both prices are zero, the existing barcode MRP fallback continues. The write is conditional on DLC still being empty and records the barcode and before/after prices in ScanAuditLog. Manual amounts and wrong-part barcodes cannot supply this fallback.
+

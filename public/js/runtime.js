@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '2.0.47';
+  const APP_VERSION = '2.0.125';
   const SERVICE_WORKER_VERSION = APP_VERSION;
   const VERSION_RELOAD_KEY = 'dakshVersionReloadAttempt';
   const PRESERVED_LOCAL_KEYS = new Set([
@@ -7,9 +7,12 @@
     'dakshUser',
     'dakshDeviceId',
     'dakshRememberMe',
+    'dakshSessionPersistence',
+    'dakshAssignedDealers',
+    'dakshActiveDealerId',
     VERSION_RELOAD_KEY
   ]);
-  const PRESERVED_LOCAL_PREFIXES = ['dakshInventorySyncQueue'];
+  const PRESERVED_LOCAL_PREFIXES = ['dakshInventorySyncQueue', 'dakshActiveDealerId'];
 
   function clean(value) {
     return String(value === undefined || value === null ? '' : value).trim();
@@ -74,7 +77,15 @@
 
   function clearSessionBrowserStorage() {
     try {
-      if (window.sessionStorage) sessionStorage.clear();
+      if (!window.sessionStorage) return;
+      const keys = [];
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        const key = sessionStorage.key(i);
+        const preserve = key && (PRESERVED_LOCAL_KEYS.has(key)
+          || PRESERVED_LOCAL_PREFIXES.some(prefix => key === prefix || key.startsWith(`${prefix}:`)));
+        if (key && key.startsWith('daksh') && !preserve) keys.push(key);
+      }
+      keys.forEach(key => sessionStorage.removeItem(key));
     } catch (_) {}
   }
 

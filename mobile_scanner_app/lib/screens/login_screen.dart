@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../models/dealer.dart';
 import '../services/api_client.dart';
 import '../services/server_discovery.dart';
 import '../services/settings_store.dart';
@@ -22,7 +21,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _userController = TextEditingController();
   final _passwordController = TextEditingController();
   final _pinController = TextEditingController();
-  final _dealerController = TextEditingController();
   bool _busy = true;
   String _message = '';
 
@@ -35,10 +33,8 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _load() async {
     try {
       final serverUrl = await _settings.serverUrl;
-      final dealerCode = await _settings.dealerCode;
       if (!mounted) return;
       _serverController.text = serverUrl;
-      _dealerController.text = dealerCode;
       setState(() {});
       await _autoDetectServer(silent: true);
     } finally {
@@ -52,7 +48,6 @@ class _LoginScreenState extends State<LoginScreen> {
     _userController.dispose();
     _passwordController.dispose();
     _pinController.dispose();
-    _dealerController.dispose();
     super.dispose();
   }
 
@@ -63,11 +58,15 @@ class _LoginScreenState extends State<LoginScreen> {
     final wasLocalhost = SettingsStore.isPhoneLocalhostUrl(url);
     await _settings.saveServerUrl(url);
     final savedUrl = await _settings.serverUrl;
+    final remoteUrl = await _settings.remoteServerUrl;
+    final remoteReady = remoteUrl.isNotEmpty;
     if (!mounted) return;
     _serverController.text = savedUrl;
-    setState(() => _message = wasLocalhost
-        ? 'The QR contained a PC-only address. Automatic discovery will select the reachable server.'
-        : 'Server URL loaded from QR');
+    setState(() => _message = remoteReady
+        ? 'Secure remote server saved from QR. You can now log in on mobile data or WiFi.'
+        : wasLocalhost || SettingsStore.isLocalNetworkServerUrl(savedUrl)
+            ? 'This QR is WiFi-only. Configure the Daksh PC secure remote URL, refresh its pairing QR, then scan again for mobile-data login.'
+            : 'Server URL loaded from QR');
   }
 
   Future<void> _autoDetectServer({bool silent = false}) async {
@@ -151,7 +150,9 @@ class _LoginScreenState extends State<LoginScreen> {
         username: _userController.text.trim(),
         password: passwordLooksLikePin ? '' : passwordText,
         pin: passwordLooksLikePin ? passwordText : pinText,
-        dealerCode: _dealerController.text.trim().toUpperCase(),
+        // Dealer context is resolved by the connected Daksh server from the
+        // authenticated user's assignment and its active audit.
+        dealerCode: '',
         deviceId: deviceId,
       );
       await _settings.saveSession(session);
@@ -169,33 +170,9 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _showDealerHint() async {
-    setState(() => _busy = true);
-    try {
-      await _settings.saveServerUrl(_serverController.text);
-      final dealers = await ApiClient(_settings).dealers();
-      if (!mounted) return;
-      await showModalBottomSheet(
-        context: context,
-        showDragHandle: true,
-        builder: (_) => _DealerSheet(
-          dealers: dealers,
-          onPick: (dealer) {
-            _dealerController.text = dealer.code;
-            Navigator.pop(context);
-          },
-        ),
-      );
-    } catch (error) {
-      setState(
-          () => _message = 'Login first or enter dealer code manually: $error');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _forgotPassword() async {
-    final identifierController = TextEditingController(text: _userController.text.trim());
+    final identifierController =
+        TextEditingController(text: _userController.text.trim());
     final identifier = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -204,22 +181,32 @@ class _LoginScreenState extends State<LoginScreen> {
           controller: identifierController,
           autofocus: true,
           textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(labelText: 'User ID or registered email'),
+          decoration:
+              const InputDecoration(labelText: 'User ID or registered email'),
           onSubmitted: (value) => Navigator.of(dialogContext).pop(value.trim()),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(identifierController.text.trim()), child: const Text('Send link')),
+          TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.of(dialogContext)
+                  .pop(identifierController.text.trim()),
+              child: const Text('Send link')),
         ],
       ),
     );
     identifierController.dispose();
     if (!mounted || identifier == null || identifier.isEmpty) return;
-    setState(() { _busy = true; _message = ''; });
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
     try {
       await _settings.saveServerUrl(_serverController.text);
       _serverController.text = await _settings.serverUrl;
-      final message = await ApiClient(_settings).requestPasswordReset(identifier);
+      final message =
+          await ApiClient(_settings).requestPasswordReset(identifier);
       if (mounted) setState(() => _message = message);
     } catch (error) {
       if (mounted) setState(() => _message = error.toString());
@@ -289,7 +276,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       labelText: 'Daksh Server',
                       prefixIcon: Icon(Icons.cloud),
                       helperText:
-                          'Automatic: saved identity → daksh.local → mDNS → QR'),
+                          'WiFi: local server discovery. Mobile data: secure remote URL or QR pairing.'),
                   validator: (_) => null,
                 ),
                 const SizedBox(height: 10),
@@ -313,26 +300,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     onPressed: _busy ? null : _testServer,
                     icon: const Icon(Icons.network_check),
                     label: const Text('Test Server')),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _dealerController,
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: InputDecoration(
-                    labelText: 'Dealer Code',
-                    prefixIcon: const Icon(Icons.store),
-                    suffixIcon: IconButton(
-                        onPressed: _busy ? null : _showDealerHint,
-                        icon: const Icon(Icons.list_alt)),
-                  ),
-                  validator: (value) => (value ?? '').trim().isEmpty
-                      ? 'Dealer code is mandatory'
-                      : null,
-                  onChanged: (value) => _dealerController.value =
-                      _dealerController.value.copyWith(
-                          text: value.toUpperCase(),
-                          selection:
-                              TextSelection.collapsed(offset: value.length)),
-                ),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _userController,
@@ -408,26 +375,6 @@ class _LoginMark extends StatelessWidget {
         border: Border.all(color: Colors.white.withOpacity(0.16)),
       ),
       child: const Icon(Icons.qr_code_scanner, color: Colors.white, size: 32),
-    );
-  }
-}
-
-class _DealerSheet extends StatelessWidget {
-  const _DealerSheet({required this.dealers, required this.onPick});
-
-  final List<Dealer> dealers;
-  final ValueChanged<Dealer> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView.separated(
-      itemCount: dealers.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (_, index) {
-        final dealer = dealers[index];
-        return ListTile(
-            title: Text(dealer.displayName), onTap: () => onPick(dealer));
-      },
     );
   }
 }

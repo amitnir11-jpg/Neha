@@ -1,5 +1,5 @@
 (function () {
-  const UI_BOOT_VERSION = '20260818-global-select-runtime-v6';
+  const UI_BOOT_VERSION = '20261104-persistent-report-columns-v1';
   const uiBootStartedAt = Date.now();
   const uiBootRoot = window.__DAKSH_DASHBOARD_BOOT__ || (window.__DAKSH_DASHBOARD_BOOT__ = {
     startedAt: new Date(uiBootStartedAt).toISOString(),
@@ -199,9 +199,13 @@
     reportFilterSettings: {},
     reportFilterSettingsLoaded: new Set(),
     reportFilterDropdownsLoadedAt: 0,
+    effectiveAccess: {},
+    effectiveAccessLoaded: false,
     smartBinSettings: { enabled: true, allowMultipleLocations: true, requireReason: true, maxAllowedLocationsPerPart: 3 },
     smartBinSettingsLoaded: false,
     smartBinSettingsSaving: false,
+    sessionSettings: { automaticRecoveryEnabled: true, heartbeatIntervalSeconds: 15, sessionExpiryTimeoutSeconds: 60, activityMonitoringEnabled: true },
+    sessionSettingsLoaded: false,
     reportSort: { reportType: '', key: '', direction: 'asc' },
     scanHistorySort: { key: 'time', direction: 'desc' },
     dashboardDealerCode: '',
@@ -214,6 +218,7 @@
     reconPageSize: 10,
     reconDashboardStats: null,
     reconLastUpdatedAt: null,
+    reconDashboardDrilldown: '',
     validatorInvalidRows: [],
     validatorMapIndex: null,
     catalogueFailureDownloadId: '',
@@ -239,6 +244,7 @@
     binTransferParts: [],
     binTransferLoadedParts: [],
     binTransferDestinationBins: [],
+    binTransferExplicitDestinationBin: '',
     binLabelBins: [],
     binLabelParts: [],
     binLabelSelectedKeys: new Set(),
@@ -251,12 +257,18 @@
     barcodeCaptureQueue: [],
     barcodeLastCaptureKey: '',
     scanHistoryPage: 1,
+    // The history table is paginated in the barcode workspace.  Keep this
+    // intent separately from the rendered checkboxes so Select All applies
+    // to the entire filtered result, not only the current page.
+    scanHistorySelectAllMatching: false,
     barcodeLastRaw: '',
     barcodeLastAt: 0,
     barcodeScanLocks: new Map(),
     barcodeDuplicateLocks: new Map(),
     partMasterLookupCache: new Map(),
     partMasterLookupPromise: new Map(),
+    barcodeManualMoqLookupRequestId: 0,
+    barcodeManualMoqLookupTimer: null,
     barcodeServerDuplicateChecks: new Map(),
     scanStreamRecords: [],
     localPartPage: 1,
@@ -301,6 +313,8 @@
   const REPORT_SCAN_MODE_DEFAULT_VERSION = 4;
   const REPORT_FILTER_DEFAULTS = ['dealer', 'dateRange', 'scanType', 'scanStatus', 'userName', 'syncStatus'];
   const REPORT_FILTER_DEFAULTS_BY_TYPE = {
+    'historical-audit-data': ['dealer', 'dateRange', 'partNumber', 'binLocation'],
+    'new-part-identification': ['dealer', 'dateRange', 'partNumber', 'binLocation', 'userName', 'newPartSource', 'verificationStatus', 'comparisonScope'],
     'scan-register': ['dealer', 'dateRange', 'scanType', 'scanStatus', 'userName', 'deviceName', 'syncStatus', 'entryMode'],
     'partwise-inventory-audit': ['dealer', 'dateRange', 'productCategory', 'productGroup', 'productSubGroup', 'partNumber', 'binLocation', 'varianceType', 'scanModeOptions'],
     short: ['dealer', 'dateRange', 'productCategory', 'productGroup', 'productSubGroup', 'partNumber', 'binLocation'],
@@ -313,6 +327,9 @@
     
   };
   const REPORT_FILTER_OPTIONS = [
+    ['newPartSource', 'New Part Entry Source'],
+    ['verificationStatus', 'New Part Verification'],
+    ['comparisonScope', 'New Part Comparison Scope'],
     ['dealer', 'Dealer'],
     ['dealerName', 'Dealer Name'],
     ['dateRange', 'Date / Scan Time Range'],
@@ -370,7 +387,8 @@
     { key: 'movement_wise_stock_analysis', label: 'Movement Wise Stock Analysis Report' },
     { key: 'damage', label: 'Damage Report' },
     { key: 'category-wise-variance-summary', label: 'Category Wise Variance Summary' },
-    { key: 'partwise-inventory-audit', label: 'Partwise Inventory Report' },
+    { key: 'partwise-inventory-audit', label: 'Part Inventory Audit Report' },
+    { key: 'historical-audit-data', label: 'Historical Audit Data' },
     { key: 'parts-inventory-refresh-template', label: 'Part Inventory Refresh Template' },
     { key: 'local-parts', label: 'Local Parts Report' },
     { key: 'reconciliation-report', label: 'Reconciliation Report' },
@@ -381,6 +399,14 @@
     { key: 'critical-shortage-report', label: 'Critical Shortage Report' }
   ];
   const AUDIT_PACK_REPORT_KEYS = new Set(AUDIT_PACK_REPORTS.map((item) => item.key));
+  function auditPackPermittedReportKeys() {
+    if (normalizeUiRole(state.user?.role) === 'super_admin') return AUDIT_PACK_REPORT_KEYS;
+    if (!state.effectiveAccessLoaded) return new Set();
+    return new Set(AUDIT_PACK_REPORTS.filter(({ key }) => {
+      const access = state.effectiveAccess[`report:${key}`];
+      return access?.show === true && access?.view === true && access?.export === true;
+    }).map(({ key }) => key));
+  }
   const AUDIT_PACK_EXTRA_OPTIONS = [
     { key: 'includeDashboardSummary', label: 'Include Dashboard Summary' },
     { key: 'includeAuditInformation', label: 'Include Audit Information' },
@@ -393,7 +419,7 @@
   const AUDIT_PACK_REPORT_GROUPS = [
     {
       title: 'Stock Reports',
-      keys: ['stock-summary', 'product-group-summary', 'bin-wise-stock', 'partwise-inventory-audit', 'parts-inventory-refresh-template']
+      keys: ['stock-summary', 'product-group-summary', 'bin-wise-stock', 'partwise-inventory-audit', 'historical-audit-data', 'parts-inventory-refresh-template']
     },
     {
       title: 'Local Reports',
@@ -418,6 +444,8 @@
   ];
   const AUDIT_PACK_STORAGE_KEY = 'dakshCompleteAuditPackSettingsV2';
   const REPORT_TITLES = {
+    'historical-audit-data': 'Historical Audit Data',
+    'new-part-identification': 'New Part Identification Report',
     'bin-wise-stock': 'Bin Wise Stock Report',
     'user-dealer-wise': 'User & Dealer Wise Report',
     'raw-upi': 'Raw UPI Report',
@@ -432,7 +460,7 @@
     movement_wise_stock_analysis: 'Movement Wise Stock Analysis Report',
     damage: 'Damage Report',
     'category-wise-variance-summary': 'Category Wise Variance Summary',
-    'partwise-inventory-audit': 'Partwise Inventory Report',
+    'partwise-inventory-audit': 'Part Inventory Audit Report',
     'parts-inventory-refresh-template': 'Part Inventory Refresh Template',
     'local-parts': 'Local Parts Report'
   };
@@ -446,7 +474,7 @@
   ]);
   const REPORT_PREVIEW_TIMEOUT_MS = 45000;
   const REPORT_LAYOUT_KEYS = {
-    'partwise-inventory-audit': 'partwise_inventory_audit_report_layout_v2',
+    'partwise-inventory-audit': 'part_inventory_audit_report_layout_v4',
     short: 'short_report_layout',
     excess: 'excess_report_layout',
     movement_wise_stock_analysis: 'movement_wise_stock_analysis_report_layout',
@@ -465,12 +493,14 @@
     reports: 'Reports',
     binTransfer: 'Bin Transfer',
     reconciliation: 'Reconciliation',
+    quotations: 'Quotation Management',
     master: 'Master Data',
     validator: 'Validator',
     qr: 'QR / Barcode',
     devices: 'Device Control',
     syncCenter: 'Sync Report',
-    archiveRestore: 'Archive & Restore Center'
+    archiveRestore: 'Archive & Restore Center',
+    accessControl: 'User Control'
   };
 
   function ensureDeviceId() {
@@ -765,13 +795,77 @@
   }
 
   function logout() {
+    pageHideNoticeSent = true;
+    stopAuthSessionHeartbeat();
     fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' }).catch(() => {});
     clearSession();
     navigateTo('/', { replace: true });
   }
 
+  let pageHideNoticeSent = false;
+  let authSessionHeartbeatTimer = null;
+  let authSessionHeartbeatInFlight = false;
+  let authSessionHeartbeatSeconds = 15;
+  function notifyPageHidden() {
+    if (pageHideNoticeSent || !state.token) return;
+    pageHideNoticeSent = true;
+    const url = apiUrl('/api/auth/logout');
+    const body = JSON.stringify({ token: state.token, browserCloseNotice: true });
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+        return;
+      }
+      fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        body
+      }).catch(() => {});
+    } catch (_) {}
+  }
+  window.addEventListener('pagehide', notifyPageHidden);
+
+  function stopAuthSessionHeartbeat() {
+    if (authSessionHeartbeatTimer) clearInterval(authSessionHeartbeatTimer);
+    authSessionHeartbeatTimer = null;
+  }
+
+  function startAuthSessionHeartbeat(intervalSeconds = authSessionHeartbeatSeconds) {
+    stopAuthSessionHeartbeat();
+    authSessionHeartbeatSeconds = Math.max(5, Math.min(60, Number(intervalSeconds) || 15));
+    if (!state.token) return;
+    authSessionHeartbeatTimer = setInterval(sendAuthSessionHeartbeat, authSessionHeartbeatSeconds * 1000);
+    sendAuthSessionHeartbeat();
+  }
+
+  async function sendAuthSessionHeartbeat() {
+    if (!state.token || authSessionHeartbeatInFlight) return;
+    authSessionHeartbeatInFlight = true;
+    try {
+      const data = await api('/api/auth/heartbeat', { method: 'POST', body: {} });
+      if (data.activityMonitoringEnabled === false) {
+        stopAuthSessionHeartbeat();
+      } else if (Number(data.heartbeatIntervalSeconds) !== authSessionHeartbeatSeconds) {
+        startAuthSessionHeartbeat(data.heartbeatIntervalSeconds);
+      }
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) {
+        stopAuthSessionHeartbeat();
+        clearSession();
+        navigateTo('/?sessionExpired=1', { replace: true });
+      } else {
+        console.warn('Session heartbeat failed; retrying on the next interval.', error.message);
+      }
+    } finally {
+      authSessionHeartbeatInFlight = false;
+    }
+  }
+
   function clearSession() {
     bootLog('clearSession called');
+    stopAuthSessionHeartbeat();
     const scopedActiveDealerKey = userScopedStorageKey(ACTIVE_DEALER_KEY);
     state.token = '';
     state.user = null;
@@ -803,11 +897,8 @@
     } catch (error) {
       bootWarn('cache storage clear failed', { error: errorDetails(error) });
     }
-    try {
-      if (window.sessionStorage) sessionStorage.clear();
-    } catch (error) {
-      bootWarn('sessionStorage clear failed', { error: errorDetails(error) });
-    }
+    // A cache refresh must not remove the tab's login credentials. Explicit
+    // logout owns session removal, including when runtime.js is unavailable.
     window.location.reload();
   }
 
@@ -928,6 +1019,11 @@
   const pendingStatusRequests = new Map();
 
   function api(path, options = {}) {
+    const request = apiInternal(path, options);
+    return window.DAKSH_NAV ? window.DAKSH_NAV.trackRequest(path, options, request) : request;
+  }
+
+  function apiInternal(path, options = {}) {
     const statusRead = (options.method || 'GET').toUpperCase() === 'GET'
       && /^\/api\/(?:health|devices|scans\/history|sync\/status)(?:\?|$)/.test(path);
     // Include dealer scope and credentials; never share independently cancelled reads.
@@ -1010,7 +1106,8 @@
         throw error;
       }
       if (!response.ok) {
-        if (response.status === 401) logout();
+        // Authentication failures must never invoke explicit logout or erase
+        // entered data. The server still rejects unauthenticated requests.
         const error = new Error(apiErrorMessage(data, response.statusText));
         error.status = response.status;
         error.data = data;
@@ -1446,6 +1543,12 @@
   function appendDashboardScopeQuery(params = new URLSearchParams()) {
     const dealerSelect = $('#dashboardAuditDealerSelect') || $('#dashboardDealerSelect');
     if (isAdminUser() && dealerSelect && !cleanDealerCode(dealerSelect.value)) {
+      // The selector starts empty until the dealer list arrives. The session
+      // already resolved the assigned dealer, so use it during that interval.
+      if (!state.dealersLoadedAt && activeDealerId()) {
+        params.set('dealerCode', activeDealerId());
+        return params;
+      }
       params.set('dealerCode', '__NO_DEALER_SELECTED__');
       return params;
     }
@@ -1530,7 +1633,9 @@
   }
 
   function availableActiveDealers() {
-    const source = (state.assignedDealers && state.assignedDealers.length ? state.assignedDealers : state.dealers) || [];
+    const source = (isAdminUser()
+      ? (state.dealersLoadedAt || state.dealers?.length ? state.dealers : state.assignedDealers)
+      : (state.assignedDealers && state.assignedDealers.length ? state.assignedDealers : state.dealers)) || [];
     return source.filter((dealer) => !isTestDealer(dealer));
   }
 
@@ -1589,7 +1694,6 @@
   }
 
   function ensureActiveDealerSelection() {
-    if (isAdminUser()) return;
     const dealers = availableActiveDealers();
     const current = activeDealerId();
     if (current && dealers.some((dealer) => cleanDealerCode(dealer.dealerCode || dealer.code || dealer.id || '') === current)) return;
@@ -2017,7 +2121,13 @@
     setText('pairingServerIp', state.serverInfo.ip || 'Unavailable');
     setText('pairingServerPort', state.serverInfo.port || '3001');
     setText('pairingServerUrl', serverUrl || 'Unavailable');
+    const serverAddressLink = $('#pairingServerUrl');
+    if (serverAddressLink) serverAddressLink.href = serverUrl || '#';
     setText('pairingMobileScannerUrl', mobileScannerUrl || 'Unavailable');
+    const mobileWebInput = $('#mobileWebScannerUrl');
+    if (mobileWebInput) mobileWebInput.value = mobileScannerUrl || 'Unavailable';
+    const mobileWebLink = $('#openMobileWebScannerBtn');
+    if (mobileWebLink) mobileWebLink.href = mobileScannerUrl || '/mobile-web';
     setText('pairingHealthUrl', state.serverInfo.healthUrl || (serverUrl ? `${serverUrl}/api/health` : 'Unavailable'));
     setText('syncServerIp', state.serverInfo.ip || 'Unavailable');
     setText('syncServerPort', state.serverInfo.port || '3001');
@@ -2145,7 +2255,9 @@
   function renderConnectionLog() {
     const body = $('#connectionLogRows');
     if (!body) return;
-    body.innerHTML = getConnectionLog().map((log) => `
+    // Overview intentionally stays a concise operational feed. Full scanner
+    // history is loaded separately in the Activity logs tab.
+    body.innerHTML = getConnectionLog().slice(0, 6).map((log) => `
       <div class="connection-log-item ${escapeHtml(log.type || 'success')}">
         <span>${escapeHtml(dateTime(log.time))}</span>
         <strong>${escapeHtml(log.message)}</strong>
@@ -2154,12 +2266,13 @@
   }
 
   async function clearConnectionLogs() {
+    if (!window.confirm('Clear offline connection logs for this dealer? Inventory and audit records will remain.')) return;
+    const data = await api('/api/scanner-network/logs/clear', { method: 'POST', body: { dealerCode: state.activeDealerId } });
     localStorage.removeItem(CONNECTION_LOG_KEY);
     writeJsonStorage(CONNECTION_LOG_KEY, []);
     renderConnectionLog();
     const scannerRows = $('#scannerLogRows');
     if (scannerRows) scannerRows.innerHTML = '<div class="muted">No scanner logs yet.</div>';
-    const data = await api('/api/scanner-network/logs/clear', { method: 'POST', body: {} });
     toast(`Connection logs cleared${data.deletedCount ? ` (${data.deletedCount} scanner log rows)` : ''}`);
     await loadScannerLogs().catch(() => null);
   }
@@ -2573,6 +2686,14 @@
     }
     const data = {};
     try {
+      const structured = JSON.parse(raw);
+      if (structured && typeof structured === 'object' && !Array.isArray(structured)) {
+        Object.entries(structured).forEach(([key, value]) => {
+          data[String(key).toLowerCase().replace(/[^a-z0-9]/g, '')] = value;
+        });
+      }
+    } catch (_) { /* Non-JSON scans are handled below. */ }
+    try {
       const params = new URLSearchParams(raw.includes('?') ? raw.slice(raw.indexOf('?') + 1) : raw.replace(/[|;]/g, '&'));
       params.forEach((value, key) => {
         data[key.toLowerCase().replace(/[^a-z0-9]/g, '')] = value;
@@ -2642,6 +2763,7 @@
     const partNumber = normalizePartText(data.partNumber || fallbackPart);
     const mrp = optionalScanNumber(data.mrp);
     const dlc = optionalScanNumber(data.dlc);
+    const moq = optionalScanNumber(data.moq);
     return {
       partNumber,
       part: partNumber,
@@ -2651,6 +2773,7 @@
       productCategory: data.productCategory || data.category || '',
       mrp,
       dlc,
+      moq,
       currentCatalogueMRP: mrp,
       currentCatalogueDLC: dlc,
       masterFound: true,
@@ -3434,11 +3557,20 @@
     const limitedRole = ['audit_user', 'mobile_user'].includes(role);
     const canViewReports = state.user?.permissions?.canViewReports !== false;
     const loginName = userLoginName();
+    // Sensitive upload controls start hidden for non-Super-Admin accounts.
+    // applyEffectiveAccess reveals them only after the backend confirms both
+    // Show and View, avoiding a visible control during access-check delays.
+    if (!isSuperAdmin) {
+      ['#excelStockUploadTab', '#excelStockUploadPanel'].forEach(selector => $$(selector).forEach(node => {
+        node.classList.add('hidden', 'access-control-hidden'); node.hidden = true;
+      }));
+    }
     setText('userRoleLabel', roleName);
     setText('userBadge', loginName);
     setText('userDropdownLogin', loginName);
     setText('userDropdownRole', roleName);
     document.body.classList.toggle('restricted-role', limitedRole);
+    document.body.classList.toggle('role-admin', role === 'admin');
     const masterLink = $('.side-link[data-view="master"]');
     if (masterLink) masterLink.querySelector('span').textContent = limitedRole ? 'Part Search' : 'Master Data';
     if (limitedRole) {
@@ -3517,7 +3649,9 @@
       state.user = data.user || state.user;
       state.assignedDealers = data.assignedDealers || data.activeDealers || state.assignedDealers || [];
       storageSet('dakshAssignedDealers', JSON.stringify(state.assignedDealers));
-      if (!isAdminUser()) {
+      if (isAdminUser()) {
+        ensureActiveDealerSelection();
+      } else {
         const selected = cleanDealerCode(data.activeDealerId || activeDealerId() || '');
         if (selected) setActiveDealerId(selected, { persistAssigned: true });
         else if (state.assignedDealers.length === 1) setActiveDealerId(state.assignedDealers[0].dealerCode || state.assignedDealers[0].id || '', { persistAssigned: true });
@@ -3530,20 +3664,42 @@
       });
       return true;
     } catch (error) {
-      bootError('validateSession failed; clearing session and redirecting to login', errorDetails(error));
-      clearSession();
-      navigateTo('/', { replace: true });
-      return false;
+      bootError('validateSession failed', errorDetails(error));
+      if (error.status === 401 || error.status === 403) {
+        navigateTo('/?sessionExpired=1', { replace: true });
+        return false;
+      }
+      toast('Connection unavailable. Your session and entered data have been retained.', 'error');
+      return Boolean(state.user);
     }
+  }
+
+  function dealerOptionsForControl(select, dealers) {
+    const enabled = dealers.filter(dealer => dealer.active !== false && !isTestDealer(dealer));
+    const setupSelector = ['dashboardDealerSelect', 'dashboardAuditDealerSelect'].includes(select.id);
+    if (isAdminUser() && setupSelector) return enabled;
+    return enabled.filter(dealer => ['ACTIVE', 'IN_PROGRESS'].includes(
+      normalizeAuditWorkflowStatus(dealer.auditStatus || dealer.status || 'NONE')
+    ));
   }
 
   async function loadDealers(options = {}) {
     const force = options.force === true;
-    if (state.dealersLoadPromise) return state.dealersLoadPromise;
+    if (state.dealersLoadPromise) {
+      if (!force) return state.dealersLoadPromise;
+      // A socket refresh can still contain the pre-save list. A forced refresh
+      // after saving must issue a new read before resolving to its caller.
+      await state.dealersLoadPromise.catch(() => {});
+      return loadDealers(options);
+    }
     if (!force && state.dealers.length && Date.now() - state.dealersLoadedAt < 60000) return state.dealers;
     state.dealersLoadPromise = (async () => {
     const data = await api('/api/master/dealers');
     state.dealers = data.dealers || [];
+    if (isAdminUser()) {
+      state.assignedDealers = state.dealers.filter((dealer) => dealer.active !== false && !isTestDealer(dealer));
+      storageSet('dakshAssignedDealers', JSON.stringify(state.assignedDealers));
+    }
     if (!isAdminUser() && (!state.assignedDealers || !state.assignedDealers.length)) {
       state.assignedDealers = state.dealers.filter((dealer) => !isTestDealer(dealer));
       storageSet('dakshAssignedDealers', JSON.stringify(state.assignedDealers));
@@ -3552,13 +3708,9 @@
     ensureActiveDealerSelection();
     $$('.dealerSelect').forEach((select) => {
       const selected = cleanDealerCode(select.value);
-      const activeAuditDealers = realDealers.filter((dealer) => ['ACTIVE', 'IN_PROGRESS'].includes(
-        normalizeAuditWorkflowStatus(dealer.auditStatus || dealer.status || 'NONE')
-      ));
-      // A dealer is selectable only while it has a real running audit. This
-      // applies to Reports, the header, scanning, and all operational screens;
-      // completed dealers return only after an administrator reopens the audit.
-      const scanDealers = activeAuditDealers;
+      // Administrators can select a new dealer for setup before its first audit.
+      // Operational controls still require an active audit.
+      const scanDealers = dealerOptionsForControl(select, realDealers);
       const firstOption = !isAdminUser()
         ? '<option value="">Select Dealer</option>'
         : (select.closest('#reportFilters') ? '<option value="">Select Dealer</option>' : (['dashboardDealerSelect', 'dashboardAuditDealerSelect'].includes(select.id) ? '<option value="">Select Dealer</option>' : (select.classList.contains('bin-transfer-dealer') || select.id === 'binManagementDealer' || select.closest('#binSequenceTab') || select.closest('#reconciliation')) ? '<option value="">Select Dealer</option>' : '<option value="">All Dealers</option>'));
@@ -3703,8 +3855,16 @@
   }
 
   function updateDashboardCards(stats = {}) {
+    setDashboardKpiValue('dashTotalParts', wholeNumber(stats.totalUniqueScannedParts || 0));
+    const dashboardSystemDlc = Number(stats.systemStockValue || 0);
+    const dashboardPhysicalDlc = Number(stats.actualStockValueDLC || 0);
+    const dashboardDifferenceDlc = dashboardPhysicalDlc - dashboardSystemDlc;
+    setDashboardKpiValue('dashSystemStockDlc', `₹ ${money2(dashboardSystemDlc)}`);
+    setDashboardKpiValue('dashStockDifferenceDlc', `${dashboardDifferenceDlc < 0 ? '-' : '+'}₹ ${money2(Math.abs(dashboardDifferenceDlc))}`);
+    setText('dashStockDifferencePercent', dashboardSystemDlc > 0 ? `${dashboardDifferenceDlc >= 0 ? '+' : ''}${((dashboardDifferenceDlc / dashboardSystemDlc) * 100).toFixed(1)}% vs system stock` : 'No system stock uploaded');
     setDashboardKpiValue('dashToday', wholeNumber(stats.totalScannedToday || 0));
     setDashboardKpiValue('dashTotalScanQty', wholeNumber(stats.totalScannedQuantity || stats.totalQuantity || stats.partsScanned || stats.totalScanQty || 0));
+    setDashboardKpiValue('dashScanRows', wholeNumber(stats.totalScanRecords ?? stats.scanRows ?? 0));
     setDashboardKpiValue('dashStockValueDlc', `₹ ${money2(stats.actualStockValueDLC || stats.totalScannedValue || 0)}`);
     setDashboardKpiValue('dashboardPhysicalStockQty', wholeNumber(stats.physicalBinStockQty || 0));
     setDashboardKpiValue('dashboardFittedStockQty', wholeNumber(stats.fittedWorkshopQty || 0));
@@ -3724,7 +3884,7 @@
       completionRing.style.setProperty('--completion', `${completion}%`);
     }
     setDashboardKpiValue('auditLiveInventory', wholeNumber(stats.totalUniqueScannedParts || stats.totalScanRecords || 0));
-    setDashboardKpiValue('auditPending', wholeNumber(stats.pendingSyncCount || stats.pendingSync || 0));
+    // The audit legend is filled from the dealer reconciliation report, not sync queue counters.
     setDashboardKpiValue('auditFailed', wholeNumber(stats.failedCount || 0));
     setDashboardKpiValue('auditConnectedScanners', wholeNumber(stats.activeDevices || 0));
     setDashboardKpiValue('auditOfflineDevices', wholeNumber(stats.offlineDevices || 0));
@@ -3737,6 +3897,15 @@
     const scannedBar = $('#dashboardScannedValueBar');
     if (systemBar) systemBar.style.height = `${systemValue > 0 ? Math.max(4, Math.round((systemValue / chartMax) * 100)) : 0}%`;
     if (scannedBar) scannedBar.style.height = `${scannedValue > 0 ? Math.max(4, Math.round((scannedValue / chartMax) * 100)) : 0}%`;
+    const stockProgress = $('#dashboardStockProgress');
+    const valueCard = $('#dashboard .dashboard-value-card');
+    if (stockProgress && valueCard) {
+      const percent = systemValue > 0 ? Math.max(0, (scannedValue / systemValue) * 100) : null;
+      const stage = percent === null ? 'unavailable' : percent >= 100 ? 'complete' : percent >= 90 ? 'near' : percent >= 60 ? 'progress' : percent >= 30 ? 'started' : 'early';
+      valueCard.dataset.progressStage = stage;
+      stockProgress.textContent = percent === null ? 'No system stock' : `${Math.round(percent)}% scanned`;
+      stockProgress.title = percent === null ? 'Upload system stock to compare audit progress' : `${Math.round(percent)}% of system stock value scanned`;
+    }
     setDashboardKpiValue('dashboardDealerStockLineCount', wholeNumber(stats.dealerStockPartLines || stats.uploadedPartLineCount || 0));
     if (stats.activeDevices !== undefined) setHeaderDeviceStatus(Number(stats.activeDevices || 0));
   }
@@ -3975,7 +4144,7 @@
       table.querySelector('colgroup')?.remove();
       if (compact) {
         const columns = [['select', ''], ['row', '#'], ['time', 'Date & Time'], ['type', 'Type'], ['part-number', 'Part Number'], ['part-description', 'Description'], ['bin', 'Bin Location'], ['qty', 'Qty'], ['mrp', 'MRP (₹)'], ['dlc', 'DLC (₹)'], ['regdNo', 'Regd No'], ['jobCardNo', 'Job Card No'], ['device', 'Device'], ['action', 'Action']];
-        table.tHead.innerHTML = `<tr>${columns.map(([key, title]) => `<th data-col-key="${key}"${['time', 'type', 'part-number', 'part-description', 'bin', 'qty', 'mrp', 'dlc', 'device'].includes(key) ? ` data-sort-key="${key === 'part-number' ? 'partNumber' : key === 'part-description' ? 'partDescription' : key}"` : ''}>${key === 'select' ? '<input id="scanHistorySelectAll" type="checkbox" aria-label="Select all visible scans">' : title}</th>`).join('')}</tr>`;
+        table.tHead.innerHTML = `<tr>${columns.map(([key, title]) => `<th data-col-key="${key}"${['time', 'type', 'part-number', 'part-description', 'bin', 'qty', 'mrp', 'dlc', 'device'].includes(key) ? ` data-sort-key="${key === 'part-number' ? 'partNumber' : key === 'part-description' ? 'partDescription' : key}"` : ''}>${key === 'select' ? '<input id="scanHistorySelectAll" type="checkbox" aria-label="Select all matching scans">' : title}</th>`).join('')}</tr>`;
       } else {
         table.tHead.innerHTML = state.scanHistoryFullHeader;
       }
@@ -3992,8 +4161,23 @@
     const checkbox = $('#scanHistorySelectAll');
     if (!checkbox || checkbox.dataset.workspaceBound === 'true') return;
     checkbox.dataset.workspaceBound = 'true';
+    checkbox.checked = Boolean(state.scanHistorySelectAllMatching);
     checkbox.addEventListener('change', (event) => {
+      state.scanHistorySelectAllMatching = event.target.checked;
       $$('.scan-history-checkbox').forEach((box) => { box.checked = event.target.checked; });
+    });
+    const body = $('#scanHistoryRows');
+    if (!body || body.dataset.selectionBound === 'true') return;
+    body.dataset.selectionBound = 'true';
+    body.addEventListener('change', (event) => {
+      if (!event.target.matches('.scan-history-checkbox')) return;
+      // Once a row is manually changed, use the explicit visible selection.
+      // This prevents an unchecked row from being unexpectedly deleted.
+      if (state.scanHistorySelectAllMatching && !event.target.checked) {
+        state.scanHistorySelectAllMatching = false;
+        const selectAll = $('#scanHistorySelectAll');
+        if (selectAll) selectAll.checked = false;
+      }
     });
   }
 
@@ -4003,6 +4187,9 @@
     configureScanHistoryLayout();
     const rows = (Array.isArray(records) ? records : []).slice(0, isBarcodeWorkspaceActive() ? 10 : 500);
     body.innerHTML = rows.length ? rows.map((scan, index) => scanHistoryRow(scan, index)).join('') : `<tr><td colspan="${isBarcodeWorkspaceActive() ? 14 : 18}" class="muted">No scan history found</td></tr>`;
+    if (state.scanHistorySelectAllMatching) {
+      $$('.scan-history-checkbox', body).forEach((box) => { box.checked = true; });
+    }
     const table = body.closest('table');
     if (table) enhanceDataTable(table, scanHistoryLayoutStorageKey());
     const resetLayout = $('#scanHistoryResetLayout');
@@ -4532,13 +4719,219 @@
     refreshPartStockSummary(scan).catch(error => console.warn('[SCAN] part summary refresh failed', error.message));
     clearTimeout(state.scanHistoryRealtimeTimer);
     state.scanHistoryRealtimeTimer = setTimeout(() => loadScanHistory().catch((error) => console.warn('[SCAN] history refresh failed', error.message)), 80);
-    // Keep the dashboard snapshot stable until the user explicitly refreshes it.
+    queueDashboardRefresh(500);
   }
 
   function setDashboardLoading(loading) {
     const dashboard = $('#dashboard');
     if (dashboard) dashboard.setAttribute('aria-busy', loading ? 'true' : 'false');
     document.body.classList.toggle('app-booting', Boolean(loading));
+  }
+
+  let dashboardAnalysisCategories = null;
+  let dashboardAnalysisMode = 'quantity';
+
+  function dashboardReconciliationCategory(row = {}) {
+    const system = Number(row.dmsStock || row.systemQty || 0);
+    const physical = Number(row.actualStock ?? row.physicalStock ?? 0);
+    if (system > 0 && physical <= 0) return 'pending';
+    if (physical > system) return 'excess';
+    if (system > 0 && physical < system) return 'shortage';
+    if (system > 0 && physical === system) return 'matched';
+    return '';
+  }
+
+  function dashboardDrilldownLabel(category = '') {
+    return ({ matched: 'Matched', shortage: 'Shortage', excess: 'Excess', pending: 'Pending' })[category] || '';
+  }
+
+  function openDashboardReconciliationDrilldown(category = '') {
+    const label = dashboardDrilldownLabel(category);
+    if (!label || !reconciliationFunctionAllowed('recon-final-summary')) {
+      toast('Reconciliation report access is required.', 'error');
+      return;
+    }
+    const dealerCode = dashboardScopeDealerCode();
+    if (!dealerCode || dealerCode === '__NO_DEALER_SELECTED__') {
+      toast('Select a dealer before opening reconciliation details.', 'error');
+      return;
+    }
+    state.reconDashboardDrilldown = category;
+    const dealerSelect = $('#reconDealer');
+    if (dealerSelect) dealerSelect.value = dealerCode;
+    syncReconDealer(dealerCode);
+    const reconWasLoaded = state.reconLoaded;
+    openView('reconciliation');
+    if (reconWasLoaded) loadReconciliation({ drilldown: category }).catch((error) => toast(error.message, 'error'));
+  }
+
+  function renderDashboardAnalysis() {
+    const chart = $('#dashboardReconciliationBars');
+    const summary = $('#dashboardReconciliationSummary');
+    if (!chart || !summary) return;
+    chart.replaceChildren();
+    summary.replaceChildren();
+    if (!dashboardAnalysisCategories) return;
+    const categories = dashboardAnalysisCategories;
+    const measure = (item) => dashboardAnalysisMode === 'value' ? item.value : item.parts;
+    const max = Math.max(1, ...categories.map(measure));
+    categories.forEach((item) => {
+      const bar = document.createElement('button');
+      bar.type = 'button';
+      bar.className = `dashboard-analysis-category is-${item.key}`;
+      bar.dataset.reconciliationCategory = item.key;
+      bar.title = `Open ${item.label} reconciliation records`;
+      bar.setAttribute('aria-label', `Open ${item.label} reconciliation records`);
+      bar.addEventListener('click', () => openDashboardReconciliationDrilldown(item.key));
+      const value = document.createElement('strong');
+      value.textContent = dashboardAnalysisMode === 'value' ? `₹ ${money2(item.value)}` : wholeNumber(item.parts);
+      const track = document.createElement('span');
+      track.className = 'dashboard-analysis-column-track';
+      const fill = document.createElement('i');
+      fill.style.height = `${item.parts || item.value ? Math.max(5, Math.round(measure(item) / max * 100)) : 0}%`;
+      track.append(fill);
+      const label = document.createElement('b');
+      label.textContent = item.label;
+      bar.append(value, track, label);
+      chart.append(bar);
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `dashboard-analysis-summary-row is-${item.key}`;
+      row.dataset.reconciliationCategory = item.key;
+      row.title = `Open ${item.label} reconciliation records`;
+      row.setAttribute('aria-label', `Open ${item.label} reconciliation records`);
+      row.addEventListener('click', () => openDashboardReconciliationDrilldown(item.key));
+      const name = document.createElement('span');
+      name.textContent = item.label;
+      const detail = document.createElement('strong');
+      detail.textContent = `${wholeNumber(item.parts)} parts · ${wholeNumber(item.qty)} units`;
+      row.append(name, detail);
+      summary.append(row);
+    });
+    const quantityButton = $('#dashboardAnalysisQuantity');
+    const valueButton = $('#dashboardAnalysisValue');
+    if (quantityButton) quantityButton.setAttribute('aria-pressed', String(dashboardAnalysisMode === 'quantity'));
+    if (valueButton) valueButton.setAttribute('aria-pressed', String(dashboardAnalysisMode === 'value'));
+  }
+
+  function renderDashboardReconciliation(data) {
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    const status = $('#dashboardReconciliationStatus');
+    if (!rows.length || Number(data?.summary?.totalPartsUploaded || 0) <= 0) {
+      dashboardAnalysisCategories = null;
+      renderDashboardAnalysis();
+      if (status) status.textContent = 'No uploaded dealer stock for this dealer and audit.';
+      setDashboardKpiValue('dashOpenExceptions', '—');
+      ['auditMatched', 'auditShortage', 'auditExcess', 'auditPending'].forEach((id) => setText(id, '—'));
+      setText('dashboardCompletionPercent', '—');
+      const emptyRing = $('#dashboardCompletionRing');
+      if (emptyRing) { emptyRing.style.setProperty('--completion', '0%'); emptyRing.setAttribute('aria-valuenow', '0'); }
+      return;
+    }
+    const categories = [
+      { key: 'matched', label: 'Matched', parts: 0, qty: 0, value: 0 },
+      { key: 'shortage', label: 'Shortage', parts: 0, qty: 0, value: 0 },
+      { key: 'excess', label: 'Excess', parts: 0, qty: 0, value: 0 },
+      { key: 'pending', label: 'Pending', parts: 0, qty: 0, value: 0 }
+    ];
+    rows.forEach((row) => {
+      const system = Number(row.dmsStock || 0);
+      const physical = Number(row.actualStock || 0);
+      if (system <= 0 && physical <= 0) return;
+      const key = dashboardReconciliationCategory(row);
+      const item = categories.find((category) => category.key === key);
+      item.parts += 1;
+      item.qty += key === 'shortage' || key === 'pending' ? Math.max(0, system - physical) : key === 'excess' ? Math.max(0, physical - system) : physical;
+      const dlc = Number(row.dlc ?? row.dlp ?? 0);
+      item.value += key === 'shortage' || key === 'pending' ? Number(row.shortageValue ?? (Math.max(0, system - physical) * dlc)) : key === 'excess' ? Number(row.excessValue ?? (Math.max(0, physical - system) * dlc)) : Number(row.actualStockValue ?? (physical * dlc));
+    });
+    dashboardAnalysisCategories = categories;
+    renderDashboardAnalysis();
+    const total = categories.reduce((sum, item) => sum + item.parts, 0);
+    const pending = categories.find((item) => item.key === 'pending')?.parts || 0;
+    const completed = Math.max(0, total - pending);
+    const completion = total ? completed / total * 100 : 0;
+    const ring = $('#dashboardCompletionRing');
+    if (ring) { ring.style.setProperty('--completion', `${completion}%`); ring.setAttribute('aria-valuenow', String(Math.round(completion))); }
+    setText('dashboardCompletionPercent', `${Math.round(completion)}%`);
+    categories.forEach((item) => setText(`audit${item.key[0].toUpperCase()}${item.key.slice(1)}`, wholeNumber(item.parts)));
+    setDashboardKpiValue('dashOpenExceptions', wholeNumber(categories[1].parts + categories[2].parts));
+    if (status) status.textContent = `${wholeNumber(total)} part lines compared with the uploaded dealer stock. Select a category to open its records.`;
+  }
+
+  function renderDashboardEntrySources(data) {
+    const root = $('#dashboardEntrySourceDistribution');
+    if (!root) return;
+    root.replaceChildren();
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    if (!rows.length || Number(data.totalRows || rows.length) > rows.length) {
+      root.textContent = rows.length ? 'Source totals unavailable: scan register exceeds the requested page.' : 'No scan entries in this audit.';
+      return;
+    }
+    const counts = { Barcode: 0, Manual: 0, Excel: 0, OCR: 0, Others: 0 };
+    rows.forEach((row) => {
+      const source = String(row.scanSourceLabel || row.entrySource || row.source || row.entryMode || row.scanSource || '').toLowerCase();
+      const bucket = /ocr|handwrit/.test(source) ? 'OCR' : /excel|upload/.test(source) ? 'Excel' : /manual/.test(source) ? 'Manual' : /barcode|qr|scan/.test(source) ? 'Barcode' : 'Others';
+      counts[bucket] += 1;
+    });
+    const total = rows.length;
+    Object.entries(counts).filter(([key, count]) => key !== 'OCR' || count > 0).forEach(([label, count]) => {
+      const row = document.createElement('div');
+      const name = document.createElement('strong'); name.textContent = label;
+      const track = document.createElement('span'); track.className = 'dashboard-distribution-track';
+      const fill = document.createElement('i'); fill.style.width = `${Math.round(count / total * 100)}%`; track.append(fill);
+      const value = document.createElement('em'); value.textContent = `${Math.round(count / total * 100)}%`;
+      row.append(name, track, value); root.append(row);
+    });
+  }
+
+  async function loadDashboardStageOneDetails(requestId, controller) {
+    const dealerCode = dashboardScopeDealerCode();
+    if (!dealerCode || dealerCode === '__NO_DEALER_SELECTED__') {
+      setText('dashboardReconciliationStatus', 'Select a dealer to see reconciliation.');
+      setText('dashboardEntrySourceDistribution', 'Select a dealer to see entry sources.');
+      setDashboardKpiValue('dashActiveBins', '—');
+      return;
+    }
+    const query = dashboardQueryString();
+    const scope = new URLSearchParams(query);
+    scope.delete('range');
+    const scopedQuery = scope.toString();
+    const loadReconciliation = api(`/api/reconciliation/report?${scopedQuery}`, { signal: controller.signal, timeoutMs: 12000 });
+    const loadBins = api(`/api/bin-transfer/source-bins?${scopedQuery}`, { signal: controller.signal, timeoutMs: 9000 });
+    const loadSources = (async () => {
+      const first = await api(`/api/reports/scan-register?${scopedQuery}&scanStatus=Accepted&limit=500&page=1`, { signal: controller.signal, timeoutMs: 12000 });
+      const totalRows = Number(first.totalRows || first.rows?.length || 0);
+      const pages = Math.ceil(totalRows / 500);
+      if (pages > 20) return { rows: first.rows, totalRows };
+      const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, index) => api(`/api/reports/scan-register?${scopedQuery}&scanStatus=Accepted&limit=500&page=${index + 2}`, { signal: controller.signal, timeoutMs: 12000 })));
+      return { rows: [...(first.rows || []), ...rest.flatMap((page) => page.rows || [])], totalRows };
+    })();
+    const [recon, bins, sources] = await Promise.allSettled([loadReconciliation, loadBins, loadSources]);
+    if (controller.signal.aborted || state.dashboardLoadRequestId !== requestId) return;
+    const responseDealer = cleanDealerCode(recon.status === 'fulfilled' ? recon.value?.scope?.dealerCode : '');
+    if (recon.status === 'fulfilled' && recon.value?.success !== false && responseDealer === cleanDealerCode(dealerCode)) renderDashboardReconciliation(recon.value);
+    else {
+      dashboardAnalysisCategories = null; renderDashboardAnalysis();
+      setText('dashboardReconciliationStatus', 'Reconciliation details unavailable for this account or audit.');
+      setDashboardKpiValue('dashOpenExceptions', '—');
+      ['auditMatched', 'auditShortage', 'auditExcess', 'auditPending'].forEach((id) => setText(id, '—'));
+      setText('dashboardCompletionPercent', '—');
+    }
+    if (bins.status === 'fulfilled' && bins.value?.success !== false) {
+      const binList = bins.value.fromBins || bins.value.bins || [];
+      setDashboardKpiValue('dashActiveBins', wholeNumber(Array.isArray(binList) ? binList.length : 0));
+    } else setDashboardKpiValue('dashActiveBins', '—');
+    if (sources.status === 'fulfilled' && sources.value?.success !== false && (sources.value.rows || []).every((row) => !row.dealerCode || cleanDealerCode(row.dealerCode) === cleanDealerCode(dealerCode))) renderDashboardEntrySources(sources.value);
+    else setText('dashboardEntrySourceDistribution', 'Entry-source totals unavailable for this account or audit.');
+  }
+
+  function resetDashboardStageOneLoading() {
+    dashboardAnalysisCategories = null;
+    renderDashboardAnalysis();
+    setText('dashboardReconciliationStatus', 'Loading reconciliation…');
+    setText('dashboardEntrySourceDistribution', 'Loading entry sources…');
+    setDashboardKpiValue('dashActiveBins', '—');
   }
 
   async function loadDashboard(options = {}) {
@@ -4558,6 +4951,7 @@
     let dashboardSucceeded = false;
     setDashboardRefreshState(true);
     updateDashboardScopeSummary();
+    if (typeof resetDashboardStageOneLoading === 'function') resetDashboardStageOneLoading();
     if (!state.dashboardLoaded) setDashboardLoading(true);
     state.dashboardLoadPromise = (async () => {
       try {
@@ -4652,6 +5046,8 @@
             renderScanStream([]);
           }
         }
+        if (state.dashboardLoadRequestId !== requestId) return null;
+        if (typeof loadDashboardStageOneDetails === 'function') await loadDashboardStageOneDetails(requestId, controller);
         if (state.dashboardLoadRequestId !== requestId) return null;
         state.dashboardLoaded = true;
         state.dashboardLastLoadedAt = Date.now();
@@ -4871,7 +5267,11 @@
     const message = $('#scanEditMessage');
     if (message) {
       message.className = 'form-message';
-      message.textContent = scanType === 'FITTED' ? 'Fitted rows remain assigned to the vehicle.' : '';
+      message.textContent = scanType === 'FITTED'
+        ? 'Fitted rows remain assigned to the vehicle.'
+        : scanType === 'INWARD' && focusField === 'quantity'
+          ? 'Enter the corrected quantity and select a reason. The change is saved with a full audit record.'
+          : '';
     }
     $('#scanEditModal')?.classList.remove('hidden');
     setTimeout(() => form.elements[focusField]?.focus(), 0);
@@ -5071,7 +5471,7 @@
   function fillPart(form, part) {
     const partInput = $('.partSuggestInput', form);
     if (partInput) partInput.value = part.partNumber || part.partNo || '';
-    ['partName', 'bin', 'mrp', 'dlc', 'category'].forEach((key) => {
+    ['partName', 'bin', 'mrp', 'dlc', 'moq', 'category'].forEach((key) => {
       if (key === 'bin') return; // A master suggestion never selects an inventory source bin.
       const node = `[data-fill="${key}"]`;
       const input = $(node, form) || $(`[name="${key}"]`, form);
@@ -5084,6 +5484,59 @@
     });
   }
 
+  function manualMoqValue(value) {
+    const number = Number(String(value ?? '').replace(/,/g, '').trim());
+    return Number.isInteger(number) && number > 0 ? number : 1;
+  }
+
+  function updateBarcodeManualPartWidth(form = $('#barcodeScanForm')) {
+    const row = form?.closest('.barcode-manual-panel')?.querySelector('.barcode-manual-fields');
+    if (!row) return;
+    const partNumber = normalizePartText(form.elements.part?.value || '');
+    row.classList.toggle('has-long-part-number', partNumber.length > 12);
+  }
+
+  function clearBarcodeManualPartMaster(form) {
+    ['partName', 'category', 'mrp', 'dlc', 'moq'].forEach((name) => {
+      if (form?.elements[name]) form.elements[name].value = '';
+    });
+    if (form) form.dataset.moqPart = '';
+  }
+
+  function applyBarcodeManualPartMaster(form, master, partNumber, requestId) {
+    if (!form || requestId !== state.barcodeManualMoqLookupRequestId
+      || normalizePartText(form.elements.part?.value || '') !== partNumber) return false;
+    if (!master) {
+      clearBarcodeManualPartMaster(form);
+      return false;
+    }
+    fillPart(form, { ...master, partNumber, partNo: partNumber, partName: master.partDescription || master.partName || '' });
+    const moq = manualMoqValue(master.moq);
+    form.elements.moq.value = String(moq);
+    if (form.dataset.manualQuantityPart !== partNumber) form.elements.qty.value = String(moq);
+    form.dataset.moqPart = partNumber;
+    return true;
+  }
+
+  function scheduleBarcodeManualMoqLookup() {
+    const form = $('#barcodeScanForm');
+    if (!form) return;
+    const partNumber = normalizePartText(form.elements.part?.value || '');
+    const requestId = ++state.barcodeManualMoqLookupRequestId;
+    clearTimeout(state.barcodeManualMoqLookupTimer);
+    if (!validPartText(partNumber)) return;
+    state.barcodeManualMoqLookupTimer = setTimeout(async () => {
+      try {
+        const master = await validatePartAgainstMaster(partNumber, cleanDealerCode(form.elements.dealerCode?.value || currentDealerCode()));
+        applyBarcodeManualPartMaster(form, master, partNumber, requestId);
+      } catch (_) {
+        // A failed lookup must not display a stale MOQ from a previous part.
+        if (requestId === state.barcodeManualMoqLookupRequestId
+          && normalizePartText(form.elements.part?.value || '') === partNumber) clearBarcodeManualPartMaster(form);
+      }
+    }, 180);
+  }
+
   function bindSuggestions() {
     const bindFields = () => {
       $$('input[name="part"], input[name="partNumber"], #binTransferPartSearch, #validatorMapPartNumber, #binLabelPartSearch, #excelEditPart').forEach((input) => {
@@ -5091,10 +5544,11 @@
         const form = input.form || input.closest('form');
         const dealer = () => cleanDealerCode(input.id === 'excelEditPart' ? input.closest('dialog')?.dataset.dealerCode : form?.elements.dealerCode?.value || currentDealerCode() || activeDealerId());
         const scanEntrySearch = Boolean(input.id === 'excelEditPart' || input.classList.contains('partSuggestInput') || input.closest('#scanHistoryFilters'));
+        const suggestionEndpoint = input.closest('#partSearchForm, #partEntryForm') ? '/api/master/suggestions' : '/api/parts/suggestions';
         window.SmartPartSearch.bind(input, {
           getScope: () => `${state.token || ''}|${dealer()}|${input.id === 'excelEditPart' ? input.closest('dialog')?.dataset.batchId || '' : ''}`,
           isEnabled: () => Boolean(state.token),
-          fetchSuggestions: (q, options) => api(`/api/parts/suggestions?${new URLSearchParams({ q, dealerCode: dealer(), limit: scanEntrySearch ? '5' : '10' })}`, { ...options, timeoutMs: 5000 }),
+          fetchSuggestions: (q, options) => api(`${suggestionEndpoint}?${new URLSearchParams({ q, dealerCode: dealer(), limit: scanEntrySearch ? '5' : '10' })}`, { ...options, timeoutMs: 5000 }),
           ...(scanEntrySearch ? {
             maxResults: 5,
             displayPrice: false,
@@ -5107,6 +5561,7 @@
           onSelect: (part) => {
             if (input.classList.contains('partSuggestInput')) {
               fillPart(form, { ...part, partName: part.partDescription, partNo: part.partNumber });
+              if (input.id === 'barcodePartNumber') scheduleBarcodeManualMoqLookup();
             }
             if (input.closest('#scanHistoryFilters')) {
               state.scanHistoryPage = 1;
@@ -5337,6 +5792,19 @@
     }
   }
 
+  function showFirstReceipt(firstReceipt) {
+    const notice = $('#firstReceiptNotice');
+    if (!notice) return;
+    notice.hidden = !firstReceipt?.firstRecorded;
+    if (!firstReceipt?.firstRecorded) return;
+    setText('firstReceiptDetail', `${firstReceipt.partNumber} has no earlier recorded inward transaction for this dealer.`);
+    setText('firstReceiptReconciliation', firstReceipt.reconciliationStatus === 'Not Found'
+      ? 'Not Found in Reconciliation. This may be an old part missing from the uploaded file; verify before confirming.'
+      : firstReceipt.reconciliationStatus === 'Found'
+        ? 'Found in Reconciliation.'
+        : 'Reconciliation has not been uploaded for this audit. Identification is not yet checked.');
+  }
+
   async function submitScan(form, options = {}) {
     const payload = options.payload || formObject(form);
     const isBarcodeForm = form.id === 'barcodeScanForm';
@@ -5528,6 +5996,7 @@
         }));
       }
       if (data.partSummary && cleanDealerCode(data.scan?.dealerCode || '') === scanStockDealerCode()) renderPartStockSummary(data.partSummary);
+      showFirstReceipt(data.firstReceipt);
       if (data && data.scan) {
         // Handle successful save
         const savedScan = data.scan || {};
@@ -5655,6 +6124,7 @@
           throw retryError;
         }
         if (retryData.partSummary && cleanDealerCode(retryData.scan?.dealerCode || '') === scanStockDealerCode()) renderPartStockSummary(retryData.partSummary);
+        showFirstReceipt(retryData.firstReceipt);
         if (retryData && retryData.scan) {
           const savedScan = retryData.scan || {};
           addSyncLog({
@@ -6179,6 +6649,13 @@
 
   function applyReportFilterVisibility(reportType = activeReportType()) {
     const selected = selectedReportFilterKeys(reportType);
+    const historicalOption = $('#reportFilters [name="comparisonScope"] option[value="historical"]');
+    if (historicalOption) {
+      const superAdmin = normalizeUiRole(state.user?.role) === 'super_admin';
+      historicalOption.hidden = !superAdmin;
+      historicalOption.disabled = !superAdmin;
+      if (!superAdmin && historicalOption.selected) historicalOption.parentElement.value = 'current';
+    }
     $$('[data-report-filter-key]', $('#reportFilters')).forEach((node) => {
       const key = node.dataset.reportFilterKey;
       const visible = selected.has(key);
@@ -6323,6 +6800,67 @@
       state.smartBinSettingsSaving = false;
       renderSmartBinSettingsUi();
     }
+  }
+
+  function normalizeAuthSessionSettings(value = {}) {
+    const heartbeatIntervalSeconds = Math.max(5, Math.min(60, Number.parseInt(value.heartbeatIntervalSeconds, 10) || 15));
+    const minimumTimeout = Math.max(30, heartbeatIntervalSeconds * 2);
+    return {
+      automaticRecoveryEnabled: value.automaticRecoveryEnabled !== false,
+      heartbeatIntervalSeconds,
+      sessionExpiryTimeoutSeconds: Math.max(minimumTimeout, Math.min(3600, Number.parseInt(value.sessionExpiryTimeoutSeconds, 10) || 60)),
+      activityMonitoringEnabled: value.activityMonitoringEnabled !== false
+    };
+  }
+
+  function renderAuthSessionSettings() {
+    const settings = state.sessionSettings;
+    const enabled = $('#sessionRecoveryEnabled');
+    const heartbeat = $('#sessionHeartbeatInterval');
+    const timeout = $('#sessionExpiryTimeout');
+    const monitoring = $('#sessionActivityMonitoring');
+    const status = $('#sessionSettingsStatus');
+    if (enabled) enabled.checked = settings.automaticRecoveryEnabled;
+    if (heartbeat) heartbeat.value = String(settings.heartbeatIntervalSeconds);
+    if (timeout) timeout.value = String(settings.sessionExpiryTimeoutSeconds);
+    if (monitoring) monitoring.checked = settings.activityMonitoringEnabled;
+    if (status) {
+      status.textContent = `${settings.automaticRecoveryEnabled ? 'Automatic recovery enabled' : 'Automatic recovery disabled'} · ${settings.heartbeatIntervalSeconds} second heartbeat · ${settings.sessionExpiryTimeoutSeconds} second timeout`;
+    }
+  }
+
+  async function loadAuthSessionSettings(options = {}) {
+    if (normalizeUiRole(state.user?.role) !== 'super_admin') return state.sessionSettings;
+    if (!options.force && state.sessionSettingsLoaded) {
+      renderAuthSessionSettings();
+      return state.sessionSettings;
+    }
+    const data = await api('/api/settings/auth-session');
+    state.sessionSettings = normalizeAuthSessionSettings(data);
+    state.sessionSettingsLoaded = true;
+    renderAuthSessionSettings();
+    return state.sessionSettings;
+  }
+
+  async function saveAuthSessionSettings() {
+    if (normalizeUiRole(state.user?.role) !== 'super_admin') return state.sessionSettings;
+    const payload = normalizeAuthSessionSettings({
+      automaticRecoveryEnabled: $('#sessionRecoveryEnabled')?.checked,
+      heartbeatIntervalSeconds: $('#sessionHeartbeatInterval')?.value,
+      sessionExpiryTimeoutSeconds: $('#sessionExpiryTimeout')?.value,
+      activityMonitoringEnabled: $('#sessionActivityMonitoring')?.checked
+    });
+    const data = await api('/api/settings/auth-session', { method: 'POST', body: payload });
+    state.sessionSettings = normalizeAuthSessionSettings(data);
+    state.sessionSettingsLoaded = true;
+    renderAuthSessionSettings();
+    if (state.sessionSettings.activityMonitoringEnabled) {
+      startAuthSessionHeartbeat(state.sessionSettings.heartbeatIntervalSeconds);
+    } else {
+      stopAuthSessionHeartbeat();
+    }
+    toast('Session recovery settings saved');
+    return state.sessionSettings;
   }
 
   function smartBinPromptNodes() {
@@ -6506,14 +7044,56 @@
 
   function saveReportColumnSettings(reportType, selectedColumns) {
     const settings = readReportColumnSettings();
-    if (Array.isArray(selectedColumns)) settings[reportType] = selectedColumns.filter(Boolean);
+    if (Array.isArray(selectedColumns)) settings[reportType] = Array.from(new Set(selectedColumns.filter(Boolean)));
     else delete settings[reportType];
     localStorage.setItem(REPORT_COLUMN_SETTINGS_KEY, JSON.stringify(settings));
   }
 
+  function saveVisibleReportColumnsFromSettings() {
+    const boxes = $$('#reportColumnSettingsList input[type="checkbox"]');
+    // Filter settings can be saved before a report has been loaded, when no
+    // column list exists yet.
+    if (!boxes.length) return true;
+    const selected = boxes.filter((box) => box.checked).map((box) => box.value);
+    if (!selected.length) {
+      toast('Select at least one report field', 'error');
+      return false;
+    }
+    saveReportColumnSettings(activeReportType(), selected);
+    // Re-render from the stored selection, not only the open modal state, so
+    // the same columns stay hidden after a report reload or browser restart.
+    rerenderCurrentReportTable();
+    return true;
+  }
+
   function savedReportColumnKeys(reportType = activeReportType()) {
-    const keys = readReportColumnSettings()[reportType];
-    return Array.isArray(keys) && keys.length ? keys : null;
+    if (reportType === 'partwise-inventory-audit' && localStorage.getItem('dakshPartInventoryFormatV4') !== 'done') {
+      saveReportColumnSettings(reportType, null);
+      localStorage.setItem('dakshPartInventoryFormatV4', 'done');
+    }
+    const settings = readReportColumnSettings();
+    const keys = settings[reportType];
+    if (!Array.isArray(keys) || !keys.length) return null;
+
+    // Existing users can have a saved layout created before the permanent
+    // historical-inward columns existed. Add them once, then respect every
+    // later user choice (including explicitly hiding either column).
+    if (reportType === 'partwise-inventory-audit') {
+      const migrationKey = 'daksh_partwise_historical_inward_columns_v1';
+      if (localStorage.getItem(migrationKey) !== 'done') {
+        const required = ['actualInwardScannedQty', 'actualInwardScannedDlcValue'];
+        const merged = [...keys];
+        const inwardIndex = merged.indexOf('inwardQty');
+        required.slice().reverse().forEach((key) => {
+          if (!merged.includes(key)) merged.splice(inwardIndex >= 0 ? inwardIndex + 1 : merged.length, 0, key);
+        });
+        settings[reportType] = merged;
+        localStorage.setItem(REPORT_COLUMN_SETTINGS_KEY, JSON.stringify(settings));
+        localStorage.setItem(migrationKey, 'done');
+        return merged;
+      }
+    }
+    return keys;
   }
 
   function baseReportColumns(columns, rows) {
@@ -6663,6 +7243,9 @@
       entryMode: reportFilterValue(formData.entryMode),
       entryChannel: reportFilterValue(formData.entryChannel),
       entrySource: reportFilterValue(formData.entrySource),
+      verificationStatus: reportFilterValue(formData.verificationStatus),
+      comparisonScope: reportFilterValue(formData.comparisonScope),
+      newPartSource: reportFilterValue(formData.newPartSource),
       action: reportFilterValue(formData.action),
       status: reportFilterValue(formData.status),
       varianceType: reportFilterValue(formData.varianceType),
@@ -6726,6 +7309,16 @@
   function renderMovementWiseStockSummary(summary = {}, reportType = activeReportType()) {
     const panel = $('#movementWiseStockSummary');
     if (!panel) return;
+    if (reportType === 'new-part-identification') {
+      panel.innerHTML = [
+        ['Potential New Parts', wholeNumber(summary.potentialNewParts || 0)],
+        ['Pending Verification', wholeNumber(summary.pendingVerification || 0)],
+        ['Not Yet Checked', wholeNumber(summary.notYetChecked || 0)],
+        ['Potential Inward Qty', wholeNumber(summary.potentialNewQuantity || 0)]
+      ].map(([label, value]) => `<div class="metric mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+      panel.hidden = false;
+      return;
+    }
     if (reportType === 'local-parts') {
       const cards = [
         ['Total Entries', wholeNumber(movementWiseSummaryValue(summary, ['totalRows']))],
@@ -6899,10 +7492,18 @@
     }
   }
 
-  function queueDashboardRefresh() {
-    // Dashboard data is refreshed on initial open and by the explicit Refresh button only.
+  function queueDashboardRefresh(delay = 450) {
+    // Batch rapid APK scans into one dashboard request while keeping every
+    // open browser screen current without an operator clicking Refresh.
     clearTimeout(state.dashboardRefreshTimer);
-    state.dashboardRefreshTimer = null;
+    state.dashboardRefreshTimer = setTimeout(() => {
+      state.dashboardRefreshTimer = null;
+      if (!$('#dashboard')?.classList.contains('active')) {
+        state.dashboardLoaded = false;
+        return;
+      }
+      loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
+    }, Math.max(100, Number(delay) || 450));
   }
 
   function setScanFormSubmitting(form, submitting) {
@@ -6961,10 +7562,12 @@
     if ($('#reportPrint')) $('#reportPrint').disabled = !state.reportLoaded || state.reportLoading;
     if ($('#reportEmail')) $('#reportEmail').disabled = isCsvReport || blocksPdfEmail || !state.reportLoaded || state.reportLoading;
     if (auditPackButton) {
-      auditPackButton.disabled = !auditPackDealerCode || state.auditPackInProgress;
+      const hasPermittedReports = normalizeUiRole(state.user?.role) !== 'mobile_user' && auditPackPermittedReportKeys().size > 0;
+      auditPackButton.classList.toggle('hidden', !hasPermittedReports);
+      auditPackButton.disabled = !auditPackDealerCode || !hasPermittedReports || state.auditPackInProgress;
       auditPackButton.title = state.auditPackInProgress
         ? 'Generating audit pack...'
-        : (auditPackDealerCode ? 'Download the complete audit pack workbook' : 'Select a dealer code first');
+        : (auditPackDealerCode ? 'Download selected permitted reports' : 'Select a dealer code first');
     }
     updateAuditPackGenerateButton();
   }
@@ -7001,7 +7604,8 @@
       : Object.entries(settings)
         .filter(([key, value]) => AUDIT_PACK_EXTRA_KEYS.has(key) && (value === true || value === 'true' || value === 1 || value === '1'))
         .map(([key]) => key);
-    const reports = Array.from(new Set(selectedReports.filter((key) => AUDIT_PACK_REPORT_KEYS.has(key))));
+    const permitted = auditPackPermittedReportKeys();
+    const reports = Array.from(new Set(selectedReports.filter((key) => permitted.has(key))));
     const extras = Array.from(new Set(selectedExtras.filter((key) => AUDIT_PACK_EXTRA_KEYS.has(key))));
     return { reports, extras };
   }
@@ -7073,7 +7677,8 @@
   }
 
   function auditPackGroupedReports(searchTerm = '') {
-    const lookup = new Map(AUDIT_PACK_REPORTS.map((item) => [item.key, item]));
+    const permitted = auditPackPermittedReportKeys();
+    const lookup = new Map(AUDIT_PACK_REPORTS.filter((item) => permitted.has(item.key)).map((item) => [item.key, item]));
     return AUDIT_PACK_REPORT_GROUPS.map((group) => {
       const items = group.keys
         .map((key) => lookup.get(key))
@@ -7110,10 +7715,10 @@
     if (!button) return;
     const settings = state.auditPackSettings || defaultAuditPackSettings();
     const dealerCode = auditPackDealerCode();
-    button.disabled = state.auditPackInProgress || !dealerCode;
+    button.disabled = state.auditPackInProgress || !dealerCode || !settings.reports.length;
     button.title = state.auditPackInProgress
       ? 'Generating audit pack...'
-      : (!dealerCode ? 'Select a dealer code first' : 'Generate the complete audit pack workbook');
+      : (!dealerCode ? 'Select a dealer code first' : !settings.reports.length ? 'Select at least one permitted report' : 'Generate the audit pack workbook');
   }
 
   function renderAuditPackModal(searchTerm = null) {
@@ -7147,13 +7752,20 @@
       }
     }
     if (extraGrid) {
-      extraGrid.innerHTML = AUDIT_PACK_EXTRA_OPTIONS.map((item) => `
+      extraGrid.innerHTML = normalizeUiRole(state.user?.role) !== 'super_admin' ? '' : AUDIT_PACK_EXTRA_OPTIONS.map((item) => `
         <label class="audit-pack-option audit-pack-option-soft">
           <input type="checkbox" value="${escapeHtml(item.key)}" ${extraSet.has(item.key) ? 'checked' : ''}>
           <span>${escapeHtml(item.label)}</span>
         </label>
       `).join('');
     }
+    const isSuperAdmin = normalizeUiRole(state.user?.role) === 'super_admin';
+    const optionalSection = $('#completeAuditPackOptionalSection');
+    if (optionalSection) optionalSection.classList.toggle('hidden', !isSuperAdmin);
+    const help = $('#completeAuditPackHelp');
+    if (help) help.textContent = isSuperAdmin
+      ? 'Choose report sheets to bundle into one Excel workbook. Audit Summary is included.'
+      : 'Only reports permitted for viewing and Excel export are listed. The workbook contains only the reports you select.';
     updateAuditPackSelectedCount(settings.reports.length);
     updateAuditPackGenerateButton();
   }
@@ -7280,15 +7892,15 @@
     const settings = syncAuditPackSettingsFromDom();
     delete payload.reportType;
     payload.dealerCode = auditPackDealerCode();
-    // Keep the pack dealer-wide unless the user explicitly chose audit/date
-    // filters; an empty filter should match individual dealer-wide reports.
+    // Keep the audit empty unless the user selected one. The server resolves
+    // it to the dealer's active audit, matching standalone report exports.
     payload.auditId = String(payload.auditId || '').trim();
     payload.fromDate = String(payload.fromDate || '').trim();
     payload.toDate = String(payload.toDate || '').trim();
-    payload.includeSummary = true;
+    payload.includeSummary = normalizeUiRole(state.user?.role) === 'super_admin';
     payload.reports = settings.reports;
     AUDIT_PACK_EXTRA_OPTIONS.forEach((item) => {
-      payload[item.key] = settings.extras.includes(item.key);
+      payload[item.key] = normalizeUiRole(state.user?.role) === 'super_admin' && settings.extras.includes(item.key);
     });
     return payload;
   }
@@ -7626,6 +8238,17 @@
   }
 
   function reportCellContent(column, row, displayValue) {
+    if (activeReportType() === 'partwise-inventory-audit') {
+      if (column.key === 'transactionHistory') return `<button class="btn light" type="button" data-part-transaction-history="${escapeHtml(row.partNumber)}">View History</button>`;
+      if (column.key === 'auditCountAction') return `<button class="btn light" type="button" data-record-audit-count="${escapeHtml(row.partNumber)}">Record Count</button>`;
+      if (column.key === 'auditCountedQty') return `<span>${row[column.key] == null ? 'Not counted' : escapeHtml(displayValue)}</span> <button class="btn light" type="button" data-record-audit-count="${escapeHtml(row.partNumber)}">Record Count</button>`;
+      if (['outwardAfterCountQty', 'fittedAfterCountQty', 'auditCountDlc', 'auditCountedValueDlc'].includes(column.key) && row[column.key] == null) return '<span class="muted">Not counted</span>';
+    }
+    if (activeReportType() === 'new-part-identification' && column.key === 'history') return `<button class="btn light" type="button" data-new-part-history="${escapeHtml(row.partNumber)}">View History</button>`;
+    if (activeReportType() === 'new-part-identification' && column.key === 'verificationAction') {
+      const permitted = normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['report:new-part-identification']?.approve === true;
+      return permitted && row.reconciliationStatus === 'Not Found' ? `<button class="btn light" type="button" data-new-part-verify="${escapeHtml(row.partNumber)}" data-decision="CONFIRMED">Confirm</button> <button class="btn light" type="button" data-new-part-verify="${escapeHtml(row.partNumber)}" data-decision="REJECTED">Reject</button>` : '';
+    }
     const href = reportCellHref(column, row, displayValue);
     const className = `table-link ${isPartNumberColumn(column.key || '') ? 'part-link' : ''}`.trim();
     return href ? enterpriseLink(displayValue, href, { className, label: `Open ${column.header || column.key || 'record'} ${displayValue} in a new tab` }) : escapeHtml(displayValue);
@@ -7669,10 +8292,12 @@
 
   function reportColumnClass(column, index) {
     const key = reportColumnKey(column, index);
-    if (isNumericReportColumn(key)) return 'numeric-header';
-    if (isDescriptionReportColumn(key)) return 'description-header';
-    if (isPartNumberColumn(key)) return 'part-header';
-    return '';
+    return [
+      isNumericReportColumn(key) ? 'numeric-header' : '',
+      isCurrentPhysicalReportColumn(column) ? 'current-physical-header' : '',
+      isDescriptionReportColumn(key) ? 'description-header' : '',
+      isPartNumberColumn(key) ? 'part-header' : ''
+    ].filter(Boolean).join(' ');
   }
 
   function activeReportSort(reportType = activeReportType()) {
@@ -7734,10 +8359,19 @@
     const isNumber = typeof value === 'number' || (isNumericReportColumn(key) && value !== '' && value !== null && !Number.isNaN(Number(value)));
     return [
       isNumber ? 'numeric-cell number-cell' : '',
+      isCurrentPhysicalReportColumn(column) ? 'current-physical-cell' : '',
+      ['actualInwardScannedQty', 'actualInwardScannedDlcValue'].includes(key) ? 'historical-inward-cell' : '',
       isDescriptionReportColumn(key) ? 'description-cell' : '',
       isPartNumberColumn(key) ? 'part-cell' : '',
       key.toLowerCase().includes('raw') ? 'raw-cell' : ''
     ].filter(Boolean).join(' ');
+  }
+
+  function isCurrentPhysicalReportColumn(column = {}) {
+    const key = String(column.key || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const header = String(column.header || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return ['currentphysicalqty', 'currentphysicalquantity', 'currentphysicalstockvaluedlc'].includes(key)
+      || /^current physical (qty|quantity|value \(dlc\))$/i.test(header);
   }
 
   function isDateReportColumn(key) {
@@ -7775,7 +8409,8 @@
       const direction = isSorted ? (sort.direction === 'desc' ? 'descending' : 'ascending') : 'none';
       const sortLabel = isSorted ? (sort.direction === 'desc' ? 'Sorted high to low' : 'Sorted low to high') : 'Not sorted';
       const sortStateClass = isSorted ? `is-${sort.direction}` : 'is-none';
-      return `<th class="${reportColumnClass(column, index)} ${isSorted ? `sorted-${escapeHtml(sort.direction)}` : ''}" draggable="true" data-col-index="${index}" data-col-key="${escapeHtml(key)}" aria-sort="${escapeHtml(direction)}" style="width:${width}px;text-align:left"><button type="button" class="report-sort-button" title="Sort ${escapeHtml(column.header)}" aria-label="Sort ${escapeHtml(column.header)}" style="justify-content:flex-start;text-align:left"><span class="report-th-content" style="text-align:left">${escapeHtml(column.header)}</span><span class="report-sort-indicator ${escapeHtml(sortStateClass)}" aria-hidden="true"><span class="report-sort-caret report-sort-up"></span><span class="report-sort-caret report-sort-down"></span></span><span class="sr-only">${escapeHtml(sortLabel)}</span></button><span class="report-col-resize" role="separator" aria-label="Resize column. Double click to auto fit."></span></th>`;
+      const historicalInward = ['actualInwardScannedQty', 'actualInwardScannedDlcValue'].includes(key) ? 'historical-inward-header' : '';
+      return `<th class="${reportColumnClass(column, index)} ${historicalInward} ${isSorted ? `sorted-${escapeHtml(sort.direction)}` : ''}" draggable="true" data-col-index="${index}" data-col-key="${escapeHtml(key)}" aria-sort="${escapeHtml(direction)}" style="width:${width}px;text-align:left"><button type="button" class="report-sort-button" title="Sort ${escapeHtml(column.header)}" aria-label="Sort ${escapeHtml(column.header)}" style="justify-content:flex-start;text-align:left"><span class="report-th-content" style="text-align:left">${escapeHtml(column.header)}</span><span class="report-sort-indicator ${escapeHtml(sortStateClass)}" aria-hidden="true"><span class="report-sort-caret report-sort-up"></span><span class="report-sort-caret report-sort-down"></span></span><span class="sr-only">${escapeHtml(sortLabel)}</span></button><span class="report-col-resize" role="separator" aria-label="Resize column. Double click to auto fit."></span></th>`;
     }).join('')}</tr>`;
   }
 
@@ -7815,7 +8450,7 @@
       renderPartwiseInventoryAuditTable(columns, rows, totalRows, reportType);
       return;
     }
-    const keys = reportColumnsForDisplay(columns, rows, reportType, 18);
+    const keys = reportColumnsForDisplay(columns, rows, reportType, reportType === 'new-part-identification' ? 0 : 18);
     const visibleRows = reportRowsForDisplay(rows, keys, reportType);
     const pageRows = visibleRows.slice(0, 500);
     renderReportHeader(keys, reportType);
@@ -7848,7 +8483,12 @@
     const visibleRows = reportRowsForDisplay(rows, keys, reportType);
     const pageRows = visibleRows.slice(0, 500);
     renderReportHeader(keys, reportType);
-    $('#reportRows').innerHTML = pageRows.map((row) => `
+    const historicalInwardTotals = visibleRows.reduce((totals, row) => {
+      totals.actualInwardScannedQty += Number(row.actualInwardScannedQty || 0);
+      totals.actualInwardScannedDlcValue += Number(row.actualInwardScannedDlcValue || 0);
+      return totals;
+    }, { actualInwardScannedQty: 0, actualInwardScannedDlcValue: 0 });
+    const bodyRows = pageRows.map((row) => `
       <tr>${keys.map((column) => {
         const value = row[column.key];
         const isNumber = typeof value === 'number' || (isNumericReportColumn(column.key) && value !== '' && value !== null && !Number.isNaN(Number(value)));
@@ -7857,6 +8497,16 @@
         return `<td class="${reportCellClass(column, value)}" data-type="${isNumber ? 'number' : 'text'}" title="${escapeHtml(text)}">${cell}</td>`;
       }).join('')}</tr>
     `).join('');
+    const totalRow = `
+      <tr class="historical-inward-total-row">
+        ${keys.map((column, index) => {
+          if (index === 0) return '<td class="historical-inward-total-label">TOTAL INWARD SCANNED</td>';
+          if (column.key === 'actualInwardScannedQty') return `<td class="historical-inward-cell historical-inward-total-value" data-type="number">${escapeHtml(money2(historicalInwardTotals.actualInwardScannedQty))}</td>`;
+          if (column.key === 'actualInwardScannedDlcValue') return `<td class="historical-inward-cell historical-inward-total-value" data-type="number">${escapeHtml(money2(historicalInwardTotals.actualInwardScannedDlcValue))}</td>`;
+          return '<td></td>';
+        }).join('')}
+      </tr>`;
+    $('#reportRows').innerHTML = `${bodyRows}${totalRow}`;
     setText('reportCount', `${pageRows.length} shown${visibleRows.length !== pageRows.length ? ` of ${visibleRows.length}` : ''}${totalRows ? ` | ${totalRows} total` : ''}`);
     refreshReportTableLayout();
     enhanceCoreTables();
@@ -8224,6 +8874,15 @@
 
   function setReportTab(type, options = {}) {
     if (!REPORT_TITLES[type]) return;
+    if (!isReportTypePermitted(type)) {
+      const fallback = permittedReportTypes()[0] || '';
+      if (fallback && fallback !== type) return setReportTab(fallback, options);
+      const select = $('#reportTypeSelect');
+      if (select) select.value = '';
+      state.lastReportType = '';
+      resetReportPreview('This report is not permitted for your account.');
+      return;
+    }
     if (type === 'local-parts') {
       state.localPartsReportPage = 1;
       const statusFilter = $('#reportFilters [name="status"]');
@@ -8236,6 +8895,7 @@
     state.reportLoading = false;
     state.reportAbortController = null;
     state.lastReportType = type;
+    if ($('#newPartHistoryPanel')) $('#newPartHistoryPanel').hidden = true;
     if ($('#reportTypeSelect')) $('#reportTypeSelect').value = type;
     $$('.report-tab').forEach((button) => button.classList.toggle('active', button.dataset.reportType === type));
     $('#reportTitle').textContent = REPORT_TITLES[type];
@@ -8760,6 +9420,7 @@
   }
 
   async function loadDealerStockPreview() {
+    if (!reconciliationFunctionAllowed('recon-excel-upload')) return null;
     const dealerCode = activeReconDealer();
     if (!dealerCode || dealerCode === 'ALL') throw new Error('Select Dealer Code first');
     const data = await api(`/api/reconciliation/stock-preview?dealerCode=${encodeURIComponent(dealerCode)}`);
@@ -8858,7 +9519,7 @@
 
   function activateReconciliationTab(target) {
     const targetTab = $(`.recon-tab[data-recon-tab="${target}"]`);
-    if (!targetTab || !document.getElementById(target)) return;
+    if (!targetTab || targetTab.hidden || targetTab.classList.contains('hidden') || !document.getElementById(target)) return;
     $$('.recon-tab').forEach((item) => {
       const active = item === targetTab;
       item.classList.toggle('active', active);
@@ -8900,7 +9561,7 @@
   function reconciliationStatusClass(status = '') {
     const text = String(status || '').toLowerCase();
     if (/matched/.test(text)) return 'matched';
-    if (/shortage/.test(text)) return 'shortage';
+    if (/shortage|pending/.test(text)) return 'shortage';
     if (/excess/.test(text)) return 'excess';
     if (/manual|not in dms|new/.test(text)) return 'manual';
     return '';
@@ -8925,7 +9586,7 @@
     const body = $('#reconRows');
     if (body) {
       body.innerHTML = visibleRows.map((row) => {
-        const status = row.status || '';
+        const status = row.dashboardCategory === 'pending' ? 'Pending' : (row.status || '');
         const dmsValue = reconciliationValue(row.stockValue, row.dmsStockValue, row.dmsMrpValue);
         const scannedValue = reconciliationValue(row.actualStockValue, row.actualMrpValue, row.finalInventoryValue);
         return `
@@ -8958,8 +9619,18 @@
     if (next) next.disabled = state.reconPage >= totalPages;
   }
 
+  function reconciliationFunctionAllowed(key) {
+    if (normalizeUiRole(state.user?.role) === 'super_admin') return true;
+    const access = state.effectiveAccess[`function:${key}`];
+    return state.effectiveAccessLoaded && access?.show === true && access?.view === true;
+  }
+
   async function loadReconciliation(options = {}) {
+    if (!reconciliationFunctionAllowed('recon-final-summary')) return;
     const silent = Boolean(options.silent);
+    const requestedDrilldown = dashboardDrilldownLabel(options.drilldown || state.reconDashboardDrilldown)
+      ? (options.drilldown || state.reconDashboardDrilldown)
+      : '';
     const dealerCode = activeReconDealer();
     const message = $('#reconMessage');
     if (!dealerCode || dealerCode === 'ALL') {
@@ -8982,7 +9653,14 @@
     syncReconDealer(dealerCode);
     const params = new URLSearchParams(queryFromForm($('#reconFilters')));
     if (!params.get('dealerCode')) params.set('dealerCode', dealerCode);
-    params.set('dealerStockOnly', '1');
+    if (requestedDrilldown) {
+      // Category selection must include physical-only excess rows. The server still
+      // enforces dealer and audit scope; this filter only narrows the returned rows.
+      params.delete('dealerStockOnly');
+      params.delete('status');
+    } else {
+      params.set('dealerStockOnly', '1');
+    }
     const query = params.toString();
     const dashboardParams = new URLSearchParams();
     dashboardParams.set('dealerCode', dealerCode);
@@ -8993,7 +9671,11 @@
       api(`/api/scans/dashboard?${dashboardParams.toString()}`).catch(() => null)
     ]);
     const summary = data.summary || {};
-    state.reconRows = Array.isArray(data.rows) ? data.rows : [];
+    const allRows = Array.isArray(data.rows) ? data.rows : [];
+    state.reconRows = requestedDrilldown
+      ? allRows.filter((row) => dashboardReconciliationCategory(row) === requestedDrilldown)
+        .map((row) => ({ ...row, dashboardCategory: requestedDrilldown }))
+      : allRows;
     state.reconDashboardStats = dashboardData && dashboardData.stats ? dashboardData.stats : null;
     state.reconLastUpdatedAt = new Date();
     state.reconPage = 1;
@@ -9001,7 +9683,10 @@
     setReconciliationSummary(summary, state.reconDashboardStats, state.reconRows.length);
     if (message && !silent) {
       message.className = state.reconRows.length ? 'form-message success' : 'form-message error';
-      message.textContent = state.reconRows.length ? `${state.reconRows.length} reconciliation row(s) loaded.` : (data.message || 'No reconciliation data found for selected filter');
+      const drilldownLabel = dashboardDrilldownLabel(requestedDrilldown);
+      message.textContent = state.reconRows.length
+        ? (drilldownLabel ? `${state.reconRows.length} ${drilldownLabel.toLowerCase()} reconciliation record(s) loaded.` : `${state.reconRows.length} reconciliation row(s) loaded.`)
+        : (drilldownLabel ? `No ${drilldownLabel.toLowerCase()} reconciliation records found for this dealer and audit.` : (data.message || 'No reconciliation data found for selected filter'));
     }
     state.reconLoaded = true;
   }
@@ -9021,7 +9706,7 @@
     state.masterSearchRows = [];
     state.partMasterSelected.clear();
     const rows = $('#partMasterRows');
-    if (rows) rows.innerHTML = '<tr><td colspan="12" class="muted">No parts loaded</td></tr>';
+    if (rows) rows.innerHTML = '<tr><td colspan="13" class="muted">No parts loaded</td></tr>';
     $('#partMasterResultsCard').hidden = false;
     $('#partMasterCount').textContent = 'Total Parts: 0';
     $('#partListRange').textContent = '0 - 0 of 0';
@@ -9078,12 +9763,14 @@
       const code = String(part.partNumber || part.partNo || '');
       const checked = state.partMasterSelected.has(code) ? 'checked' : '';
       const updated = part.updatedAt || part.uploadedAt || part.createdAt;
+      const canEdit = partMasterActionAllowed('edit');
+      const canDelete = partMasterActionAllowed('delete');
       return `<tr><td><input class="part-row-select" type="checkbox" data-part-number="${escapeHtml(code)}" ${checked} aria-label="Select ${escapeHtml(code)}"></td>
         <td>${(page - 1) * state.masterSearch.limit + index + 1}</td><td>${partLink(code)}</td><td>${escapeHtml(part.partDescription || part.partName || '')}</td>
         <td>${escapeHtml(part.productCategory || part.category || '')}</td><td>${escapeHtml(part.productGroup || '')}</td><td>${escapeHtml(part.model || '')}</td>
-        <td>${escapeHtml(part.manufacturingYear || part.year || '')}</td><td>${escapeHtml(money(part.mrp))}</td><td>${escapeHtml(money(part.dlc))}</td>
-        <td>${updated ? escapeHtml(new Date(updated).toLocaleDateString()) : '—'}</td><td><button class="btn part-row-edit" data-part-number="${escapeHtml(code)}" type="button" aria-label="Edit ${escapeHtml(code)}">✎</button><button class="btn danger-soft part-row-delete" data-part-number="${escapeHtml(code)}" type="button" aria-label="Delete ${escapeHtml(code)}">▣</button></td></tr>`;
-    }).join('') || '<tr><td colspan="12" class="muted">No matching master catalogue parts found</td></tr>';
+        <td>${escapeHtml(part.manufacturingYear || part.year || '')}</td><td>${escapeHtml(money(part.mrp))}</td><td>${escapeHtml(money(part.dlc))}</td><td>${escapeHtml(wholeNumber(part.moq || 0))}</td>
+        <td>${updated ? escapeHtml(new Date(updated).toLocaleDateString()) : '—'}</td><td>${canEdit ? `<button class="btn part-row-edit" data-part-number="${escapeHtml(code)}" type="button" aria-label="Edit ${escapeHtml(code)}">✎</button>` : ''}${canDelete ? `<button class="btn danger-soft part-row-delete" data-part-number="${escapeHtml(code)}" type="button" aria-label="Delete ${escapeHtml(code)}">▣</button>` : ''}</td></tr>`;
+    }).join('') || '<tr><td colspan="13" class="muted">No matching master catalogue parts found</td></tr>';
     enhanceDataTable($('#partMasterResultTable'), 'daksh_table_part_master_results');
     const totalPages = Math.max(Number(data.totalPages || 1), 1);
     $('#partPageInfo').textContent = `Page ${data.page || page} of ${totalPages} | ${data.total || 0} records`;
@@ -9117,6 +9804,7 @@
     form.elements.year.value = part.manufacturingYear || part.year || '';
     form.elements.mrp.value = part.mrp ?? '';
     form.elements.dlc.value = part.dlc ?? '';
+    form.elements.moq.value = part.moq ?? '';
     $('#partEntryTitle').textContent = mode === 'edit' ? '✎  Edit Part' : '＋  Add New Part';
     $('#cancelPartEditBtn').hidden = mode !== 'edit';
     $('#partEntryCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -9130,8 +9818,8 @@
     const form = event.currentTarget;
     const data = Object.fromEntries(new FormData(form).entries());
     const mode = data.mode;
-    const headers = ['Part Number', 'Part Description', 'Category', 'Product Group', 'Model', 'Year', 'MRP', 'DLP'];
-    const values = [data.partNumber, data.partDescription, data.category, data.productGroup, data.model, data.year, data.mrp || '0', data.dlc || '0'];
+    const headers = ['Part Number', 'Part Description', 'Category', 'Product Group', 'Model', 'Year', 'MRP', 'DLP', 'MOQ'];
+    const values = [data.partNumber, data.partDescription, data.category, data.productGroup, data.model, data.year, data.mrp || '0', data.dlc || '0', data.moq || '0'];
     const file = new File([[headers, values].map((row) => row.map(csvCell).join(',')).join('\n')], 'part-master-entry.csv', { type: 'text/csv' });
     const body = new FormData(); body.append('file', file); body.set('mode', mode === 'edit' ? 'upsert' : 'add-missing');
     try {
@@ -9376,6 +10064,7 @@
       ['Missing Part Number', Number(reasons['Missing Part Number'] || data.missingPartNumberCount || 0)],
       ['Blank mandatory fields', Number(reasons['Blank mandatory fields'] || data.blankMandatoryFieldsCount || data.blankRowsCount || 0)],
       ['Invalid MRP/DLC', Number(reasons['Invalid MRP/DLC'] || data.invalidMrpDlcCount || 0)],
+      ['Invalid MOQ', Number(reasons['Invalid MOQ'] || data.invalidMoqCount || 0)],
       ['Duplicate conflict', Number(reasons['Duplicate conflict'] || data.duplicateConflictCount || data.duplicateRowsCount || 0)],
       ['Database insert error', Number(reasons['Database insert error'] || data.databaseInsertErrorCount || 0)],
       ['Already exists in part master', Number(reasons['Already exists in part master'] || data.skippedExistingRowsCount || 0)],
@@ -9402,7 +10091,7 @@
     const deletedOldRowsCount = Number(data.deletedOldRowsCount ?? 0);
     const deletedPriceHistoryRowsCount = Number(data.deletedPriceHistoryRowsCount ?? 0);
     const accountingGapCount = Number(data.accountingGapCount ?? 0);
-    const selectedModeUpload = action === 'missing-upload' || action === 'price-update';
+    const selectedModeUpload = action === 'missing-upload' || action === 'price-update' || action === 'moq-update';
     const accountedClientRows = savedRowsCount + duplicateRowsCount + failedRowsCount + modeSkippedRowsCount;
     const mismatch = selectedModeUpload
       ? Boolean(accountingGapCount) || (fileRowsCount > 0 && accountedClientRows !== fileRowsCount)
@@ -9776,7 +10465,7 @@
           auditStartDate: new Date().toISOString()
         }
       });
-      state.dashboardDealerCode = code;
+      setActiveDealerId(code);
       state.activeAudit = data.activeAudit || data.audit;
       setDealerSelectValue($('#dashboardDealerSelect'), code);
       state.reportCache.clear();
@@ -9940,6 +10629,16 @@
     return window.confirm(`${message}\n\nAre you sure?\nThis action cannot be undone.`);
   }
 
+  function binDeleteToast(data = {}, fallbackCount = 0) {
+    const archivedCount = Number(data.archivedCount || 0);
+    const physicalDeletedCount = Number(data.physicalDeletedCount || 0);
+    const deletedCount = Number(data.deletedCount || fallbackCount || 0);
+    if (archivedCount) {
+      return `Removed ${deletedCount} BIN location(s): ${physicalDeletedCount} deleted, ${archivedCount} archived with historical records retained.`;
+    }
+    return `Deleted ${deletedCount} BIN record(s).`;
+  }
+
   async function deleteSingleBin(binId) {
     const dealerCode = cleanDealerCode($('#binManagementDealer')?.value || currentDealerCode());
     const bin = findBinRow(binId) || {};
@@ -9948,7 +10647,7 @@
     if (!binId) throw new Error('Select BIN first');
     if (!confirmBinDelete(`Delete BIN ${binCode} for dealer ${dealerCode}?`)) return;
     const data = await api(`/api/bin-master/${encodeURIComponent(binId)}`, { method: 'DELETE' });
-    toast(`Deleted ${data.deletedCount || 0} BIN record`);
+    toast(binDeleteToast(data));
     await loadBins();
     await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
@@ -9959,8 +10658,12 @@
     if (!dealerCode) throw new Error('Select dealer first');
     if (!binIds.length) throw new Error('Select at least one BIN');
     if (!confirmBinDelete(`Delete ${binIds.length} selected BIN location(s) for dealer ${dealerCode}?`)) return;
-    await Promise.all(binIds.map((id) => api(`/api/bin-master/${encodeURIComponent(id)}`, { method: 'DELETE' })));
-    toast(`Deleted ${binIds.length} BIN record(s)`);
+    const results = await Promise.all(binIds.map((id) => api(`/api/bin-master/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+    toast(binDeleteToast({
+      deletedCount: results.reduce((count, result) => count + Number(result.deletedCount || 0), 0),
+      archivedCount: results.reduce((count, result) => count + Number(result.archivedCount || 0), 0),
+      physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
+    }, binIds.length));
     await loadBins();
     await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
@@ -9970,8 +10673,12 @@
     if (!dealerCode) throw new Error('Select dealer first');
     if (!confirmBinDelete(`Delete ALL BIN locations for dealer ${dealerCode}?`)) return;
     const bins = state.binMasterRows.length ? state.binMasterRows : await loadBins();
-    await Promise.all(bins.map((bin) => api(`/api/bin-master/${encodeURIComponent(bin.id || bin._id)}`, { method: 'DELETE' })));
-    toast(`Deleted ${bins.length} BIN record(s) for ${dealerCode}`);
+    const results = await Promise.all(bins.map((bin) => api(`/api/bin-master/${encodeURIComponent(bin.id || bin._id)}`, { method: 'DELETE' })));
+    toast(`${binDeleteToast({
+      deletedCount: results.reduce((count, result) => count + Number(result.deletedCount || 0), 0),
+      archivedCount: results.reduce((count, result) => count + Number(result.archivedCount || 0), 0),
+      physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
+    }, bins.length)} Dealer ${dealerCode}.`);
     await loadBins();
     await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
@@ -10105,7 +10812,11 @@
   }
 
   function applyDestinationBinOptions(data = {}, preferredValue = '') {
-    const bins = data.bins || data.destinationBins || data.toBins || [];
+    const sourceBins = data.bins || data.destinationBins || data.toBins || [];
+    const explicitBin = String(state.binTransferExplicitDestinationBin || '').trim();
+    const bins = explicitBin && !sourceBins.some((bin) => binOptionKey(binOptionValue(bin)) === binOptionKey(explicitBin))
+      ? [...sourceBins, { binCode: explicitBin, binName: `${explicitBin} (new destination)` }]
+      : sourceBins;
     state.binTransferDestinationBins = bins;
     const placeholder = destinationBinPlaceholder(data, bins);
     const options = optionList(bins, placeholder);
@@ -10116,12 +10827,22 @@
       select.value = nextValue && allowed.has(binOptionKey(nextValue)) ? nextValue : '';
       select.title = bins.length ? '' : placeholder;
     });
+    $$('.bin-transfer-row-to').forEach((select) => {
+      const current = select.value;
+      select.innerHTML = destinationOptions(current);
+      select.value = current && allowed.has(binOptionKey(current)) ? current : '';
+      if (!select.value) select.dataset.manual = '';
+    });
+    if (!bins.length && state.binTransferParts.length) {
+      const messageNode = $('#binTransferMessage');
+      if (messageNode) { messageNode.className = 'form-message'; messageNode.textContent = placeholder; }
+    }
     setBinTransferSubmitDisabled(!bins.length);
     syncBinTransferRowDestinations();
     return bins;
   }
 
-  async function loadBinTransferDestinationBins(dealerCode, sourceBin = '', preferredValue = '') {
+  async function loadBinTransferDestinationBins(dealerCode, sourceBins = [], preferredValue = '') {
     if (!dealerCode) {
       state.binTransferDestinationBins = [];
       $$('.bin-transfer-to').forEach((select) => {
@@ -10133,7 +10854,8 @@
       return [];
     }
     const query = new URLSearchParams({ dealerCode });
-    if (sourceBin) query.set('sourceBin', sourceBin);
+    const sources = Array.isArray(sourceBins) ? sourceBins : String(sourceBins || '').split(',').filter(Boolean);
+    sources.forEach((bin) => query.append('sourceBins', bin));
     const data = await api(`/api/bin-transfer/destination-bins?${query.toString()}`);
     return applyDestinationBinOptions(data, preferredValue);
   }
@@ -10144,6 +10866,22 @@
 
   function selectedMainDestinationBin() {
     return String($('#binTransferToBin')?.value || '').trim();
+  }
+
+  function selectedBinTransferSourceBins(root = activeBinTransferPartRoot()) {
+    return Array.from(new Set($$('.bin-transfer-check:checked', root)
+      .map((box) => String(box.closest('tr')?.dataset.currentBin || '').trim())
+      .filter(Boolean)));
+  }
+
+  async function refreshBinTransferDestinationEligibility() {
+    const form = activeBinTransferForm();
+    const { dealerCode, fromBins } = binTransferCriteria(form);
+    if (!dealerCode) return [];
+    // Once rows are selected, use their actual source locations—not merely
+    // the picker selection—to determine which shared destinations are valid.
+    const actualSources = selectedBinTransferSourceBins();
+    return loadBinTransferDestinationBins(dealerCode, actualSources.length ? actualSources : fromBins, selectedMainDestinationBin());
   }
 
   function destinationOptions(selectedValue = '') {
@@ -10259,6 +10997,7 @@
 
   async function loadBinTransferBins(dealerCode) {
     state.binTransferLoadedParts = [];
+    state.binTransferExplicitDestinationBin = '';
     if (!dealerCode) {
       state.binTransferDestinationBins = [];
       $$('.bin-transfer-from').forEach((select) => { select.innerHTML = '<option value="">Select Source Bin</option>'; });
@@ -10270,12 +11009,13 @@
     setBinTransferLoading('Loading bin locations...');
     const data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
     const fromOptions = sourceBinOptionList(data.bins || data.sourceBins || []);
+    const firstSource = binOptionValue((data.bins || data.sourceBins || [])[0]);
     $$('.bin-transfer-from').forEach((select) => {
       select.innerHTML = fromOptions.replace('<option value="ALL">All</option>', '<option value="ALL">All bins</option>');
-      setSourceBins(select, ['ALL']);
+      setSourceBins(select, firstSource ? [firstSource] : []);
     });
-    applyDestinationBinOptions({ bins: data.destinationBins || [] }, '');
-    renderBinTransferParts([], 'Parts are not loaded automatically. Choose a specific source bin for a faster search, or click Show Parts to load all bins.');
+    applyDestinationBinOptions({ bins: (data.destinationBins || []).filter((bin) => binOptionKey(binOptionValue(bin)) !== binOptionKey(firstSource)) }, '');
+    renderBinTransferParts([], firstSource ? 'Click Show Parts to load stock from the selected source bin.' : 'No active source bins have stock for this dealer.');
   }
 
   function filterRenderedBinTransferParts() {
@@ -10296,9 +11036,7 @@
     }
     $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
     setText('binTransferPartsCount', 'Loading...');
-    if (fromBins.length === 1) {
-      await loadBinTransferDestinationBins(dealerCode, fromBin, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
-    }
+    await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
     const query = new URLSearchParams({ dealerCode });
     if (allSourceBins) query.set('sourceBin', 'ALL');
     else fromBins.forEach((bin) => query.append('sourceBins', bin));
@@ -10369,6 +11107,7 @@
     if (!fromBin) return toast('Source Bin required', 'error');
     if (!selectedParts.length) return toast('Select at least one part to transfer', 'error');
 
+    const selectedSourceBins = new Set(selectedParts.map((part) => String(part.currentBin || fromBin).trim().toUpperCase()));
     for (const part of selectedParts) {
       const destinationBin = String(part.destinationBin || '').trim();
       const availableQty = partAvailableQty(part);
@@ -10376,6 +11115,10 @@
       const sourceKey = String(part.currentBin || fromBin).toUpperCase();
       if (!destinationBin) return toast(`Transfer To Bin required for ${part.partNumber}`, 'error');
       if (destinationBin.toUpperCase() === sourceKey) return toast(`Destination cannot be same as Source Bin for ${part.partNumber}`, 'error');
+      if (selectedSourceBins.has(destinationBin.toUpperCase())) {
+        window.alert(`Transfer blocked: ${destinationBin} is also a source bin for one of the selected parts. Choose another active destination or create a new destination bin.`);
+        return;
+      }
       if (!Number.isFinite(qty) || qty <= 0) return toast(`Transfer Qty must be greater than 0 for ${part.partNumber}`, 'error');
       if (qty > availableQty) return toast(`Transfer Qty cannot exceed Available Qty for ${part.partNumber}`, 'error');
     }
@@ -10394,6 +11137,9 @@
           transferRequestId,
           sourceBin: fromBin,
           destinationBin: selectedMainDestinationBin(),
+          createNewDestination: Boolean(state.binTransferExplicitDestinationBin)
+            && selectedParts.every((part) => binOptionKey(part.destinationBin) === binOptionKey(state.binTransferExplicitDestinationBin)),
+          newDestinationBin: state.binTransferExplicitDestinationBin || undefined,
           selectedParts: selectedParts.map((part) => ({
             partNumber: part.partNumber,
             qty: part.qty,
@@ -10403,6 +11149,9 @@
         }
       });
       await refreshAfterBinTransfer();
+      state.binTransferExplicitDestinationBin = '';
+      window.DAKSH_NAV?.markSaved?.($('#binTransferForm'));
+      window.DAKSH_NAV?.markSaved?.($('#binTransferPartsRows'));
       toast('Selected parts transferred');
     } finally {
       setBinTransferSubmitDisabled(!state.binTransferParts.length || !(state.binTransferDestinationBins || []).length);
@@ -10431,6 +11180,33 @@
     }
     return Array.from(select?.selectedOptions || []).map((option) => String(option.value || '').trim()).filter(Boolean);
   }
+
+  const binLabelAutosave = window.DAKSH_BIN_LABEL_AUTOSAVE.create({
+    write: (dealerCode, preferences) => api('/api/bin-transfer/labels/preferences', {
+      method: 'PUT', keepalive: true, body: { dealerCode, ...preferences }
+    }),
+    onError: () => setBinLabelMessage('Label settings could not be saved. Retrying automatically.', 'error')
+  });
+  let binLabelLoadVersion = 0;
+  function queueBinLabelPreferences() {
+    const form = $('#binLabelForm');
+    if (!form || !form.checkValidity()) return;
+    binLabelAutosave.queue(cleanDealerCode($('#binLabelDealer')?.value || currentDealerCode()), {
+      settings: binLabelSettingsFromForm(), selectedBins: selectedMultiValues($('#binLabelBins')),
+      selectedPartKeys: [...state.binLabelSelectedKeys], partSearch: $('#binLabelPartSearch')?.value || ''
+    });
+  }
+  function applyBinLabelPreferences(preferences) {
+    if (!preferences) return;
+    const fields = { labelWidthMm:'binLabelWidth',labelHeightMm:'binLabelHeight',qrSizeMm:'binLabelQrSize',partFontSize:'binLabelPartFont',binFontSize:'binLabelBinFont',boldText:'binLabelBold',printArea:'binLabelPrintAreaMode',copies:'binLabelCopies' };
+    Object.entries(fields).forEach(([key,id]) => { if ($('#'+id) && preferences.settings?.[key] !== undefined) $('#'+id).value = String(preferences.settings[key]); });
+    const wanted = new Set(preferences.selectedBins || []);
+    $('.bin-label-bin-option').forEach(box => { box.checked = wanted.has(box.value); });
+    syncBinLabelBinsSelectAllState(); updateBinLabelBinsButton();
+    if ($('#binLabelPartSearch')) $('#binLabelPartSearch').value = preferences.partSearch || '';
+  }
+  window.addEventListener('pagehide', () => { void binLabelAutosave.flushAll(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') void binLabelAutosave.flushAll(); });
 
   function binLabelSettingsFromForm() {
     const copies = Number($('#binLabelCopies')?.value || 1);
@@ -10559,6 +11335,7 @@
   }
 
   async function loadBinLabelBins(dealerCode = cleanDealerCode($('#binLabelDealer')?.value || currentDealerCode())) {
+    const loadVersion = ++binLabelLoadVersion;
     if ($('#binLabelDealer') && dealerCode) $('#binLabelDealer').value = dealerCode;
     if (!dealerCode) {
       renderBinLabelBins([]);
@@ -10567,12 +11344,27 @@
     }
     renderBinLabelBins([]);
     clearBinLabelSelection('Loading bins...');
-    const data = await api(`/api/bin-transfer/source-bins?dealerCode=${encodeURIComponent(dealerCode)}`);
-    const bins = data.bins || data.fromBins || [];
+    // Use the same live-stock source as Bin Transfer. Bin Master may contain
+    // empty historical locations that are not printable stock bins.
+    const [data, saved] = await Promise.all([
+      api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`),
+      api(`/api/bin-transfer/labels/preferences?dealerCode=${encodeURIComponent(dealerCode)}`)
+    ]);
+    if (loadVersion !== binLabelLoadVersion || cleanDealerCode($('#binLabelDealer')?.value) !== dealerCode) return [];
+    const preferences = binLabelAutosave.peek(dealerCode) || saved.preferences;
+    const bins = data.allBins || data.toBins || data.bins || [];
     renderBinLabelBins(bins);
     clearBinLabelSelection(bins.length
       ? 'Select bin(s), then print bin labels directly or click Show Parts to select part labels.'
       : 'No bins found for selected dealer.');
+    applyBinLabelPreferences(preferences);
+    if (preferences?.selectedPartKeys?.length && selectedMultiValues($('#binLabelBins')).length) {
+      await loadBinLabelParts({ restoring: true });
+      if (loadVersion !== binLabelLoadVersion) return bins;
+      const availableKeys = new Set(state.binLabelParts.map(binLabelPartKey));
+      state.binLabelSelectedKeys = new Set(preferences.selectedPartKeys.filter(key => availableKeys.has(key)));
+      renderBinLabelParts(state.binLabelParts);
+    }
     return bins;
   }
 
@@ -10609,7 +11401,8 @@
     setBinLabelMessage(parts.length ? `${parts.length} part(s) loaded. Select part numbers and preview labels.` : 'No available parts found for selected bins.', parts.length ? 'success' : '');
   }
 
-  async function loadBinLabelParts() {
+  async function loadBinLabelParts({ restoring = false } = {}) {
+    const loadVersion = binLabelLoadVersion;
     const dealerCode = cleanDealerCode($('#binLabelDealer')?.value || currentDealerCode());
     const bins = selectedMultiValues($('#binLabelBins'));
     if (!dealerCode) return toast('Dealer required', 'error');
@@ -10619,6 +11412,7 @@
     const query = new URLSearchParams({ dealerCode });
     bins.forEach((bin) => query.append('bins', bin));
     const data = await api(`/api/bin-transfer/label-parts?${query.toString()}`);
+    if (loadVersion !== binLabelLoadVersion) return;
     state.binLabelSelectedKeys = new Set();
     renderBinLabelParts(data.parts || data.rows || []);
     state.binLabelPreviewItems = [];
@@ -10626,6 +11420,7 @@
     if ($('#binLabelPreviewArea')) $('#binLabelPreviewArea').innerHTML = '';
     if ($('#binLabelPrintArea')) $('#binLabelPrintArea').innerHTML = '';
     setText('binLabelPreviewCount', '0 labels');
+    if (!restoring) queueBinLabelPreferences();
   }
 
   function applyBinLabelVariables(node, settings = {}) {
@@ -10694,6 +11489,7 @@
     });
     renderBinLabelPreview(data.items || [], data.settings || settings);
     setBinLabelMessage(`${data.count || (data.items || []).length} ${selectedItems.length ? 'label(s)' : 'bin label(s)'} ready for print.`, 'success');
+    $('#binLabelPreviewArea')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return data;
   }
 
@@ -10759,9 +11555,6 @@
     document.body.classList.add('print-bin-labels');
     void printSheet.offsetHeight;
     window.print();
-    setTimeout(() => {
-      cleanupPrintSheet();
-    }, 400);
     setBinLabelMessage('Print log saved.', 'success');
   }
 
@@ -10791,17 +11584,50 @@
   function renderScannerNetworkSummary(data = {}) {
     const node = $('#scannerNetworkSummary');
     if (!node) return;
+    const remoteReady = Boolean(state.serverInfo?.remoteUrl || data.remoteUrl);
     const items = [
-      ['Connected Mobile Devices', data.activeScannerCount || data.activeCount || 0],
-      ['Offline Mobile Devices', data.offlineDevices || 0],
-      ['Low Battery', data.lowBatteryCount || 0],
-      ['Pending Sync', data.pendingSyncCount || syncCounts().total],
-      ['Mobile API', data.wifiOnline ? 'Online' : 'Idle'],
-      ['Realtime Sync', data.serverStatus === 'offline' ? 'Offline' : 'Ready']
+      ['Local server', state.serverInfo?.ready === false ? 'Unavailable' : 'Reachable', state.serverInfo?.ready === false ? 'bad' : 'good'],
+      ['Mobile API', data.mobileSyncEnabled === false ? 'Unavailable' : 'Healthy', data.mobileSyncEnabled === false ? 'warn' : 'good'],
+      ['Realtime sync', data.serverStatus === 'offline' ? 'Disconnected' : 'Connected', data.serverStatus === 'offline' ? 'bad' : 'good'],
+      ['Remote access', remoteReady ? 'Configured' : 'Not configured', remoteReady ? 'good' : 'warn']
     ];
-    node.innerHTML = items.map(([label, value]) => `
-      <div class="scanner-summary-tile"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>
+    node.innerHTML = items.map(([label, value, tone]) => `
+      <div class="device-health-row"><span>${escapeHtml(label)}</span><strong class="${tone}">${escapeHtml(value)}</strong></div>
     `).join('');
+  }
+
+  function deviceControlRows(devices = []) {
+    const query = String($('#deviceWorkspaceSearch')?.value || '').trim().toLowerCase();
+    const filter = state.deviceControlFilter || 'all';
+    return devices.filter((device) => {
+      const online = device.status === 'online';
+      if (filter === 'online' && !online) return false;
+      if (filter === 'offline' && online) return false;
+      return !query || [device.deviceName, device.deviceId, device.userName, device.staffName, device.loginId, device.userId]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    });
+  }
+
+  function bindDeviceControlTabs() {
+    $$('.device-control-tab').forEach((button) => {
+      button.onclick = () => {
+        const selected = button.dataset.deviceTab;
+        $$('.device-control-tab').forEach((item) => {
+          const active = item === button;
+          item.classList.toggle('active', active);
+          item.setAttribute('aria-selected', String(active));
+        });
+        $$('[data-device-panel]').forEach((panel) => {
+          panel.hidden = !String(panel.dataset.devicePanel || '').split(' ').includes(selected);
+        });
+      };
+    });
+    $$('[data-device-tab-shortcut]').forEach((button) => {
+      button.onclick = () => {
+        const target = $(`.device-control-tab[data-device-tab="${button.dataset.deviceTabShortcut}"]`);
+        target?.click();
+      };
+    });
   }
 
   async function loadScannerLogs(deviceId = '') {
@@ -10890,44 +11716,19 @@
     updateActiveAuditUi();
     const connected = data.devices || [];
     const oldDevices = data.oldDevices || [];
-    $('#deviceRows').innerHTML = connected.length ? connected.map((device) => `
-      <div class="device-card">
-        <div class="device-card-head">
-          <div class="scanner-device-title"><span class="scanner-device-icon">${escapeHtml(scannerIcon(device))}</span><strong>${scannerLink(device)}</strong></div>
-          <span class="live-pill ${scannerStatusClass(device)}">${escapeHtml(device.healthStatus || 'Online')}</span>
-        </div>
-        <span class="muted">${deviceLink(device.deviceId)}</span>
-        <div class="scanner-health-grid">
-          <span>Type: <strong>${escapeHtml(device.deviceType || '-')}</strong></span>
-          <span>Connection: <strong>${escapeHtml(device.connectionMethod || '-')}</strong></span>
-          <span>Quality: <strong>${escapeHtml(device.connectionQuality ?? '-')}%</strong></span>
-          <span>Signal: <strong>${escapeHtml(device.signalStrength ?? '-')}%</strong></span>
-          <span>Battery: <strong>${device.batteryPercent === undefined || device.batteryPercent === null ? '-' : `${escapeHtml(device.batteryPercent)}%`}</strong></span>
-          <span>Priority: <strong>${escapeHtml(device.scannerPriority || 0)}</strong></span>
-        </div>
-        <span>Model: ${escapeHtml(device.model || '-')}</span>
-          <span>Dealer Assigned: ${escapeHtml(device.dealerName || device.dealerCode || '-')} ${device.dealerCode ? `(${escapeHtml(device.dealerCode)})` : ''}</span>
-        <span>User: ${escapeHtml(device.userName || device.staffName || device.loginId || device.userId || '-')}</span>
-        <span>Pending Sync: <strong>${escapeHtml(device.pendingCount || 0)}</strong> ${Number(device.failedCount || 0) ? `| Failed: <strong>${escapeHtml(device.failedCount || 0)}</strong>` : ''}</span>
-        <span>IP: ${escapeHtml(device.ipAddress)}</span>
-        <span>Connected: ${escapeHtml(dateTime(device.connectedAt || device.createdAt))}</span>
-        <span>Last Sync: ${escapeHtml(dateTime(device.lastSyncTime) || 'Never')}</span>
-        <span>Last seen: ${escapeHtml(dateTime(device.lastSeen))}</span>
-        <span>Last Scan: ${partLink(device.lastScanPartNumber)} ${device.lastScanAt ? `at ${escapeHtml(dateTime(device.lastScanAt))}` : ''}</span>
-        <span>App Version: ${escapeHtml(device.appVersion || '-')}</span>
-        <div class="actions">
-          <button class="btn light viewScannerLogs" data-id="${escapeHtml(device.deviceId)}" type="button">Logs</button>
-          <button class="btn light admin-only renameScanner ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" data-name="${escapeHtml(device.deviceName)}" type="button">Rename</button>
-          <button class="btn light admin-only priorityScanner ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" data-priority="${escapeHtml(device.scannerPriority || 0)}" type="button">Priority</button>
-          <button class="btn light admin-only messageMobileDevice ${isAdmin() && device.deviceType === 'mobile' ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Message</button>
-          <button class="btn danger-soft admin-only blockMobileDevice ${isAdmin() && device.deviceType === 'mobile' ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" data-block="${device.approved === false ? 'false' : 'true'}" type="button">${device.approved === false ? 'Approve Device' : 'Block Device'}</button>
-          <button class="btn danger-soft admin-only forceLogoutMobileDevice ${isAdmin() && device.deviceType === 'mobile' ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Force Logout</button>
-          <button class="btn danger-soft admin-only disconnectDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Disconnect</button>
-          <button class="btn light admin-only forceReconnectDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Force Reconnect</button>
-          <button class="btn danger-soft admin-only removeDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Remove Device</button>
-        </div>
-      </div>
-    `).join('') : '<div class="muted">No live devices in the last 30 seconds.</div>';
+    const allDevices = [...connected, ...oldDevices];
+    state.deviceControlDevices = allDevices;
+    const onlineDevices = allDevices.filter((device) => device.status === 'online');
+    const pending = allDevices.reduce((total, device) => total + Number(device.pendingCount || 0), 0);
+    setText('deviceOnlineCount', onlineDevices.length);
+    setText('deviceOfflineCount', Math.max(0, allDevices.length - onlineDevices.length));
+    setText('devicePendingCount', pending);
+    setText('deviceSyncHealth', data.mobileSyncEnabled === false ? 'Unavailable' : pending ? 'Pending uploads' : 'Healthy');
+    setText('deviceWorkspaceFooter', `${allDevices.length} device${allDevices.length === 1 ? '' : 's'}  •  ${onlineDevices.length} connected`);
+    const visible = deviceControlRows(connected);
+    $('#deviceRows').innerHTML = visible.length ? visible.map((device) => `
+      <tr><td><strong>${scannerLink(device)}</strong><small>${escapeHtml(device.deviceId || '—')}</small></td><td>${escapeHtml(device.userName || device.staffName || device.loginId || device.userId || '—')}</td><td><span class="device-status ${device.status === 'online' ? 'online' : 'offline'}">${escapeHtml(device.status === 'online' ? 'Online' : 'Offline')}</span></td><td>${device.batteryPercent === undefined || device.batteryPercent === null ? '—' : `${escapeHtml(device.batteryPercent)}%`}</td><td>${escapeHtml(device.pendingCount || 0)}</td><td>${escapeHtml(dateTime(device.lastSeen) || '—')}</td><td class="device-table-actions"><button class="btn light viewScannerLogs" data-id="${escapeHtml(device.deviceId)}" type="button">Details</button><button class="btn light admin-only forceReconnectDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Reconnect</button><button class="btn danger-soft admin-only disconnectDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Disconnect</button></td></tr>
+    `).join('') : '<tr><td colspan="7" class="muted">No connected devices match this view. Pair a device or check Offline devices & logs.</td></tr>';
     const syncRows = $('#syncDeviceRows');
     if (syncRows) {
       syncRows.innerHTML = connected.map((device) => `
@@ -10953,10 +11754,7 @@
           <td>${escapeHtml(dateTime(device.lastSeen))}</td>
           <td>${escapeHtml(dateTime(device.lastSyncTime) || 'Never')}</td>
           <td><span class="status-warn">${escapeHtml(device.status || 'offline')}</span></td>
-          <td>
-            <button class="btn light admin-only forceReconnectDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Reconnect</button>
-            <button class="btn danger-soft admin-only removePermanentDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Remove Permanently</button>
-          </td>
+          <td><button class="btn danger-soft admin-only clearOfflineDevice ${isAdmin() ? '' : 'hidden'}" data-id="${escapeHtml(device.deviceId)}" type="button">Clear</button></td>
         </tr>
       `).join('') : '<tr><td colspan="6" class="muted">No disconnected devices.</td></tr>';
     }
@@ -10966,6 +11764,14 @@
         button.closest('.device-card, tr')?.remove();
         addConnectionLog('Device disconnected', 'warning');
         toast('Device disconnected');
+        await loadDevices();
+      });
+    });
+    $$('.clearOfflineDevice').forEach((button) => {
+      button.addEventListener('click', async () => {
+        if (!window.confirm('Clear this offline device from the workspace? Inventory and audit history will remain.')) return;
+        await api('/api/devices/remove-offline', { method: 'POST', body: { deviceId: button.dataset.id } });
+        toast('Offline device cleared');
         await loadDevices();
       });
     });
@@ -11391,6 +12197,26 @@
     return $$('.scan-history-checkbox:checked').map((box) => cleanId(box.value)).filter(Boolean);
   }
 
+  async function selectedScanIdsForDelete() {
+    if (!state.scanHistorySelectAllMatching) return selectedScanIds();
+
+    // The header checkbox represents every result under the active history
+    // filters.  Load their stable IDs before deleting so pagination cannot
+    // leave later pages behind.
+    const params = scanHistoryQueryParams();
+    params.set('page', '1');
+    params.set('limit', '500');
+    const firstPage = await api(`/api/scans/history?${params.toString()}`);
+    const pages = Math.max(1, Number(firstPage.pagination?.totalPages || 1));
+    const responses = [firstPage];
+    for (let page = 2; page <= pages; page += 1) {
+      params.set('page', String(page));
+      responses.push(await api(`/api/scans/history?${params.toString()}`));
+    }
+    return Array.from(new Set(responses.flatMap((response) => (response.records || [])
+      .map((scan) => cleanId(scanHistoryRecordId(scan))).filter(Boolean))));
+  }
+
   function cleanupCriteriaFromForm() {
     const form = $('#adminCleanupForm');
     return form ? formObject(form) : {};
@@ -11536,21 +12362,29 @@
   }
 
   async function deleteSelectedScans() {
-    const ids = selectedScanIds();
+    const ids = await selectedScanIdsForDelete();
     if (!ids.length) {
       toast('Select scans first', 'error');
       return;
     }
-    if (!(await confirmDeleteAction('Are you sure you want to delete the selected scans?'))) return;
+    const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
+    if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
     const deleteDetails = lastDeleteDetails();
     const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
     try {
-      await api('/api/admin/scans/delete-selected', { method: 'POST', body: { ids, ...deleteDetails } });
+      // Keep each database query and request body bounded for large histories.
+      const batchSize = 500;
+      for (let start = 0; start < ids.length; start += batchSize) {
+        await api('/api/admin/scans/delete-selected', {
+          method: 'POST', body: { ids: ids.slice(start, start + batchSize), ...deleteDetails }
+        });
+      }
     } catch (error) {
       throw deleteFailureError(error);
     }
+    state.scanHistorySelectAllMatching = false;
     removeScanHistoryRecords(scans);
-    toast('Selected scans deleted');
+    toast(`${ids.length} scan(s) deleted`);
     await refreshAfterDelete();
   }
 
@@ -12111,6 +12945,8 @@
 
   async function loadUsers() {
     if (!isAdmin()) return;
+    if (normalizeUiRole(state.user?.role) !== 'super_admin' &&
+        !(state.effectiveAccessLoaded && state.effectiveAccess['function:user-management']?.show === true && state.effectiveAccess['function:user-management']?.view === true)) return;
     const data = await api('/api/users');
     state.users = data.users || [];
     renderUsers();
@@ -12128,15 +12964,25 @@
   }
 
   function renderUsers() {
-    $('#userRows').innerHTML = state.users.map((user) => `
+    const canForceLogout = normalizeUiRole(state.user?.role) === 'super_admin';
+    $('#userRows').innerHTML = state.users.map((user) => {
+      const session = user.session || { status: 'Offline' };
+      const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
+      return `
       <tr>
         <td>${escapeHtml(user.name)}</td>
-        <td>${escapeHtml(user.username)}</td>
+        <td>
+          ${canForceLogout ? `<button class="btn light forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${session.status === 'Active' ? '' : 'disabled'}>Force Logout</button>` : ''}
+          ${escapeHtml(user.username)}
+        </td>
         <td>${escapeHtml(user.email)}</td>
         <td>${escapeHtml(roleDisplayName(user.role))}</td>
         <td>${escapeHtml(dealerAccessDisplay(user.dealerAccess || []))}</td>
         <td>${user.approved ? '<span class="status-ok">Approved</span>' : '<span class="status-warn">Pending</span>'}</td>
         <td>${user.active ? '<span class="status-ok">Active</span>' : '<span class="status-warn">Blocked</span>'}</td>
+        <td><span class="${sessionStatusClass}">${escapeHtml(session.status || 'Offline')}</span></td>
+        <td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td>
+        <td>${escapeHtml(session.deviceId || session.deviceType || '-')}</td>
         <td class="user-actions-cell">
           <select class="app-action-dropdown user-action-dropdown" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" aria-label="Actions for ${escapeHtml(user.username || user.name || 'user')}">
             <option value="">Actions</option>
@@ -12150,7 +12996,8 @@
           </select>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
   }
 
   async function handleUserAction(select, action) {
@@ -12311,6 +13158,9 @@
     const syncImage = $('#syncPairingQrImage');
     if (syncImage) syncImage.src = data.dataUrl;
     setText('syncQrPayload', data.value || JSON.stringify(data.pairing || {}));
+    setText('networkDebugText', data.remoteUrl
+      ? `Mobile data pairing ready: ${data.remoteUrl}. Refresh the QR after changing the remote URL.`
+      : 'WiFi pairing only. Configure a secure remote access URL on this PC, restart Daksh, and refresh this QR before using mobile data.');
     addConnectionLog('QR refreshed', data.activeAudit ? 'success' : 'warning');
   }
 
@@ -12394,7 +13244,9 @@
     if ($('#binTransfer')?.classList.contains('active')) viewJobs.push(loadBinTransferHistory());
     if ($('#master')?.classList.contains('active')) {
       viewJobs.push(loadPartSearchFilters());
-      if (isAdmin()) viewJobs.push(loadCatalogueRequiredColumns(), loadUsers());
+      if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) viewJobs.push(loadCatalogueRequiredColumns());
+      if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true) viewJobs.push(loadUsers());
+      if (normalizeUiRole(state.user?.role) === 'super_admin') viewJobs.push(loadAuthSessionSettings());
     }
     if ($('#validator')?.classList.contains('active')) viewJobs.push(loadMasterScanValidator());
     if ($('#devices')?.classList.contains('active')) viewJobs.push(loadDevices(), loadPairingQr());
@@ -12470,6 +13322,7 @@
   function plainBinLabelOptions() {
     return {
       dealerCode: cleanDealerCode($('#plainBinDealer')?.value || ''),
+      outputMode: $('#plainBinOutputMode')?.value || 'plain',
       paperSize: $('#plainBinPaperSize').value,
       orientation: $('#plainBinOrientation').value,
       paperWidthMm: Number($('#plainBinPaperWidth').value || 210),
@@ -12485,12 +13338,83 @@
     };
   }
 
+  function updatePlainBinOutputMode() {
+    const qrMode = $('#plainBinOutputMode')?.value === 'part-bin-qr';
+    setText('plainBinLabelPdfBtn', 'Generate & Download PDF');
+    setText('plainBinQrHint', qrMode
+      ? 'Each QR stores both the Part Number and Bin Location. Scan it to read both values.'
+      : 'Text labels show the bin location and the selected or available part numbers.');
+    schedulePlainBinPreview();
+  }
+
+  function updatePlainBinLabelMode() {
+    const mode = $('#plainBinLabelMode')?.value || 'single';
+    $$('[data-print-mode]').forEach((node) => {
+      const modes = String(node.dataset.printMode || '').split(/\s+/);
+      node.hidden = !modes.includes(mode);
+    });
+    const hints = {
+      single: 'Select one bin location. A bin label is created even if no part is supplied.',
+      bulk: 'Select multiple bins, paste locations, or add a range. Each bin receives one label.',
+      'bin-part': 'Select one bin and enter the part numbers to appear on its label.',
+      'bin-auto-parts': 'Select a bin to automatically load its available parts from the current dealer stock.'
+    };
+    setText('plainBinModeHint', hints[mode] || 'Select a dealer and bin location to begin.');
+    schedulePlainBinPreview();
+  }
+
+  let plainBinPreviewTimer = null;
+  let plainBinPreviewRequestId = 0;
+
+  function renderPlainBinPreview(items = [], outputMode = 'plain') {
+    const target = $('#plainBinPreview');
+    const count = items.length;
+    setText('plainBinPreviewCount', `${count} label${count === 1 ? '' : 's'}`);
+    if (!target) return;
+    if (!count) {
+      target.innerHTML = '<p class="muted">The first generated label will appear here.</p>';
+      return;
+    }
+    const first = items[0];
+    if (outputMode === 'part-bin-qr') {
+      target.innerHTML = `<article class="plain-label-preview-sheet qr"><img src="${escapeHtml(first.dataUrl || '')}" alt="QR for ${escapeHtml(first.partNumber || '')}"><div><strong>${escapeHtml(first.binLocation || '')}</strong><b>${escapeHtml(first.partNumber || '')}</b><small>QR + Bin + Part Number</small></div></article>`;
+      return;
+    }
+    const parts = (first.partNumbers || []).slice(0, Number($('#plainBinMaxParts')?.value || 8));
+    target.innerHTML = `<article class="plain-label-preview-sheet text"><strong>${escapeHtml(first.binLocation || '')}</strong><div>${parts.length ? parts.map((part) => `<b>${escapeHtml(part)}</b>`).join('') : '<span>Bin location label</span>'}</div></article>`;
+  }
+
+  async function previewPlainBinLabels() {
+    const items = plainBinLabelItemsFromInput();
+    if (!items.length) {
+      renderPlainBinPreview([]);
+      setText('plainBinPreviewStatus', 'Select a bin location to preview.');
+      return;
+    }
+    const requestId = ++plainBinPreviewRequestId;
+    setText('plainBinPreviewStatus', 'Updating preview…');
+    const options = plainBinLabelOptions();
+    const data = await api('/api/qr/bin-location-label-pdf', { method: 'POST', body: { items, format: 'json', ...options } });
+    if (requestId !== plainBinPreviewRequestId) return;
+    renderPlainBinPreview(data.items || [], options.outputMode);
+    setText('plainBinPreviewStatus', `${data.items?.length || 0} label${data.items?.length === 1 ? '' : 's'} ready. Preview uses the same label data as the PDF.`);
+  }
+
+  function schedulePlainBinPreview() {
+    if (plainBinPreviewTimer) clearTimeout(plainBinPreviewTimer);
+    plainBinPreviewTimer = setTimeout(() => {
+      previewPlainBinLabels().catch((error) => {
+        renderPlainBinPreview([]);
+        setText('plainBinPreviewStatus', error.message || 'Preview could not be generated.');
+      });
+    }, 250);
+  }
+
   function plainBinLabelItemsFromInput() {
     const mode = $('#plainBinLabelMode')?.value || 'single';
     const dealerCode = cleanDealerCode($('#plainBinDealer')?.value || '');
     const selectedBins = plainBinSelectedValues();
-    const manualBin = cleanDealerCode($('#plainBinLocation')?.value || '');
-    const targetBins = selectedBins.length ? selectedBins : (manualBin ? [manualBin] : []);
+    const targetBins = selectedBins;
     const items = [];
     const addItem = (item) => {
       if (!item || !item.binLocation) return;
@@ -12507,6 +13431,7 @@
     }
 
     if (mode === 'bulk') {
+      targetBins.forEach((binLocation) => addItem({ binLocation, dealerCode, partNumbers: [] }));
       String($('#plainBulkBinLocations')?.value || '').split(/\r?\n/).forEach((line) => addItem(parsePlainBinLabelLine(line)));
       const from = $('#plainBinRangeFrom')?.value || '';
       const to = $('#plainBinRangeTo')?.value || '';
@@ -12567,11 +13492,11 @@
     const list = $('#plainBinSelectedList');
     if (list) {
       list.innerHTML = values.length
-        ? values.map((value) => `<span class="plain-bin-chip" title="${escapeHtml(value)}">${escapeHtml(value)}</span>`).join('')
+        ? values.map((value) => `<span class="plain-bin-chip" title="${escapeHtml(value)}">${escapeHtml(value)}<button class="plain-bin-chip-remove" type="button" data-bin="${escapeHtml(value)}" aria-label="Remove ${escapeHtml(value)}" title="Remove ${escapeHtml(value)}">×</button></span>`).join('')
         : '<span class="muted">No bin selected</span>';
     }
-    if (values.length && $('#plainBinLocation')) $('#plainBinLocation').value = values[0];
     syncPlainBinHiddenSelect();
+    schedulePlainBinPreview();
   }
 
   function renderPlainBinShowList(bins = state.plainBinLocations || []) {
@@ -12599,7 +13524,6 @@
     const values = plainBinValuesFromBins(bins);
     const allowed = new Set(values);
     state.plainBinSelectedBins = new Set(plainBinSelectedValues().filter((value) => allowed.has(value)));
-
     const select = $('#plainBinSelect');
     if (select) {
       select.innerHTML = values.length
@@ -12776,15 +13700,13 @@
     if (!dealerCode || !binInput || !options) return [];
 
     if (hint) hint.textContent = 'Checking available source bins…';
-    const data = await api(`/api/bin-transfer/parts?${new URLSearchParams({ dealerCode, partNumber }).toString()}`);
+    const data = await api(`/api/scans/resolve-code?${new URLSearchParams({ dealerCode,
+      rawValue: partNumber, barcodeFormat: 'UNKNOWN', entryMode: 'manual' }).toString()}`);
     if (normalizePartText(form.elements.part?.value || '') !== partNumber) return [];
-    const bins = (data.parts || [])
-      .filter((row) => normalizePartText(row.partNumber) === partNumber && Number(row.availableQty || row.quantity || 0) > 0)
-      .map((row) => ({
-        binLocation: cleanDealerCode(row.currentBin || row.binLocation || row.binCode || ''),
-        availableQty: Number(row.availableQty || row.quantity || 0)
-      }))
-      .filter((row) => row.binLocation);
+    const bins = (data.binOptions || []).map((row) => ({
+      binLocation: cleanDealerCode(row.binLocation || ''),
+      availableQty: Number(row.availableQty || 0)
+    })).filter((row) => row.binLocation && row.availableQty > 0);
     const merged = Array.from(bins.reduce((byBin, row) => {
       byBin.set(row.binLocation, (byBin.get(row.binLocation) || 0) + row.availableQty);
       return byBin;
@@ -12795,15 +13717,18 @@
     const current = cleanDealerCode(binInput.value);
     const currentBin = merged.find((row) => row.binLocation === current);
     if (merged.length === 1) {
-      binInput.value = merged[0].binLocation;
-      if (hint) hint.textContent = `${merged[0].binLocation} selected automatically — Available: ${merged[0].availableQty}.`;
+      if (!currentBin) binInput.value = '';
+      if (hint) hint.textContent = `Select Source Bin Location: ${merged[0].binLocation} — Available: ${merged[0].availableQty}.`;
     } else if (merged.length > 1) {
       if (!currentBin) binInput.value = '';
       if (hint) hint.textContent = `Select Source Bin Location: ${merged.map((row) => `${row.binLocation} — Available: ${row.availableQty}`).join(' | ')}`;
       binInput.focus();
     } else {
       binInput.value = '';
-      if (hint) hint.textContent = 'No available stock was found for this part. Choose another part or check the source bin.';
+      const eligibility = data.stockEligibility || {};
+      if (hint) hint.textContent = Number(eligibility.upiTrackedAvailableQty || 0) > 0
+        ? 'Available stock is individually UPI-tracked. Scan the eligible UPI / QR code to move it.'
+        : 'No available non-UPI stock was found for this part.';
     }
     updateScanTypeFields(form);
     return merged;
@@ -12833,13 +13758,17 @@
     if (requestId === state.partSummaryRequestId && dealerCode === scanStockDealerCode()) renderPartStockSummary(summary);
   }
 
-  function ensureScanBinReady(dealerCode, binLocation, scanType = 'INWARD') {
-    const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}`;
+  function ensureScanBinReady(dealerCode, binLocation, scanType = 'INWARD', source = 'barcode') {
+    const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}|${source}`;
     const pending = state.scanBinValidationRequests.get(key);
     if (pending) return pending;
-    const request = api('/api/scans/set-bin', { method: 'POST', body: {
-      dealerCode, auditId: activeAuditIdForScope(), binLocation: cleanDealerCode(binLocation), scanType
-    } }).finally(() => {
+    const normalizedBin = cleanDealerCode(binLocation);
+    // A bin typed for an INWARD is an explicit operator action. Reuse the
+    // existing dealer-scoped creation route so the scan screen is immediately
+    // ready for its manual part entry instead of rejecting a new location.
+    const request = (String(scanType).toUpperCase() === 'INWARD'
+      ? api('/api/scans/create-bin', { method: 'POST', body: { dealerCode, binLocation: normalizedBin, scanType, source } })
+      : api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`)).finally(() => {
       if (state.scanBinValidationRequests.get(key) === request) state.scanBinValidationRequests.delete(key);
     });
     state.scanBinValidationRequests.set(key, request);
@@ -12856,7 +13785,7 @@
     updateScanTypeFields(form);
     if (!binLocation || !dealerCode) return;
     try {
-      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value);
+      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value, 'manual');
       if (`${form.elements.dealerCode.value}|${cleanDealerCode(form.elements.bin.value)}` !== key) return;
       state.validatedManualBin = result.valid ? key : '';
       updateScanTypeFields(form);
@@ -12875,7 +13804,7 @@
     updateBarcodeWorkspace(form);
     if (!binLocation || !dealerCode) return;
     try {
-      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value);
+      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value, 'barcode');
       if (`${form.elements.dealerCode.value}|${cleanDealerCode(form.elements.binLocation.value)}` !== key) return;
       state.validatedBarcodeBin = result.valid ? key : '';
       updateBarcodeWorkspace(form);
@@ -13026,31 +13955,94 @@
   }
 
   function acceptBarcodeBinQr(raw, target = $('#barcodeRaw')) {
-    if (!/^BIN\s*[:=]/i.test(String(raw || '').trim())) return false;
     const parsed = parseRawScanText(raw);
     const bin = cleanDealerCode(parsed.binLocation || '');
     if (!bin) return false;
     const form = $('#barcodeScanForm');
-    if (['OUTWARD', 'FITTED'].includes(form.elements.type.value)) {
+    const hasPart = validPartText(parsed.partNumber || '');
+    if (['OUTWARD', 'FITTED'].includes(form.elements.type.value) && !hasPart) {
       if (target === $('#barcodeRaw')) target.value = '';
       return true;
     }
     form.elements.binLocation.value = bin;
     localStorage.setItem(BARCODE_LAST_BIN_KEY, bin);
-    if (target === $('#barcodeRaw')) target.value = '';
+    if (hasPart) {
+      form.elements.part.value = normalizePartText(parsed.partNumber);
+      setLivePill('barcodeReadyStatus', `QR: ${normalizePartText(parsed.partNumber)} | Bin ${bin}`, true);
+    } else if (target === $('#barcodeRaw')) target.value = '';
     updateScanTypeFields(form);
     validateBarcodeSourceBin(form).then(() => { if (!form.elements.rawScan.disabled) form.elements.rawScan.focus(); }).catch(console.warn);
     playScanTone('success');
-    return true;
+    return !hasPart;
+  }
+
+  async function loadBarcodeManualOutwardBins(form = $('#barcodeScanForm')) {
+    if (!form) return [];
+    const stockMovement = ['OUTWARD', 'FITTED', 'DAMAGE'].includes(String(form.elements.type?.value || '').toUpperCase());
+    const status = $('#barcodePartLocationStatus');
+    const partNumber = normalizePartText(form.elements.part?.value || '');
+    const dealerCode = cleanDealerCode(form.elements.dealerCode?.value || '');
+    if (!stockMovement || !partNumber || !dealerCode) return [];
+    if (status) status.textContent = 'Loading eligible source bins…';
+    const resolved = await api(`/api/scans/resolve-code?${new URLSearchParams({ dealerCode, rawValue: partNumber,
+      barcodeFormat: 'UNKNOWN', entryMode: 'manual' })}`);
+    if (normalizePartText(form.elements.part?.value || '') !== partNumber) return [];
+    const requestedQty = Number(form.elements.qty.value || 1);
+    const manualByBin = new Map((resolved.binOptions || []).map((bin) => [cleanDealerCode(bin.binLocation), Number(bin.availableQty || 0)]));
+    const upiByBin = new Map((resolved.stockEligibility?.upiTrackedBins || []).map((bin) => [cleanDealerCode(bin.binLocation), Number(bin.availableQty || 0)]));
+    const physicalBins = resolved.stockEligibility?.physicalBins || [];
+    const bins = physicalBins.filter((bin) => Number(bin.availableQty || 0) >= requestedQty).map((bin) => {
+      const binLocation = cleanDealerCode(bin.binLocation);
+      const manualQty = manualByBin.get(binLocation) || 0;
+      const upiQty = upiByBin.get(binLocation) || 0;
+      return { ...bin, binLocation, manualQty, upiQty,
+        label: `${binLocation} — ${manualQty ? `${manualQty} manual` : ''}${manualQty && upiQty ? ' | ' : ''}${upiQty ? `${upiQty} UPI-tracked` : ''} available` };
+    });
+    if (!bins.length) {
+      const eligibility = resolved.stockEligibility || {};
+      if (status) status.textContent = Number(eligibility.upiTrackedAvailableQty || 0) > 0
+        ? 'This stock is individually UPI-tracked. Scan its unique QR / UPI in the Scan Barcode / QR box.'
+        : 'No eligible stock is available for this dealer and audit.';
+      return [];
+    }
+    const scope = `${dealerCode}|${partNumber}|${requestedQty}`;
+    if (state.barcodeManualBinPromptScope === scope) return bins;
+    state.barcodeManualBinPromptScope = scope;
+    const selectedBin = await window.DakshSkuBinPicker.choose(bins, partNumber);
+    if (normalizePartText(form.elements.part?.value || '') !== partNumber) return [];
+    if (!selectedBin) {
+      state.barcodeManualBinPromptScope = '';
+      if (status) status.textContent = 'Select a source bin to continue with Manual Outward.';
+      return bins;
+    }
+    form.elements.binLocation.value = selectedBin;
+    form.dataset.manualOutwardBin = selectedBin;
+    const selected = bins.find((bin) => bin.binLocation === selectedBin);
+    form.dataset.manualOutwardRequiresUpi = selected?.manualQty >= requestedQty ? '' : 'true';
+    if (status) status.textContent = form.dataset.manualOutwardRequiresUpi
+      ? `Selected bin ${selectedBin} contains UPI-tracked stock. Scan its unique QR / UPI in the Scan Barcode / QR box.`
+      : `Source bin selected: ${selectedBin}. Stock will be deducted only from this bin.`;
+    return bins;
   }
 
   async function saveBarcodeManualScan() {
     const form = $('#barcodeScanForm');
     if (!form || state.barcodeAutoSaving) return;
     if (form.elements.type.value === 'LOCAL_PART') { $('#localPartSaveBtn').click(); return; }
+    // If a UPI / QR is present, the Manual Save button must not turn it into a
+    // part-only movement. Submit the exact scanned identity through the same
+    // automatic barcode route used by a physical scanner.
+    const rawScan = String(form.elements.rawScan?.value || '').trim();
+    const parsedRaw = rawScan ? parseRawScanText(rawScan) : null;
+    if (rawScan && parsedRaw?.upiId) {
+      fillBarcodePartFromRaw();
+      scheduleBarcodeAutosave(0);
+      return;
+    }
     const stockMovement = ['OUTWARD', 'FITTED'].includes(form.elements.type.value);
-    if (!form.elements.dealerCode.value || !form.elements.part.value.trim() || !(Number(form.elements.qty.value) > 0)) {
-      toast('Dealer, part number and a quantity greater than zero are required.', 'error');
+    const quantity = Number(form.elements.qty.value);
+    if (!form.elements.dealerCode.value || !form.elements.part.value.trim() || !Number.isInteger(quantity) || quantity < 1) {
+      toast('Dealer, part number and a positive whole-number quantity are required.', 'error');
       return;
     }
     if (!stockMovement && !form.elements.binLocation.value.trim()) {
@@ -13065,14 +14057,28 @@
       try {
         const resolved = await api(`/api/scans/resolve-code?${new URLSearchParams({ dealerCode: form.elements.dealerCode.value,
           rawValue: form.elements.part.value.trim(), barcodeFormat: 'UNKNOWN', entryMode: 'manual' })}`);
-        const bins = (resolved.binOptions || []).filter(bin => Number(bin.availableQty) >= Number(form.elements.qty.value));
-        if (!bins.length) {
-          toast('No eligible physical stock for this quantity. Scan its unique UPI if the stock is individually tracked.', 'error');
+        const requestedQty = Number(form.elements.qty.value);
+        const manualBins = (resolved.binOptions || []).filter(bin => Number(bin.availableQty) >= requestedQty);
+        const selectedBin = cleanDealerCode(form.dataset.manualOutwardBin || form.elements.binLocation.value || '');
+        const manualBin = manualBins.find(bin => cleanDealerCode(bin.binLocation) === selectedBin);
+        const physicalBin = (resolved.stockEligibility?.physicalBins || []).find(bin => cleanDealerCode(bin.binLocation) === selectedBin);
+        if (!selectedBin) {
+          await loadBarcodeManualOutwardBins(form);
+          toast('Choose the source bin in the popup before saving outward.', 'error');
           return;
         }
-        sourceBin = bins.length === 1 ? bins[0].binLocation
-          : await window.DakshSkuBinPicker.choose(bins, form.elements.part.value.trim());
-        if (!sourceBin) return;
+        if (!manualBin) {
+          if (physicalBin) {
+            sourceBin = selectedBin;
+          } else {
+            toast('The selected bin no longer has eligible stock. Select a current source bin.', 'error');
+            form.dataset.manualOutwardBin = '';
+            form.elements.binLocation.value = '';
+            state.barcodeManualBinPromptScope = '';
+            await loadBarcodeManualOutwardBins(form);
+            return;
+          }
+        } else sourceBin = selectedBin;
       } catch (error) {
         toast(error.message || 'Could not resolve source stock.', 'error');
         return;
@@ -13141,6 +14147,10 @@
       if (rawInput) rawInput.value = '';
       $('[name="part"]', form).value = '';
       $('[name="qty"]', form).value = 1;
+      if (form.elements.moq) form.elements.moq.value = '';
+      form.dataset.moqPart = '';
+      form.dataset.manualQuantityPart = '';
+      updateBarcodeManualPartWidth(form);
     $$('.suggest-menu', $('#regularPartEntryTab')).forEach((menu) => { menu.innerHTML = ''; menu.style.display = 'none'; });
     } else {
       fillBarcodePartFromRaw();
@@ -13160,6 +14170,7 @@
     }
     $('#barcodeDeviceId').value = ensureDeviceId();
     updateScanTypeFields(form);
+    if (rawStillCurrent) window.DAKSH_NAV?.markClean(form);
     return rawStillCurrent;
   }
 
@@ -13297,9 +14308,436 @@
     setTimeout(() => document.body.classList.remove('print-labels'), 500);
   }
 
+  function quotationFormPayload() {
+    const form = $('#quotationForm');
+    return form ? Object.fromEntries(new FormData(form).entries()) : {};
+  }
+
+  function renderQuotationCalculation(calculation = {}) {
+    const node = $('#quoteCalculationPreview');
+    if (!node) return;
+    const rupees = value => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (calculation.hasEstimatedStockValue === false) {
+      node.innerHTML = [['Applicable audit rate', `${Number(calculation.rate || 0)}%`], ['Minimum audit fee', rupees(calculation.minimumAuditFee)], ['Commercial total', 'To be finalised after stock verification']]
+        .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
+      return;
+    }
+    node.innerHTML = [
+      ['Professional audit fee', rupees(calculation.auditFee)], [`GST (${Number(calculation.gstRate || 0)}%)`, rupees(calculation.gst)],
+      ['Estimated quotation total', rupees(calculation.total)], [`Advance payable (${Number(calculation.advanceRate || 0)}%)`, rupees(calculation.advanceAmount)], ['Balance amount', rupees(calculation.balanceAmount)]
+    ].map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
+  }
+
+  async function refreshQuotationCalculation() {
+    const form = $('#quotationForm');
+    if (!form) return;
+    const data = await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() });
+    renderQuotationCalculation(data.calculation || {});
+  }
+
+  async function previewQuotationPdf() {
+    const form = $('#quotationForm');
+    if (!form || !form.reportValidity()) return;
+    const previewWindow = window.open('', '_blank');
+    if (!previewWindow) throw new Error('Allow pop-ups to preview the quotation PDF.');
+    previewWindow.document.title = 'Preparing quotation preview...';
+    try {
+      const response = await fetch(apiUrl('/api/quotations/preview'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
+        body: JSON.stringify(withActiveDealerBody(quotationFormPayload()))
+      });
+      if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
+      const url = URL.createObjectURL(await response.blob());
+      previewWindow.location.replace(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 120000);
+    } catch (error) { previewWindow.close(); throw error; }
+  }
+
+  async function downloadQuotationPdf(id, filename = 'Audit_Quotation.pdf') {
+    const response = await fetch(apiUrl(`/api/quotations/${encodeURIComponent(id)}/pdf`), { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
+    if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
+    const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }
+
+  function setQuotationTab(id) {
+    $$('.quotation-tab').forEach(button => button.classList.toggle('active', button.dataset.quotationTab === id));
+    $$('.quotation-panel').forEach(panel => panel.classList.toggle('active', panel.id === id));
+  }
+
+  async function loadQuotationList() {
+    const data = await api('/api/quotations'); const rows = data.quotations || []; const target = $('#quoteListRows'); const recent = $('#quoteRecentRows');
+    const totalText = q => String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be finalised' : Number(q.total || 0).toLocaleString('en-IN');
+    const render = (list, node, limit = list.length) => { if (!node) return; node.innerHTML = list.slice(0, limit).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerCode)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be verified' : Number(q.estimatedStockValue || 0).toLocaleString('en-IN'))}</td><td>${escapeHtml(`${q.rate || 0}%`)}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td>${escapeHtml(q.createdBy || '')}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Edit</button> <button class="btn light quote-action" data-quote-action="preview" data-id="${escapeHtml(q.id)}">Preview</button> <button class="btn light quote-action" data-quote-action="download" data-id="${escapeHtml(q.id)}" data-number="${escapeHtml(q.quoteNumber)}">Download</button>${q.status === 'DRAFT' ? ` <button class="btn light quote-action" data-quote-action="submit" data-id="${escapeHtml(q.id)}">Submit</button>` : ''}${q.status === 'PENDING_APPROVAL' ? ` <button class="btn primary quote-action" data-quote-action="approve" data-id="${escapeHtml(q.id)}">Approve</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No quotations found.</td></tr>'; };
+    render(rows, target); if (recent) recent.innerHTML = rows.slice(0, 5).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Open</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No quotations found.</td></tr>';
+  }
+
+  async function openQuotationForEdit(id) {
+    const result = await api(`/api/quotations/${encodeURIComponent(id)}`); const quote = result.quotation; const form = $('#quotationForm');
+    Object.entries({ ...quote, ...quote.calculation, quotationId: quote.id, quotationDate: String(quote.quotationDate || '').slice(0, 10), validityDate: String(quote.validityDate || '').slice(0, 10) }).forEach(([key, value]) => { if (form.elements[key] && value !== undefined && value !== null) form.elements[key].value = value; });
+    if (quote.calculation?.hasEstimatedStockValue === false) form.elements.estimatedStockValue.value = '';
+    setQuotationTab('quoteCreate'); await refreshQuotationCalculation(); $('#quoteSavedActions').hidden = false; $('#quoteDownloadLink').dataset.id = quote.id; $('#quoteDownloadLink').dataset.number = quote.quoteNumber;
+  }
+
+  function bindQuotationWorkspace() {
+    const form = $('#quotationForm');
+    if (!form || form.dataset.bound === 'true') return;
+    form.dataset.bound = 'true';
+    const today = new Date().toISOString().slice(0, 10);
+    if (!form.elements.quotationDate.value) form.elements.quotationDate.value = today;
+    if (!form.elements.validityDate.value) { const future = new Date(); future.setDate(future.getDate() + 30); form.elements.validityDate.value = future.toISOString().slice(0, 10); }
+    form.addEventListener('input', () => refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error)));
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        const payload = quotationFormPayload(); const id = payload.quotationId; delete payload.quotationId;
+        const data = await api(id ? `/api/quotations/${encodeURIComponent(id)}` : '/api/quotations', { method: id ? 'PUT' : 'POST', body: payload });
+        const quote = data.quotation; const actions = $('#quoteSavedActions'); const link = $('#quoteDownloadLink');
+        if (actions) actions.hidden = false;
+        if (link && quote?.id) { link.dataset.id = quote.id; link.dataset.number = quote.quoteNumber; }
+        await loadQuotationList();
+        toast(data.message || 'Quotation saved as draft.', 'success');
+      } catch (error) { toast(error.message || 'Quotation could not be saved.', 'error'); }
+    });
+    $('#quotePreviewButton')?.addEventListener('click', () => previewQuotationPdf().catch(error => toast(error.message || 'PDF preview could not be generated.', 'error')));
+    $('#quoteDownloadLink')?.addEventListener('click', event => downloadQuotationPdf(event.currentTarget.dataset.id, `${event.currentTarget.dataset.number || 'Audit_Quotation'}.pdf`).catch(error => toast(error.message || 'PDF could not be downloaded.', 'error')));
+    $('#quoteSubmitApproval')?.addEventListener('click', async () => { const id = $('#quoteDownloadLink')?.dataset.id; if (!id) return; await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: 'PENDING_APPROVAL' } }); toast('Quotation submitted for approval.', 'success'); await loadQuotationList(); });
+    $$('.quotation-tab').forEach(button => button.addEventListener('click', () => setQuotationTab(button.dataset.quotationTab)));
+    $('#quotationCreateNew')?.addEventListener('click', () => { form.reset(); form.elements.quotationId.value = ''; setQuotationTab('quoteCreate'); refreshQuotationCalculation().catch(() => {}); });
+    $('#quoteRefreshList')?.addEventListener('click', () => loadQuotationList().catch(error => toast(error.message, 'error')));
+    document.addEventListener('click', event => {
+      const button = event.target.closest('.quote-action'); if (!button) return; const id = button.dataset.id;
+      const run = async () => { if (button.dataset.quoteAction === 'edit') return openQuotationForEdit(id); if (button.dataset.quoteAction === 'download') return downloadQuotationPdf(id, `${button.dataset.number || 'Audit_Quotation'}.pdf`); if (button.dataset.quoteAction === 'preview') { const quote = (await api(`/api/quotations/${encodeURIComponent(id)}`)).quotation; const previewWindow = window.open('', '_blank'); const response = await fetch(apiUrl('/api/quotations/preview'), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) }, body: JSON.stringify({ ...quote, ...quote.calculation }) }); if (!response.ok) throw new Error('Preview could not be generated.'); previewWindow.location.replace(URL.createObjectURL(await response.blob())); return; } if (button.dataset.quoteAction === 'submit' || button.dataset.quoteAction === 'approve') { await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: button.dataset.quoteAction === 'approve' ? 'APPROVED' : 'PENDING_APPROVAL' } }); await loadQuotationList(); toast('Quotation status updated.', 'success'); } }; run().catch(error => toast(error.message || 'Quotation action failed.', 'error'));
+    });
+    $('#quoteSettingsForm')?.addEventListener('submit', async event => { event.preventDefault(); const current = (await api('/api/quotations/settings')).settings || {}; const saved = await api('/api/quotations/settings', { method: 'PUT', body: { ...current, ...Object.fromEntries(new FormData(event.currentTarget).entries()) } }); toast('Rate settings saved.', 'success'); renderQuotationCalculation((await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() })).calculation); return saved; });
+    $('#quoteTemplateForm')?.addEventListener('submit', async event => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); const current = (await api('/api/quotations/settings')).settings || {}; await api('/api/quotations/settings', { method: 'PUT', body: { ...current, company: { name: values.companyName, address: values.companyAddress, signatoryName: values.signatoryName, signatoryTitle: values.signatoryTitle } } }); toast('Company profile saved for future quotations.', 'success'); });
+    refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error));
+  }
+
+  async function loadQuotationWorkspace() {
+    bindQuotationWorkspace();
+    const [settingsResponse, dashboard] = await Promise.all([api('/api/quotations/settings'), api('/api/quotations/dashboard')]); const settings = settingsResponse.settings || {};
+    const form = $('#quotationForm'); ['baseRate', 'highRate', 'minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { const field = $(`[name="${key}"]`, $('#quoteSettingsForm')); if (field) field.value = settings[key] ?? ''; });
+    ['minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { if (form?.elements[key] && !form.elements.quotationId.value) form.elements[key].value = settings[key] ?? form.elements[key].value; });
+    const template = $('#quoteTemplateForm'); if (template) { template.elements.companyName.value = settings.company?.name || ''; template.elements.companyAddress.value = settings.company?.address || ''; template.elements.signatoryName.value = settings.company?.signatoryName || ''; template.elements.signatoryTitle.value = settings.company?.signatoryTitle || ''; }
+    const summary = dashboard.summary || {}; [['quoteTotal', 'total'], ['quoteDrafts', 'drafts'], ['quotePending', 'pending'], ['quoteApproved', 'approved']].forEach(([id, key]) => { const node = $(`#${id}`); if (node) node.textContent = summary[key] || 0; }); if ($('#quoteValue')) $('#quoteValue').textContent = `₹ ${Number(summary.value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+    await Promise.all([refreshQuotationCalculation(), loadQuotationList()]);
+  }
+
+  let accessControlState = { policy: { roles: {}, users: {} }, resources: [], actions: [], users: [], assignments: [], expanded: {}, loading: false, error: '' };
+  function setAccessControlMessage(message = '', type = '') { const node = $('#accessControlMessage'); if (!node) return; node.textContent = message; node.className = `form-message ${type}`.trim(); }
+  function setupAccessPermissionColumnResize() {
+    const table = $('#accessPermissionRows')?.closest('table');
+    if (!table || table.dataset.columnResizeBound === 'true') return;
+    table.dataset.columnResizeBound = 'true';
+    const key = `daksh_access_permission_column_widths_${state.user?.id || 'super-admin'}`;
+    let saved = [];
+    try { saved = JSON.parse(storageGet(key) || '[]'); } catch (_) { saved = []; }
+    const headers = Array.from(table.querySelectorAll('thead th'));
+    const widths = headers.map((header, index) => Math.max(index === 0 ? 220 : 108, Number(saved[index]) || header.getBoundingClientRect().width));
+    const apply = () => { headers.forEach((header, index) => { header.style.width = `${widths[index]}px`; }); table.style.width = `${widths.reduce((total, width) => total + width, 0)}px`; };
+    apply();
+    headers.forEach((header, index) => {
+      header.classList.add('access-resizable-column');
+      const handle = document.createElement('span'); handle.className = 'access-column-resize-handle'; handle.title = 'Drag to resize this column'; handle.setAttribute('aria-hidden', 'true'); header.append(handle);
+      handle.addEventListener('pointerdown', event => {
+        event.preventDefault(); event.stopPropagation(); const startX = event.clientX, startWidth = widths[index]; handle.setPointerCapture?.(event.pointerId);
+        const move = pointer => { widths[index] = Math.max(index === 0 ? 180 : 82, startWidth + pointer.clientX - startX); apply(); };
+        const finish = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', finish); storageSet(key, JSON.stringify(widths.map(Math.round))); };
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', finish, { once: true });
+      });
+    });
+  }
+  function accessTarget() { return $('#accessUserSelect')?.value || $('#accessRoleSelect')?.value || 'admin'; }
+  function accessBucket() { return $('#accessUserSelect')?.value ? 'users' : 'roles'; }
+  function accessOverrides() { const bucket = accessBucket(); const key = accessTarget(); return accessControlState.policy[bucket]?.[key] || {}; }
+  function renderAccessPermissions() {
+    const search = String($('#accessSearch')?.value || '').toLowerCase(), overrides = accessOverrides(), actions = ['show','view','create','edit','delete','import','export','print','approve','price'];
+    const matches = r => !search || r.name.toLowerCase().includes(search) || r.key.toLowerCase().includes(search);
+    const cell = (resource, action) => {
+      if (resource.actions && !resource.actions.includes(action)) return '<td class="muted" aria-label="Not applicable">—</td>';
+      const impliedByImport = resource.id === 'function:recon-excel-upload' && ['show', 'view'].includes(action) && overrides[resource.id]?.import === true;
+      return `<td><input type="checkbox" aria-label="${escapeHtml(action)} ${escapeHtml(resource.name)}" data-access-resource="${escapeHtml(resource.id)}" data-access-action="${action}" ${overrides[resource.id]?.[action] === true || impliedByImport ? 'checked' : ''} ${impliedByImport ? 'disabled title="Granted by Import permission"' : ''}></td>`;
+    };
+    const moduleRows = accessControlState.resources.filter(r => r.kind === 'module' || r.kind === 'tab');
+    const hasHierarchy = accessControlState.resources.some(resource => resource.parentId);
+    const rows = (hasHierarchy ? moduleRows.filter(module => matches(module) || accessControlState.resources.some(child => child.parentId === module.id && matches(child))).map(module => {
+      const children = accessControlState.resources.filter(child => child.parentId === module.id && matches(child)); const expanded = search || accessControlState.expanded[module.id] !== false;
+      return `<tr class="access-module-row"><td colspan="11"><button class="btn light" type="button" data-access-toggle="${escapeHtml(module.id)}" aria-expanded="${expanded}">${expanded ? '▾' : '▸'} ${escapeHtml(module.name)}</button><small class="muted"> Main module</small></td></tr>${expanded ? children.map(resource => `<tr class="access-child-row"><td><strong>${escapeHtml(resource.name)}</strong><small class="muted">${resource.kind === 'report' ? 'Report' : 'Function'}${overrides[resource.id] ? ' · override' : ' · inherited/default'}</small></td>${actions.map(action => cell(resource, action)).join('')}</tr>`).join('') : ''}`;
+    }).join('') : accessControlState.resources.filter(matches).map(resource => `<tr><td><strong>${escapeHtml(resource.name)}</strong><small class="muted">${escapeHtml(resource.kind)}${overrides[resource.id] ? ' · override' : ' · inherited/default'}</small></td>${actions.map(action => cell(resource, action)).join('')}</tr>`).join(''));
+    const table = $('#accessPermissionRows'); if (table) table.innerHTML = accessControlState.loading ? '<tr><td colspan="11" class="muted">Loading registered modules and functions…</td></tr>' : rows || `<tr><td colspan="11" class="muted">${search ? 'No registered items match this search. Clear the search to view all permissions.' : 'No permission resources were returned by the server.'}</td></tr>`;
+    const reports = accessControlState.resources.filter(r => r.kind === 'report').map(r => `<tr><td><strong>${escapeHtml(r.name)}</strong></td>${['show','view','export','print','approve'].map(action => cell(r, action)).join('')}</tr>`).join('');
+    const reportList = $('#accessReportList'); if (reportList) reportList.innerHTML = `<table><thead><tr><th>Report</th><th>Show</th><th>View</th><th>Excel / CSV Export</th><th>PDF / Print</th><th>Verify New Part</th></tr></thead><tbody>${reports || '<tr><td colspan="6" class="muted">No reports registered.</td></tr>'}</tbody></table>`;
+    const tabs = moduleRows.map(r => `<tr><td><strong>${escapeHtml(r.name)}</strong></td>${cell(r, 'show')}${cell(r, 'view')}<td>${overrides[r.id]?.show === true && overrides[r.id]?.view === true ? 'Visible' : 'Hidden until Show and View are both selected'}</td></tr>`).join(''); const tabList = $('#accessTabList'); if (tabList) tabList.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Tab</th><th>Show</th><th>View</th><th>Effective status</th></tr></thead><tbody>${tabs}</tbody></table></div>`;
+  }
+  function renderAccessAssignments() { const node = $('#accessAssignmentRows'); if (!node) return; node.innerHTML = accessControlState.assignments.map(a => `<tr><td>${escapeHtml(a.name || a.username || '-')}<small class="muted">${escapeHtml(a.username || '')}</small></td><td>${escapeHtml(roleDisplayName(a.role))}</td><td><input data-assignment-dealer="${escapeHtml(a.userId)}" value="${escapeHtml((a.dealerCodes || []).join(', '))}" aria-label="Dealer assignment for ${escapeHtml(a.username || '')}"></td><td><input data-assignment-audit="${escapeHtml(a.userId)}" value="${escapeHtml(a.auditId || '')}" aria-label="Audit assignment for ${escapeHtml(a.username || '')}"></td><td><span>${escapeHtml(a.auditStatus || (a.dealerCodes?.length ? 'Assigned' : 'No Active Audit Assigned'))}</span><button class="btn light" data-save-assignment="${escapeHtml(a.userId)}" type="button">Save</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No assignments found.</td></tr>'; }
+  function renderAccessRoles() { const node = $('#accessRoleRows'); if (!node) return; const roles = ['super_admin', 'admin', 'audit_user', 'mobile_user']; node.innerHTML = roles.map(role => { const users = accessControlState.users.filter(user => normalizeUiRole(user.role) === role); return `<tr><td>${escapeHtml(roleDisplayName(role))}</td><td>${users.length ? users.map(user => escapeHtml(user.name || user.username)).join(', ') : '<span class="muted">No assigned users</span>'}</td><td>${role === 'super_admin' ? 'Always allowed' : 'Denied'}</td></tr>`; }).join(''); }
+  function renderAccessPreview(effective, selectedRole, selectedUserId) {
+    const node = $('#accessPreviewResult'); if (!node) return;
+    const selectedUser = selectedUserId ? accessControlState.users.find(user => String(user.id) === String(selectedUserId)) : null;
+    const subject = selectedUser ? `${selectedUser.name || selectedUser.username} (${roleDisplayName(selectedUser.role)})` : `${roleDisplayName(selectedRole)} role default`;
+    const modules = accessControlState.resources.filter(resource => resource.kind === 'module' || resource.kind === 'tab').filter(resource => effective[resource.id]?.show && effective[resource.id]?.view);
+    const content = modules.map(module => {
+      const moduleChildren = accessControlState.resources.filter(resource => resource.parentId === module.id);
+      const children = moduleChildren.map(resource => {
+        const permissions = effective[resource.id] || {}; const actions = Object.entries(permissions).filter(([, allowed]) => allowed).map(([action]) => action.replace(/^./, letter => letter.toUpperCase()));
+        return actions.length ? `<li><strong>${escapeHtml(resource.name)}</strong><span>${escapeHtml(actions.join(', '))}</span></li>` : '';
+      }).filter(Boolean).join('');
+      const hiddenChildren = moduleChildren.filter(resource => !Object.values(effective[resource.id] || {}).some(Boolean)).map(resource => resource.name);
+      return `<section><h4>${escapeHtml(module.name)} <small class="access-preview-will-show">Will show</small></h4>${children ? `<ul>${children}</ul>` : '<p class="muted">Module access only; no child function is currently allowed.</p>'}${hiddenChildren.length ? `<p class="access-preview-will-hide">Will hide: ${escapeHtml(hiddenChildren.join(', '))}</p>` : ''}</section>`;
+    }).join('');
+    const hiddenModules = accessControlState.resources.filter(resource => resource.kind === 'module' || resource.kind === 'tab').filter(resource => !(effective[resource.id]?.show && effective[resource.id]?.view)).map(resource => resource.name);
+    const previewModule = modules.find(module => module.id === 'tab:scan') || modules.find(module => accessControlState.resources.some(resource => resource.parentId === module.id)) || modules[0];
+    const visualNavigation = previewModule ? `<section class="access-preview-shell" aria-label="Visual navigation preview"><aside><span class="access-preview-brand">DAKSH</span>${modules.map(module => `<div class="access-preview-nav-item${module === previewModule ? ' active' : ''}">${escapeHtml(module.name)}</div>`).join('')}</aside><main><span class="muted">Preview mode · ${escapeHtml(subject)}</span><h3>${escapeHtml(previewModule.name)}</h3><p>This is a read-only copy of the screen the selected user will see. Hidden sub-tabs are removed.</p><div id="accessPreviewScreen" class="access-preview-live-screen"></div></main></section>` : '';
+    node.innerHTML = `<header><strong>Preview as ${escapeHtml(subject)}</strong><button class="btn light" type="button" data-close-access-preview>Close</button></header><p class="muted">This preview uses your current unsaved checkbox choices. Save is not required to check what will show or hide.</p>${hiddenModules.length ? `<p class="access-preview-will-hide"><strong>Hidden main modules:</strong> ${escapeHtml(hiddenModules.join(', '))}</p>` : ''}${visualNavigation}${content || '<p class="muted">No modules are permitted for this selection.</p>'}`;
+    if (previewModule) {
+      const source = document.getElementById(previewModule.key);
+      const target = $('#accessPreviewScreen');
+      if (source && target) {
+        const clone = source.cloneNode(true);
+        const previewNested = { 'function:scan-regular-part': ['#regularPartTab', '#regularPartEntryTab'], 'function:scan-local-part': ['#localPartTab', '#localPartEntryTab'], 'function:scan-excel-upload': ['#excelStockUploadTab', '#excelStockUploadPanel'], 'function:scan-barcode': ['#barcodeScanStep'], 'function:scan-history': ['.scan-history-table'] };
+        Object.entries(previewNested).forEach(([resource, selectors]) => { const allow = effective[resource]?.show === true && effective[resource]?.view === true; if (!allow) selectors.forEach(selector => clone.querySelectorAll(selector).forEach(element => element.remove())); });
+        clone.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+        clone.querySelectorAll('button,input,select,textarea').forEach(element => { element.disabled = true; });
+        clone.classList.add('access-preview-screen-clone', 'active'); target.append(clone);
+      }
+    }
+    node.classList.remove('hidden');
+  }
+  async function loadAccessControl() {
+    if (normalizeUiRole(state.user?.role) !== 'super_admin') return;
+    accessControlState.loading = true; accessControlState.error = ''; setAccessControlMessage('Loading registered modules, reports, users and assignments…'); renderAccessPermissions();
+    try {
+      const [registry, saved, users, assignments] = await Promise.all([api('/api/access-control/registry'), api('/api/access-control/policy'), api('/api/access-control/users'), api('/api/access-control/assignments')]);
+      if (!Array.isArray(registry.resources) || !registry.resources.length) throw new Error('The permission registry returned no resources.');
+      accessControlState = { ...accessControlState, policy: saved.policy || { roles: {}, users: {} }, resources: registry.resources, actions: registry.actions || [], users: users.users || [], assignments: assignments.assignments || [], loading: false };
+      const select = $('#accessUserSelect'); if (select) { const selected = select.value; select.innerHTML = '<option value="">Role default</option>' + accessControlState.users.filter(u => normalizeUiRole(u.role) !== 'super_admin').map(u => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.name || u.username)} (${escapeHtml(roleDisplayName(u.role))})</option>`).join(''); select.value = selected; }
+      renderAccessPermissions(); renderAccessAssignments(); renderAccessRoles(); setAccessControlMessage(`${accessControlState.resources.length} modules/functions and ${registry.reports?.length || 0} reports loaded.`, 'success');
+    } catch (error) { accessControlState.loading = false; accessControlState.error = error.message || 'Unable to load Access Control data.'; renderAccessPermissions(); setAccessControlMessage(accessControlState.error, 'error'); throw error; }
+  }
+  async function saveAccessPolicy() { await api('/api/access-control/policy', { method: 'PUT', body: { policy: accessControlState.policy } }); toast('Access policy saved. New requests use the updated permission immediately.', 'success'); }
+  async function loadAccessLogs() { const data = await api('/api/access-control/logs'); const node = $('#accessLogRows'); if (node) node.innerHTML = (data.logs || []).map(row => `<tr><td>${escapeHtml(new Date(row.timestamp || row.createdAt || Date.now()).toLocaleString())}</td><td>${escapeHtml(row.performedByUsername || '-')}</td><td>${escapeHtml(roleDisplayName(row.performedByRole))}</td><td>${escapeHtml(row.action || '-')}</td><td>${escapeHtml(row.remarks || '-')}</td><td>${escapeHtml([row.dealerCode, row.auditId].filter(Boolean).join(' / ') || '-')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No access events recorded yet.</td></tr>'; }
+  function bindAccessControlTabLayout() {
+    const container = $('.access-control-tabs');
+    if (!container || container.dataset.layoutBound === 'true') return;
+    container.dataset.layoutBound = 'true';
+    const key = `daksh_access_control_tab_layout_${state.user?.id || 'super-admin'}`;
+    let saved = {};
+    try { saved = JSON.parse(storageGet(key) || '{}') || {}; } catch (_) { saved = {}; }
+    const buttons = () => $$('.access-control-tabs [data-access-tab]');
+    const save = () => storageSet(key, JSON.stringify({ order: buttons().map(button => button.dataset.accessTab), widths: Object.fromEntries(buttons().map(button => [button.dataset.accessTab, Math.round(button.getBoundingClientRect().width)])) }));
+    const byName = Object.fromEntries(buttons().map(button => [button.dataset.accessTab, button]));
+    (saved.order || []).forEach(name => { if (byName[name]) container.appendChild(byName[name]); });
+    buttons().forEach(button => {
+      const width = Number(saved.widths?.[button.dataset.accessTab] || 0);
+      if (width >= 128) button.style.width = `${Math.min(360, width)}px`;
+      button.draggable = true;
+      button.addEventListener('dragstart', event => { button.classList.add('dragging'); event.dataTransfer.effectAllowed = 'move'; });
+      button.addEventListener('dragend', () => { button.classList.remove('dragging'); save(); });
+      button.addEventListener('dragover', event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; });
+      button.addEventListener('drop', event => { event.preventDefault(); const source = $('.access-control-tabs .dragging'); if (source && source !== button) container.insertBefore(source, button); save(); });
+      const handle = document.createElement('span'); handle.className = 'access-tab-resize-handle'; handle.title = 'Drag to resize'; handle.setAttribute('aria-hidden', 'true'); button.appendChild(handle);
+      handle.addEventListener('pointerdown', event => {
+        event.preventDefault(); event.stopPropagation();
+        const startX = event.clientX; const startWidth = button.getBoundingClientRect().width;
+        handle.setPointerCapture?.(event.pointerId);
+        const resize = move => { button.style.width = `${Math.max(128, Math.min(360, startWidth + move.clientX - startX))}px`; };
+        const finish = () => { document.removeEventListener('pointermove', resize); document.removeEventListener('pointerup', finish); save(); };
+        document.addEventListener('pointermove', resize); document.addEventListener('pointerup', finish, { once: true });
+      });
+    });
+  }
+
+  function bindAccessControl() {
+    bindAccessControlTabLayout();
+    setupAccessPermissionColumnResize();
+    $$('.access-control-tabs [data-access-tab]').forEach(button => button.addEventListener('click', () => { $$('.access-control-tabs [data-access-tab]').forEach(item => item.classList.toggle('active', item === button)); $$('[data-access-panel]').forEach(panel => panel.classList.toggle('hidden', panel.dataset.accessPanel !== button.dataset.accessTab)); if (button.dataset.accessTab === 'logs') loadAccessLogs().catch(error => toast(error.message, 'error')); }));
+    $('#accessRoleSelect')?.addEventListener('change', () => { if ($('#accessUserSelect')) $('#accessUserSelect').value = ''; renderAccessPermissions(); }); $('#accessUserSelect')?.addEventListener('change', renderAccessPermissions); $('#accessSearch')?.addEventListener('input', renderAccessPermissions);
+    $('#accessControl')?.addEventListener('change', event => { const input = event.target; if (!input.dataset.accessResource) return; const bucket = accessBucket(); const target = accessTarget(); accessControlState.policy[bucket] ||= {}; accessControlState.policy[bucket][target] ||= {}; accessControlState.policy[bucket][target][input.dataset.accessResource] ||= {}; accessControlState.policy[bucket][target][input.dataset.accessResource][input.dataset.accessAction] = input.checked; renderAccessPermissions(); });
+    $('#accessControl')?.addEventListener('click', event => { const toggle = event.target.closest('[data-access-toggle]'); if (!toggle) return; const id = toggle.dataset.accessToggle; accessControlState.expanded[id] = toggle.getAttribute('aria-expanded') !== 'true'; renderAccessPermissions(); });
+    $('#accessExpandAll')?.addEventListener('click', () => { accessControlState.resources.filter(r => r.kind === 'module' || r.kind === 'tab').forEach(r => { accessControlState.expanded[r.id] = true; }); renderAccessPermissions(); });
+    $('#accessCollapseAll')?.addEventListener('click', () => { accessControlState.resources.filter(r => r.kind === 'module' || r.kind === 'tab').forEach(r => { accessControlState.expanded[r.id] = false; }); renderAccessPermissions(); });
+    $('#accessPreview')?.addEventListener('click', async event => { event.stopImmediatePropagation(); const userId = $('#accessUserSelect')?.value || ''; const selectedRole = $('#accessRoleSelect')?.value || 'audit_user'; try { const data = await api('/api/access-control/preview', { method: 'POST', body: { role: selectedRole, userId, policy: accessControlState.policy } }); renderAccessPreview(data.effective || {}, selectedRole, userId); } catch (error) { toast(error.message || 'Unable to preview access.', 'error'); } }, true);
+    $('#accessPreviewResult')?.addEventListener('click', event => { if (event.target.closest('[data-close-access-preview]')) $('#accessPreviewResult')?.classList.add('hidden'); });
+    $('#accessSelectAll')?.addEventListener('click', () => { $$('#accessPermissionRows input').forEach(input => { if (!input.checked) { input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); } }); }); $('#accessDeselectAll')?.addEventListener('click', () => { $$('#accessPermissionRows input').forEach(input => { if (input.checked) { input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); } }); }); $('#accessReset')?.addEventListener('click', () => { const bucket = accessBucket(); const target = accessTarget(); if (accessControlState.policy[bucket]) delete accessControlState.policy[bucket][target]; renderAccessPermissions(); }); $('#accessPreview')?.addEventListener('click', async () => { const userId = $('#accessUserSelect')?.value || ''; const role = $('#accessRoleSelect')?.value || 'audit_user'; const data = await api(`/api/access-control/preview?role=${encodeURIComponent(role)}&userId=${encodeURIComponent(userId)}`); const allowed = Object.entries(data.effective || {}).filter(([, permissions]) => permissions.view).map(([resource]) => resource.replace(/^(tab|report):/, '')).join(', '); window.alert(`Effective view access: ${allowed || 'No permitted resources'}`); }); $('#accessSavePolicy')?.addEventListener('click', () => saveAccessPolicy().then(() => setAccessControlMessage('Permission changes saved and will be enforced on the next request.', 'success')).catch(error => { setAccessControlMessage(error.message, 'error'); toast(error.message, 'error'); })); $('#accessRefreshAssignments')?.addEventListener('click', () => loadAccessControl().catch(error => toast(error.message, 'error'))); $('#accessRefreshLogs')?.addEventListener('click', () => loadAccessLogs().catch(error => toast(error.message, 'error'))); $('#accessAssignmentRows')?.addEventListener('click', async event => { const id = event.target.dataset.saveAssignment; if (!id) return; const dealer = $(`[data-assignment-dealer="${CSS.escape(id)}"]`)?.value || ''; const audit = $(`[data-assignment-audit="${CSS.escape(id)}"]`)?.value || ''; try { await api(`/api/access-control/assignments/${encodeURIComponent(id)}`, { method: 'PUT', body: { dealerAccess: dealer, auditId: audit } }); setAccessControlMessage('Dealer and audit assignment saved.', 'success'); await loadAccessControl(); } catch (error) { setAccessControlMessage(error.message, 'error'); toast(error.message, 'error'); } });
+  }
+  function permittedReportTypes() {
+    if (!state.effectiveAccessLoaded) return Object.keys(REPORT_TITLES);
+    return Object.keys(REPORT_TITLES).filter((type) => {
+      const permission = state.effectiveAccess[`report:${type}`];
+      return permission?.show === true && permission?.view === true;
+    });
+  }
+
+  function isReportTypePermitted(type) {
+    return !state.effectiveAccessLoaded || permittedReportTypes().includes(type);
+  }
+
+  function permittedViewIds() {
+    if (!state.effectiveAccessLoaded) return [];
+    return Object.entries(state.effectiveAccess)
+      .filter(([resource, permissions]) => resource.startsWith('tab:') && permissions?.show === true && permissions?.view === true)
+      .map(([resource]) => resource.slice(4));
+  }
+
+  function isViewPermitted(viewId) {
+    return !state.effectiveAccessLoaded || permittedViewIds().includes(viewId);
+  }
+
+  function applyReportPermissionVisibility() {
+    const select = $('#reportTypeSelect');
+    if (!select || !state.effectiveAccessLoaded) return;
+    const permitted = new Set(permittedReportTypes());
+    Array.from(select.options).forEach((option) => {
+      if (!option.value) return;
+      const allowed = permitted.has(option.value);
+      option.hidden = !allowed;
+      option.disabled = !allowed;
+    });
+    const fallback = permittedReportTypes()[0] || '';
+    if (!permitted.has(select.value)) {
+      if (fallback) setReportTab(fallback, { persist: false });
+      else {
+        select.value = '';
+        state.lastReportType = '';
+        resetReportPreview('No reports have been permitted for this account.');
+      }
+    }
+  }
+
+  function partMasterActionAllowed(action) {
+    const role = normalizeUiRole(state.user?.role);
+    if (role === 'super_admin') return true;
+    // Older running servers still advertise the former Admin create/edit
+    // baseline. Their registry lacks this key, so fail closed until updated.
+    if (role === 'admin' && !Object.hasOwn(state.effectiveAccess, 'function:admin-delete-manager')) return false;
+    return state.effectiveAccess['function:part-master']?.[action] === true;
+  }
+
+  async function applyEffectiveAccess() {
+    const data = await api('/api/auth/effective-access'); const effective = data.effective || {};
+    state.effectiveAccess = effective;
+    state.effectiveAccessLoaded = true;
+    Object.entries(effective).forEach(([resource, permissions]) => {
+      if (!resource.startsWith('tab:')) return;
+      const view = resource.slice(4); const link = $(`.side-link[data-view="${CSS.escape(view)}"]`);
+      if (link) link.classList.toggle('hidden', permissions.show !== true || permissions.view !== true);
+    });
+    // These selectors correspond to the concrete nested controls in Daksh.html.
+    // Backend checks remain authoritative; this only keeps the desktop UI honest.
+    const nested = {
+      'function:scan-regular-part': ['#regularPartTab', '#regularPartEntryTab'],
+      'function:scan-local-part': ['#localPartTab', '#localPartEntryTab'],
+      'function:scan-excel-upload': ['#excelStockUploadTab', '#excelStockUploadPanel'],
+      'function:scan-save-manual': ['#manualScanForm button[type="submit"]'],
+      'function:scan-barcode': ['#barcodeScanStep'],
+      'function:scan-history': ['.scan-history-table'],
+      'function:bin-transfer-history': ['[data-bin-transfer-tab="binTransferHistoryTab"]', '#binTransferHistoryTab'],
+      'function:bin-label-print': ['[data-bin-transfer-tab="binLabelPrintTab"]', '#binLabelPrintTab'],
+      'function:bin-master-sequence': ['[data-bin-transfer-tab="binSequenceTab"]', '#binSequenceTab'],
+      'function:part-master-import': ['#uploadMissingCatalogueBtn'],
+      'function:part-master-price': ['#updateCataloguePricesBtn'],
+      'function:quotation-create': ['[data-quotation-tab="quoteCreate"]', '#quoteCreate'],
+      'function:quotation-rate-settings': ['[data-quotation-tab="quoteRates"]', '#quoteRates']
+    };
+    Object.entries(nested).forEach(([resource, selectors]) => {
+      const permissions = effective[resource] || {};
+      // A screen/tab needs both visibility permissions.  A write-only button
+      // (Save Manual Scan) remains available only when Create is allowed.
+      const allow = resource === 'function:scan-save-manual' ? permissions.create === true : permissions.show === true && permissions.view === true;
+      selectors.forEach(selector => $$(selector).forEach(node => { node.classList.toggle('hidden', !allow); node.classList.toggle('access-control-hidden', !allow); node.hidden = !allow; if ('disabled' in node) node.disabled = !allow; }));
+    });
+    const superAdmin = normalizeUiRole(state.user?.role) === 'super_admin';
+    const allowed = (resource, action = 'view') => superAdmin || (effective[resource]?.[action] === true && (action !== 'view' || effective[resource]?.show === true));
+    const visibility = (selector, show) => $$(selector).forEach(node => {
+      node.classList.toggle('hidden', !show);
+      node.classList.toggle('access-control-hidden', !show);
+      node.hidden = !show;
+      if ('disabled' in node) node.disabled = !show;
+    });
+    const reconUploadView = allowed('function:recon-excel-upload');
+    const reconReportView = allowed('function:recon-final-summary');
+    visibility('#reconciliation .recon-upload-card, #stockUploadHistoryBtn', reconUploadView);
+    visibility('#dealerStockUploadForm, #dealerStockTemplateDownloadBtn', allowed('function:recon-excel-upload', 'import'));
+    visibility('#reconciliation .recon-summary-card, #reconciliation .recon-report-card, #reconFilters, .recon-tab[data-recon-tab="reconSummaryTab"]', reconReportView);
+    visibility('#reconExcel', allowed('function:recon-final-summary', 'export'));
+    visibility('#reconPdf', allowed('function:recon-final-summary', 'print'));
+    visibility('#reconDeleteStockBtn', superAdmin);
+    visibility('#reconReprocessBtn', allowed('function:recon-approve', 'approve'));
+    const reconNotice = $('#reconciliationAccessMessage');
+    if (reconNotice) reconNotice.classList.toggle('hidden', reconUploadView || reconReportView);
+    if (!reconReportView) {
+      const summaryPanel = $('#reconSummaryTab');
+      if (summaryPanel) { summaryPanel.hidden = true; summaryPanel.classList.remove('active'); }
+      state.reconRows = [];
+      state.reconLoaded = false;
+      renderReconciliationRows();
+    } else if ($('.view.active')?.id === 'reconciliation' && !state.reconLoaded && activeReconDealer()) {
+      loadReconciliation({ silent: true }).catch(() => {});
+    }
+    const masterSections = {
+      partMasterTab: 'function:part-master',
+      dealerAuditTab: 'function:dealer-master',
+      userApprovalTab: 'function:user-management',
+      adminDeleteMasterTab: 'function:admin-delete-manager',
+      scanModificationHistoryTab: 'function:scan-modification-history',
+      backupTab: 'function:master-backup',
+      toolsTab: 'function:master-tools'
+    };
+    Object.entries(masterSections).forEach(([panelId, resource]) => {
+      const show = allowed(resource) && allowed(resource, 'view');
+      const tabButton = $(`.master-tab[data-master-tab="${panelId}"]`);
+      if (tabButton) tabButton.dataset.accessAllowed = String(show);
+      visibility(`.master-tab[data-master-tab="${panelId}"]`, show);
+      const panel = $(`#${panelId}`);
+      if (panel && !show) { panel.hidden = true; panel.classList.remove('active'); }
+    });
+    const visibleMasterTab = $('.master-tab.active:not(.hidden)') || $$('.master-tab').find(node => !node.classList.contains('hidden'));
+    if (visibleMasterTab) {
+      $$('.master-tab').forEach(node => { const active = node === visibleMasterTab; node.classList.toggle('active', active); node.setAttribute('aria-selected', String(active)); });
+      $$('.master-tab-panel').forEach(panel => { const active = panel.id === visibleMasterTab.dataset.masterTab; panel.hidden = !active; panel.classList.toggle('active', active); panel.classList.toggle('hidden', !active); });
+    }
+    const partCreateAllowed = partMasterActionAllowed('create');
+    const partEditAllowed = partMasterActionAllowed('edit');
+    ['#addPartTopBtn', '#partEntryCard', '#savePartBtn'].forEach(selector => { const node = $(selector); if (node) node.dataset.accessAllowed = String(partCreateAllowed); });
+    const editButton = $('#editPartTopBtn'); if (editButton) editButton.dataset.accessAllowed = String(partEditAllowed);
+    visibility('#addPartTopBtn, #partEntryCard, #savePartBtn', partCreateAllowed);
+    visibility('#editPartTopBtn', partEditAllowed);
+    visibility('#partExportSearchBtn, #downloadCompletePartMasterBtn', allowed('function:part-master-export', 'export'));
+    visibility('#refreshPartPricesTopBtn, #auditPriceRefreshCard', allowed('function:part-master-price', 'price'));
+    const canManageCatalogue = superAdmin || allowed('function:part-master-import', 'import') || allowed('function:part-master', 'delete');
+    visibility('.part-master-more, #downloadCatalogueTemplateBtn', canManageCatalogue);
+    visibility('#uploadMissingCatalogueBtn', allowed('function:part-master-import', 'import'));
+    visibility('#deleteCatalogueBtn, #deleteReuploadCatalogueBtn', partMasterActionAllowed('delete'));
+    document.body.classList.toggle('part-master-readonly', !partCreateAllowed && !partEditAllowed && !partMasterActionAllowed('delete'));
+    if ($('.view.active')?.id === 'master' && state.masterSearchRows.length) loadParts(state.masterSearch.page || 1).catch(() => {});
+    applyReportPermissionVisibility();
+    updateReportButtons();
+    const activeView = $('.view.active')?.id;
+    if (activeView && !isViewPermitted(activeView)) {
+      const fallback = permittedViewIds()[0];
+      if (fallback) openView(fallback);
+    }
+  }
+
   function openView(viewId, title) {
+    const requestedLegacyQr = viewId === 'qr';
+    if (requestedLegacyQr) viewId = 'binTransfer';
+    if (window.DAKSH_NAV?.guardView(viewId, () => openView(viewId, title))) return;
     if (viewId === 'admin') viewId = 'master';
     const role = normalizeUiRole(state.user && state.user.role);
+    if (viewId === 'accessControl' && role !== 'super_admin') { toast('Super Admin access is required.', 'error'); viewId = 'dashboard'; }
+    if (!isViewPermitted(viewId)) {
+      const fallback = permittedViewIds()[0];
+      if (!fallback) {
+        toast('No application tabs have been permitted for this account.', 'error');
+        return;
+      }
+      if (fallback !== viewId) {
+        toast('This tab is not permitted for your account.', 'error');
+        viewId = fallback;
+      }
+    }
     if (['audit_user', 'mobile_user'].includes(role)
       && !['dashboard', 'scan', 'binTransfer', 'reports', 'master'].includes(viewId)) {
       toast('This section is not available for your role.', 'error');
@@ -13310,6 +14748,7 @@
       return;
     }
     if (!$(`#${viewId}`)) viewId = 'dashboard';
+    window.DAKSH_NAV?.commitView(viewId, next => openView(next));
     localStorage.setItem(ACTIVE_VIEW_KEY, viewId);
     Array.from(document.body.classList)
       .filter((className) => className.startsWith('view-active-'))
@@ -13333,6 +14772,9 @@
     if (viewId === 'binTransfer') {
       const dealerCode = binTransferCriteria().dealerCode;
       if (dealerCode) loadBinTransferBins(dealerCode).catch((error) => toast(error.message, 'error'));
+      if (requestedLegacyQr) {
+        $('[data-bin-transfer-tab="binLabelPrintTab"]')?.click();
+      }
     }
     if (viewId === 'scan') {
       // Scan has one operator workspace; legacy controls only support existing adapters.
@@ -13356,7 +14798,9 @@
     }
     if (viewId === 'master') {
       const searchJobs = [loadPartSearchFilters(), loadParts(1)];
-      if (isAdmin()) searchJobs.push(loadCatalogueRequiredColumns(), loadUsers());
+      if (isAdmin() && (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true)) searchJobs.push(loadUsers());
+      if (normalizeUiRole(state.user?.role) === 'super_admin') searchJobs.push(loadAuthSessionSettings());
+      if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) searchJobs.push(loadCatalogueRequiredColumns());
       Promise.all(searchJobs).catch((error) => toast(error.message, 'error'));
     }
     if (viewId === 'validator') {
@@ -13368,9 +14812,11 @@
     if (viewId === 'archiveRestore') {
       loadAuditBackups().catch((error) => toast(error.message, 'error'));
     }
+    if (viewId === 'accessControl') loadAccessControl().catch((error) => toast(error.message, 'error'));
     if (viewId === 'reconciliation' && !state.reconLoaded && activeReconDealer()) {
       loadReconciliation().catch((error) => toast(error.message, 'error'));
     }
+    if (viewId === 'quotations') loadQuotationWorkspace().catch((error) => toast(error.message, 'error'));
   }
 
   function restoreActiveViewShell() {
@@ -13421,7 +14867,7 @@
         openView(button.dataset.view, button.textContent.trim());
       });
     });
-    $$('.subtab').forEach((button) => {
+    $$('.subtab[data-subview]').forEach((button) => {
       button.addEventListener('click', () => {
         $$('.subtab').forEach((item) => item.classList.remove('active'));
         button.classList.add('active');
@@ -13445,6 +14891,7 @@
     $$('.master-tab').forEach((button) => {
       button.addEventListener('click', () => {
         const target = button.dataset.masterTab;
+        if (button.hidden || button.classList.contains('hidden') || button.classList.contains('access-control-hidden')) return;
         if (button.classList.contains('admin-only') && !isAdmin()) {
           toast('Administrator access is required to open this section.', 'error');
           return;
@@ -13460,7 +14907,7 @@
           panel.hidden = !active;
         });
         if (target === 'scanModificationHistoryTab') loadScanModificationHistory().catch((error) => toast(error.message, 'error'));
-        if (target === 'partMasterTab') loadAuditPriceRefreshScope().catch((error) => toast(error.message, 'error'));
+        if (target === 'partMasterTab' && (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-price']?.price === true)) loadAuditPriceRefreshScope().catch((error) => toast(error.message, 'error'));
       });
     });
     $$('.bin-transfer-tab').forEach((button) => {
@@ -13479,7 +14926,11 @@
         if (target === 'binSequenceTab') {
           loadBins().catch((error) => toast(error.message, 'error'));
         } else if (target === 'binLabelPrintTab') {
-          loadBinLabelBins(cleanDealerCode($('#binLabelDealer')?.value || currentDealerCode())).catch((error) => toast(error.message, 'error'));
+          const dealerCode = cleanDealerCode($('#plainBinDealer')?.value || currentDealerCode());
+          if ($('#plainBinDealer') && dealerCode) $('#plainBinDealer').value = dealerCode;
+          updatePlainBinLabelMode();
+          updatePlainBinOutputMode();
+          loadPlainBinOptions().catch((error) => toast(error.message, 'error'));
         } else if (target === 'binTransferHistoryTab') {
           loadBinTransferHistory().catch((error) => toast(error.message, 'error'));
         } else {
@@ -13492,7 +14943,18 @@
   function bindEvents() {
     if (state.eventsBound) return;
     state.eventsBound = true;
-    $('#logoutBtn')?.addEventListener('click', logout);
+    $('#logoutBtn')?.addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(logout) : logout());
+    window.DAKSH_NAV?.registerSave('barcodeScanForm', async form => {
+      if (String(form.elements.rawScan?.value || '').trim()) {
+        clearTimeout(form.elements.rawScan.autoSaveTimer);
+        await submitScan(form, { confirmBeforeSave: false });
+      } else await saveBarcodeManualScan();
+    });
+    window.DAKSH_NAV?.registerSave('manualScanForm', form => submitScan(form, { confirmBeforeSave: false }));
+    window.DAKSH_NAV?.registerSave('localPartForm', form => saveLocalPart(form));
+    window.DAKSH_NAV?.registerPending?.($('#barcodeScanForm'), () => state.barcodeAutoSaving || state.barcodeCaptureQueue.length > 0);
+    window.DAKSH_NAV?.registerSave('binTransferForm', () => submitUnifiedBinTransfer());
+    window.DAKSH_NAV?.registerSave('binTransferPartsRows', () => submitUnifiedBinTransfer());
     $('#clearCacheReloadBtn')?.addEventListener('click', () => clearCacheAndReload().catch((error) => toast(error.message, 'error')));
     $('#userMenuButton')?.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -13563,12 +15025,28 @@
     $('#copyServerUrlBtn').addEventListener('click', () => copyServerUrl().catch((error) => toast(error.message, 'error')));
     $('#copyHealthUrlBtn')?.addEventListener('click', () => copyHealthUrl().catch((error) => toast(error.message, 'error')));
     $('#copyMobileScannerUrlBtn')?.addEventListener('click', () => copyMobileScannerUrl().catch((error) => toast(error.message, 'error')));
+    $('#copyServerAddressBtn')?.addEventListener('click', () => copyServerUrl().catch((error) => toast(error.message, 'error')));
     $('#testConnectionBtn')?.addEventListener('click', () => testConnection().catch((error) => toast(error.message, 'error')));
     $('#refreshPairingQrBtn')?.addEventListener('click', () => loadPairingQr().then(() => toast('QR refreshed')).catch((error) => toast(error.message, 'error')));
     $('#openPairingQrBtn')?.addEventListener('click', () => loadPairingQr().then(() => toast('Pairing QR ready')).catch((error) => toast(error.message, 'error')));
+    $('#openPairingQrBtn')?.addEventListener('click', () => $('#devicePairingPanel')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     $('#autoDetectScannersBtn')?.addEventListener('click', () => autoDetectScanners().catch((error) => toast(error.message, 'error')));
     $('#manualIpConnectBtn')?.addEventListener('click', () => manualIpConnect().catch((error) => toast(error.message, 'error')));
     $('#networkTestBtn')?.addEventListener('click', () => runNetworkTest().catch((error) => toast(error.message, 'error')));
+    $('#runDeviceDiagnosticsBtn')?.addEventListener('click', async () => {
+      const button = $('#runDeviceDiagnosticsBtn');
+      button.disabled = true;
+      try { await Promise.all([testConnection(), runNetworkTest(), loadDevices()]); toast('Diagnostics completed'); }
+      catch (error) { toast(error.message || 'Diagnostics could not complete', 'error'); }
+      finally { button.disabled = false; }
+    });
+    $('#deviceWorkspaceSearch')?.addEventListener('input', () => loadDevices().catch(() => undefined));
+    $$('.device-filter').forEach((button) => button.addEventListener('click', () => {
+      state.deviceControlFilter = button.dataset.deviceFilter || 'all';
+      $$('.device-filter').forEach((item) => item.classList.toggle('active', item === button));
+      loadDevices().catch((error) => toast(error.message, 'error'));
+    }));
+    bindDeviceControlTabs();
     $('#productGroupSearch')?.addEventListener('input', () => renderProductGroupSummary());
     $('#productGroupExportBtn')?.addEventListener('click', () => exportProductGroupSummary().catch((error) => toast(error.message, 'error')));
     $('#productGroupSummaryRows')?.addEventListener('click', (event) => {
@@ -13578,6 +15056,14 @@
     });
     $('#productGroupDetailExportBtn')?.addEventListener('click', () => exportProductGroupDetails().catch((error) => toast(error.message, 'error')));
     $('#clearConnectionLogsBtn')?.addEventListener('click', () => clearConnectionLogs().catch((error) => toast(error.message, 'error')));
+    $('#clearOfflineDevicesBtn')?.addEventListener('click', async () => {
+      if (!window.confirm('Clear all offline device registrations for this dealer? Inventory and audit history will remain.')) return;
+      try {
+        const result = await api('/api/devices/clear-offline', { method: 'POST', body: { dealerCode: state.activeDealerId } });
+        toast(result.message || 'Offline devices cleared');
+        await loadDevices();
+      } catch (error) { toast(error.message, 'error'); }
+    });
     $('#syncCopyServerUrlBtn').addEventListener('click', () => copyServerUrl().catch((error) => toast(error.message, 'error')));
     $('#syncCopyMobileScannerUrlBtn')?.addEventListener('click', () => copyMobileScannerUrl().catch((error) => toast(error.message, 'error')));
     $('#streamViewAll')?.addEventListener('click', () => openView('scan'));
@@ -13597,7 +15083,39 @@
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {
       const form = $('#barcodeScanForm');
-      ['partName', 'category', 'mrp', 'dlc'].forEach(name => { form.elements[name].value = ''; });
+      const partNumber = normalizePartText(form.elements.part.value || '');
+      updateBarcodeManualPartWidth(form);
+      if (form.dataset.moqPart !== partNumber) {
+        clearBarcodeManualPartMaster(form);
+        form.dataset.manualQuantityPart = '';
+        form.elements.qty.value = '1';
+      }
+      scheduleBarcodeManualMoqLookup();
+      clearTimeout(state.barcodeManualBinLookupTimer);
+      // A selected INWARD bin is the destination for the part being entered.
+      // Only a deduction needs a new source-bin decision per part.
+      if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(String(form.elements.type.value || '').toUpperCase())) {
+        form.dataset.manualOutwardBin = '';
+        form.elements.binLocation.value = '';
+        state.barcodeManualBinPromptScope = '';
+      }
+      state.barcodeManualBinLookupTimer = setTimeout(() => {
+        loadBarcodeManualOutwardBins(form).catch((error) => {
+          $('#barcodePartLocationStatus').textContent = `Could not load source bins: ${error.message}`;
+        });
+      }, 250);
+    });
+    $('#barcodePartNumber')?.addEventListener('change', () => {
+      scheduleBarcodeManualMoqLookup();
+      loadBarcodeManualOutwardBins($('#barcodeScanForm')).catch(console.warn);
+    });
+    $('#barcodeScanForm [name="qty"]')?.addEventListener('input', () => {
+      const form = $('#barcodeScanForm');
+      const partNumber = normalizePartText(form.elements.part.value || '');
+      if (validPartText(partNumber)) form.dataset.manualQuantityPart = partNumber;
+      form.dataset.manualOutwardBin = '';
+      form.elements.binLocation.value = '';
+      state.barcodeManualBinPromptScope = '';
     });
     $('#barcodePartNumber')?.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
@@ -13621,9 +15139,17 @@
     $('#clearBarcodeManualEntry')?.addEventListener('click', () => {
       const form = $('#barcodeScanForm');
       form.elements.part.value = '';
+      updateBarcodeManualPartWidth(form);
       form.elements.qty.value = '1';
+      form.elements.moq.value = '';
+      form.dataset.moqPart = '';
+      form.dataset.manualQuantityPart = '';
+      ++state.barcodeManualMoqLookupRequestId;
       form.elements.regdNo.value = '';
       form.elements.jobCardNo.value = '';
+      form.elements.binLocation.value = '';
+      form.dataset.manualOutwardBin = '';
+      state.barcodeManualBinPromptScope = '';
       ['partName', 'category', 'mrp', 'dlc'].forEach((name) => { form.elements[name].value = ''; });
       $$('.suggest-menu', $('#regularPartEntryTab')).forEach((menu) => { menu.innerHTML = ''; menu.style.display = 'none'; });
       $('#barcodePartLocationStatus').textContent = '';
@@ -13713,6 +15239,11 @@
     $('#openBinLabelPrintBtn')?.addEventListener('click', () => {
       $('[data-bin-transfer-tab="binLabelPrintTab"]')?.click();
     });
+    const saveLabelEdit = queueBinLabelPreferences;
+    $('#binLabelForm')?.addEventListener('input', event => { if (event.target.id !== 'binLabelDealer') saveLabelEdit(); });
+    $('#binLabelForm')?.addEventListener('change', event => { if (event.target.id !== 'binLabelDealer') saveLabelEdit(); });
+    ['binLabelPartsRows','binLabelSelectAllParts','binLabelPartSearch'].forEach(id => $('#'+id)?.addEventListener(id === 'binLabelPartSearch' ? 'input' : 'change', () => setTimeout(saveLabelEdit, 0)));
+    ['binLabelSelectAllPartsBtn','binLabelClearPartsBtn'].forEach(id => $('#'+id)?.addEventListener('click', () => setTimeout(saveLabelEdit, 0)));
     $('#binLabelLoadBinsBtn')?.addEventListener('click', () => loadBinLabelBins().catch((error) => toast(error.message, 'error')));
     $('#binLabelBinsButton')?.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -14115,6 +15646,11 @@
       fillBarcodePartFromRaw();
       scheduleBarcodeAutosave(200);
     });
+    $('#barcodeRaw').addEventListener('paste', () => {
+      // Clipboard insertion happens after the paste event; schedule after it
+      // so pasted unique UPI values follow the same automatic save path as a scanner.
+      setTimeout(() => { fillBarcodePartFromRaw(); scheduleBarcodeAutosave(20); }, 0);
+    });
     $('#barcodeRaw').addEventListener('keydown', (event) => {
       if (['Enter', 'Tab'].includes(event.key) && !event.shiftKey) {
         event.preventDefault();
@@ -14141,6 +15677,9 @@
         updateScanTypeFields(select.closest('form'));
         if (select.closest('form')?.id === 'manualScanForm' && ['OUTWARD', 'FITTED', 'DAMAGE'].includes(select.value)) {
           lookupManualSourceBins(select.closest('form')).catch(console.warn);
+        }
+        if (select.closest('form')?.id === 'barcodeScanForm') {
+          loadBarcodeManualOutwardBins(select.closest('form')).catch(console.warn);
         }
         if (select.closest('form')?.id === 'barcodeScanForm' && select.value === 'INWARD') {
           validateBarcodeSourceBin().catch(console.warn);
@@ -14186,6 +15725,13 @@
       updateDashboardScopeSummary();
     });
     $('#dashboardViewBins')?.addEventListener('click', () => openView('reports'));
+    $('#dashboardAnalysisQuantity')?.addEventListener('click', () => { dashboardAnalysisMode = 'quantity'; renderDashboardAnalysis(); });
+    $('#dashboardAnalysisValue')?.addEventListener('click', () => { dashboardAnalysisMode = 'value'; renderDashboardAnalysis(); });
+    $('#dashboardViewReconciliation')?.addEventListener('click', () => {
+      state.reconDashboardDrilldown = '';
+      openView('reconciliation');
+      loadReconciliation().catch((error) => toast(error.message, 'error'));
+    });
     $('#quickActionViewReports')?.addEventListener('click', () => openView('reports'));
     $('#quickActionBinTransfer')?.addEventListener('click', () => openView('binTransfer'));
     $('#quickActionSyncNow')?.addEventListener('click', () => runSync().catch((error) => toast(error.message, 'error')));
@@ -14306,7 +15852,7 @@
           setSourceBins(select, Array.from(next));
         }
         const { dealerCode, fromBins, toBin } = binTransferCriteria(activeBinTransferForm());
-        const destinationLoad = loadBinTransferDestinationBins(dealerCode, fromBins.length === 1 ? fromBins[0] : '', toBin);
+        const destinationLoad = loadBinTransferDestinationBins(dealerCode, fromBins, toBin);
         destinationLoad
           .then(() => loadBinTransferParts(activeBinTransferForm()))
           .catch((error) => toast(error.message, 'error'));
@@ -14343,6 +15889,22 @@
         syncBinTransferRowDestinations({ selectedOnly: true });
       });
     });
+    $('#binTransferCreateDestinationBtn')?.addEventListener('click', async () => {
+      try {
+      const { dealerCode } = binTransferCriteria(activeBinTransferForm());
+      if (!dealerCode) return toast('Select a dealer before creating a destination bin.', 'error');
+      const binCode = cleanDealerCode(window.prompt('Enter a new destination bin code. It will be active and available for transfer immediately.', '') || '');
+      if (!binCode) return;
+      const response = await api('/api/bin-transfer/destination-bins', {
+        method: 'POST', body: { dealerCode, binCode }
+      });
+      state.binTransferExplicitDestinationBin = response.binCode;
+      await refreshBinTransferDestinationEligibility();
+      applyDestinationBinOptions({ bins: state.binTransferDestinationBins || [] }, response.binCode);
+      $$('.bin-transfer-row-to').forEach((select) => { select.value = response.binCode; select.dataset.manual = ''; });
+      toast(response.message || `${response.binCode} is ready for this transfer.`, 'success');
+      } catch (error) { toast(error.message, 'error'); }
+    });
     $('#binTransferPartsRows')?.addEventListener('change', (event) => {
       const row = event.target.closest('tr');
       if (!row) return;
@@ -14352,6 +15914,9 @@
       }
       if (event.target.classList.contains('bin-transfer-row-to')) {
         event.target.dataset.manual = event.target.value ? 'true' : '';
+      }
+      if (event.target.classList.contains('bin-transfer-check')) {
+        refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
       }
     });
     $('#binTransferShowPartsBtn')?.addEventListener('click', () => {
@@ -14381,15 +15946,18 @@
     $('#binTransferSelectAll')?.addEventListener('change', (event) => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = event.target.checked; });
       syncBinTransferRowDestinations({ selectedOnly: true });
+      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
     });
     $('#binTransferSelectAllBtn')?.addEventListener('click', () => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = true; });
       if ($('#binTransferSelectAll')) $('#binTransferSelectAll').checked = true;
       syncBinTransferRowDestinations({ selectedOnly: true });
+      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
     });
     $('#binTransferClearSelectionBtn')?.addEventListener('click', () => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = false; });
       if ($('#binTransferSelectAll')) $('#binTransferSelectAll').checked = false;
+      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
     });
     $('#binTransferDeleteSelectedBtn')?.addEventListener('click', () => {
       deleteBinTransferStock().catch((error) => toast(error.message, 'error'));
@@ -14413,8 +15981,8 @@
         return;
       }
       if (activePanelId === 'binLabelPrintTab') {
-        loadBinLabelBins()
-          .then(() => toast('Bin labels refreshed'))
+        loadPlainBinOptions()
+          .then(() => { schedulePlainBinPreview(); toast('Bin labels refreshed'); })
           .catch((error) => toast(error.message, 'error'));
         return;
       }
@@ -14428,6 +15996,7 @@
     $('#scanHistoryFilters').addEventListener('submit', (event) => {
       event.preventDefault();
       clearTimeout(scanHistoryFilterTimer);
+      state.scanHistorySelectAllMatching = false;
       state.scanHistoryPage = 1;
       loadScanHistory().catch((error) => toast(error.message, 'error'));
     });
@@ -14437,6 +16006,7 @@
       form.reset();
       if (isAdminUser()) setDealerSelectValue(form.elements.dealerCode, 'ALL');
       syncDealerSelectDisplay(form.elements.dealerCode);
+      state.scanHistorySelectAllMatching = false;
       state.scanHistoryPage = 1;
       loadScanHistory().catch((error) => toast(error.message, 'error'));
     });
@@ -14451,6 +16021,7 @@
     $$('#scanHistoryFilters input, #scanHistoryFilters select').forEach((field) => {
       field.addEventListener(field.tagName === 'SELECT' ? 'change' : 'input', () => {
         clearTimeout(scanHistoryFilterTimer);
+        state.scanHistorySelectAllMatching = false;
         scanHistoryFilterTimer = setTimeout(() => {
           state.scanHistoryPage = 1;
           loadScanHistory().catch((error) => toast(error.message, 'error'));
@@ -14587,15 +16158,14 @@
       toast('Report columns reset');
     });
     $('#reportColumnSettingsSave')?.addEventListener('click', () => {
-      const selected = $$('#reportColumnSettingsList input[type="checkbox"]:checked').map((box) => box.value);
-      if (!selected.length) {
-        toast('Select at least one report field', 'error');
-        return;
-      }
-      saveReportColumnSettings(activeReportType(), selected);
+      if (!saveVisibleReportColumnsFromSettings()) return;
       closeReportFilterSettings();
-      rerenderCurrentReportTable();
       toast('Report columns saved');
+    });
+    $('#reportColumnSettingsList')?.addEventListener('change', () => {
+      if (!saveVisibleReportColumnsFromSettings()) {
+        renderReportColumnSettingsList();
+      }
     });
     $('#reportFilterSettingsDefault')?.addEventListener('click', () => {
       const defaults = REPORT_FILTER_DEFAULTS_BY_TYPE[activeReportType()] || REPORT_FILTER_DEFAULTS;
@@ -14606,6 +16176,7 @@
     $('#reportFilterSettingsSave')?.addEventListener('click', async () => {
       const selected = $$('#reportFilterSettingsList input[type="checkbox"]:checked').map((box) => box.value);
       try {
+        if (!saveVisibleReportColumnsFromSettings()) return;
         await saveReportFilterSettings(selected);
         closeReportFilterSettings();
         resetReportPreview('Report filters updated. Changes will load automatically.');
@@ -14628,6 +16199,85 @@
           renderReportTable(state.reportTableColumns, state.reportTableRows, state.reportTableTotalRows, state.reportTableGrandTotal, activeReportType());
         }
       }, 500);
+    });
+    $('#reportRows')?.addEventListener('click', async (event) => {
+      const transactionButton = event.target.closest('[data-part-transaction-history]');
+      if (transactionButton && activeReportType() === 'partwise-inventory-audit') {
+        const row = state.reportTableRows.find(item => item.partNumber === transactionButton.dataset.partTransactionHistory);
+        if (!row) return;
+        setText('partTransactionHistoryTitle', `Transaction History — ${row.partNumber}`);
+        $('#partTransactionHistoryRows').innerHTML = (row.transactions || []).map(item => `<tr>
+          <td>${escapeHtml(item.transactionDate)} ${escapeHtml(item.transactionTime)}</td>
+          <td>${escapeHtml(item.movement)}</td><td>${escapeHtml(item.quantity)}</td>
+          <td>${escapeHtml(item.binLocation)}</td><td>${escapeHtml(item.transactionUserName || 'Not recorded')}</td>
+          <td>${escapeHtml(item.scanSourceStamp)}</td><td><details><summary>Details</summary>
+          <p>User ID: ${escapeHtml(item.transactionUserId || 'Not recorded')}</p>
+          <p>Transaction ID: ${escapeHtml(item.transactionId)}</p>${item.reason ? `<p>${escapeHtml(item.reason)}</p>` : ''}</details></td></tr>`).join('');
+        $('#partTransactionHistoryModal').classList.remove('hidden');
+        $('#partTransactionHistoryClose').focus();
+        return;
+      }
+      const countButton = event.target.closest('[data-record-audit-count]');
+      if (countButton && activeReportType() === 'partwise-inventory-audit') {
+        const row = state.reportTableRows.find(item => item.partNumber === countButton.dataset.recordAuditCount);
+        if (!row) return;
+        const binLocation = window.prompt(`Bin location for verified count of ${row.partNumber}:`);
+        if (!binLocation?.trim()) return;
+        const quantityText = window.prompt(`Enter the physically verified quantity in bin ${binLocation.trim()}. This saves an audit count without adding inventory:`);
+        if (quantityText === null) return;
+        const quantity = Number(quantityText.trim());
+        if (!quantityText.trim() || !Number.isFinite(quantity) || quantity < 0) { toast('Enter a valid non-negative quantity.', 'error'); return; }
+        const prior = (row.auditCountBins || []).find(bin => bin.binLocation === binLocation.trim().toUpperCase());
+        const reason = prior ? window.prompt('Reason for this count correction:') : '';
+        if (prior && !reason?.trim()) return;
+        try {
+          countButton.disabled = true;
+          await api('/api/scans/audit-count', { method: 'POST', body: {
+            dealerCode: reportParams().dealerCode, auditId: row.auditId || reportParams().auditId,
+            partNumber: row.partNumber, binLocation: binLocation.trim(), quantity,
+            captureMode: 'SNAPSHOT', reason: reason || ''
+          } });
+          await loadReport({ forceRefresh: true });
+          toast('Verified audit count saved.', 'success');
+        } catch (error) { toast(error.message || 'Audit count could not be saved.', 'error'); }
+        finally { countButton.disabled = false; }
+        return;
+      }
+      if (activeReportType() !== 'new-part-identification') return;
+      const historyButton = event.target.closest('[data-new-part-history]');
+      const verifyButton = event.target.closest('[data-new-part-verify]');
+      if (historyButton) {
+        try {
+          const url = new URL(reportPath(), window.location.origin);
+          url.searchParams.set('historyPart', historyButton.dataset.newPartHistory);
+          const data = await api(url.pathname + url.search);
+          const panel = $('#newPartHistoryPanel');
+          if (!panel) return;
+          setText('newPartHistoryTitle', data.title || 'Entry History');
+          $('#newPartHistoryHead').innerHTML = `<tr>${(data.columns || []).map(column => `<th>${escapeHtml(column.header)}</th>`).join('')}</tr>`;
+          $('#newPartHistoryRows').innerHTML = (data.rows || []).map(row => `<tr>${(data.columns || []).map(column => `<td>${escapeHtml(row[column.key] ?? '')}</td>`).join('')}</tr>`).join('') || '<tr><td>No entries found.</td></tr>';
+          $('#newPartVerificationHistory').innerHTML = `<h4>Verification History</h4>${(data.verificationHistory || []).length ? `<ul>${data.verificationHistory.map(item => `<li>${escapeHtml(item.decision)} · ${escapeHtml(item.dateTime)} · ${escapeHtml(item.username || item.userId || 'Unknown user')} · ${escapeHtml(item.reason)}</li>`).join('')}</ul>` : '<p>No verification decisions recorded.</p>'}`;
+          panel.hidden = false;
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (error) { toast(error.message || 'Could not load entry history.', 'error'); }
+      }
+      if (verifyButton) {
+        const reason = window.prompt(`Reason to ${verifyButton.dataset.decision === 'CONFIRMED' ? 'confirm' : 'reject'} ${verifyButton.dataset.newPartVerify}:`);
+        if (!reason?.trim()) return;
+        try {
+          await api('/api/reports/new-part-identification/verify', { method: 'POST', body: {
+            dealerCode: reportParams().dealerCode, partNumber: verifyButton.dataset.newPartVerify,
+            decision: verifyButton.dataset.decision, reason: reason.trim()
+          } });
+          await loadReport({ forceRefresh: true });
+          toast('Verification decision saved.', 'success');
+        } catch (error) { toast(error.message || 'Could not save verification.', 'error'); }
+      }
+    });
+    $('#newPartHistoryClose')?.addEventListener('click', () => { $('#newPartHistoryPanel').hidden = true; });
+    $('#partTransactionHistoryClose')?.addEventListener('click', () => $('#partTransactionHistoryModal').classList.add('hidden'));
+    $('#partTransactionHistoryModal')?.addEventListener('click', event => {
+      if (event.target.id === 'partTransactionHistoryModal') event.currentTarget.classList.add('hidden');
     });
     $('#reportExcel').addEventListener('click', () => {
       downloadActiveReportExcel().catch((error) => toast(error.message, 'error'));
@@ -14716,6 +16366,7 @@
 
     $('#reconFilters').addEventListener('submit', (event) => {
       event.preventDefault();
+      state.reconDashboardDrilldown = '';
       loadReconciliation().catch((error) => toast(error.message, 'error'));
     });
     $$('.recon-tab').forEach((button) => button.addEventListener('click', () => activateReconciliationTab(button.dataset.reconTab)));
@@ -14724,6 +16375,7 @@
       loadDealerStockPreview().catch((error) => toast(error.message, 'error'));
     });
     $('#reconDealer')?.addEventListener('change', (event) => {
+      state.reconDashboardDrilldown = '';
       syncReconDealer(event.target.value);
       loadDealerStockPreview().catch((error) => toast(error.message, 'error'));
     });
@@ -14879,6 +16531,9 @@
         $('#dealerStockUploadMessage').className = 'form-message success';
         selected.forEach(row => review.committed.add(row.rowNumber));
         renderDealerStockReview();
+        state.dashboardLoaded = false;
+        state.reportCache.clear();
+        if ($('#dashboard')?.classList.contains('active')) loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] dealer stock refresh failed', error));
         loadReconciliation({ silent: true }).catch(() => undefined);
       } catch (error) {
         toast(error.message, 'error');
@@ -14900,6 +16555,7 @@
     $('#reconDeleteStockBtn')?.addEventListener('click', () => deleteDealerStock().catch((error) => toast(error.message, 'error')));
     $('#reconReprocessBtn')?.addEventListener('click', () => reprocessReconciliation().catch((error) => toast(error.message, 'error')));
     $('#reconReset')?.addEventListener('click', () => {
+      state.reconDashboardDrilldown = '';
       $('#reconFilters').reset();
       loadReconciliation().catch((error) => toast(error.message, 'error'));
     });
@@ -14969,7 +16625,9 @@
         const mode = String(submitter?.dataset?.catalogueUploadMode || 'add-missing');
         const confirmMessage = mode === 'price-only'
           ? 'Update only latest MRP and DLC for existing part master records? Missing parts in the file will be skipped. Saved audit prices stay unchanged until you use Refresh Audit Prices.'
-          : 'Upload only part master records that are missing? Existing part master records will not be changed.';
+          : mode === 'moq-only'
+            ? 'Update only MOQ for existing Part Master records? Missing parts in the file will be skipped. Prices, scans and audit history will not change.'
+            : 'Upload only part master records that are missing? Existing part master records will not be changed.';
         if (!window.confirm(confirmMessage)) return;
         const uploadId = createCatalogueUploadSessionId();
         const formData = new FormData(event.currentTarget);
@@ -14984,7 +16642,7 @@
         });
         const data = await api('/api/master-catalogue/upload', { method: 'POST', body: formData });
         setCatalogueUploadBusy(false);
-        const action = mode === 'price-only' ? 'price-update' : 'missing-upload';
+        const action = mode === 'price-only' ? 'price-update' : (mode === 'moq-only' ? 'moq-update' : 'missing-upload');
         updateCatalogueUploadStats(data, { action });
         const fileRowsCount = Number(data.fileRowsCount || 0);
         const savedRowsCount = Number(data.savedRowsCount ?? data.importedRowsCount ?? 0);
@@ -14993,7 +16651,7 @@
         const skippedRowsCount = Number(data.modeSkippedRowsCount ?? ((data.skippedExistingRowsCount || 0) + (data.skippedMissingRowsCount || 0)));
         const accountedRowsCount = savedRowsCount + duplicateRowsCount + failedRowsCount + skippedRowsCount;
         const uploadMismatch = Boolean(data.accountingGapCount) || (fileRowsCount > 0 && accountedRowsCount !== fileRowsCount);
-        const completedMessage = mode === 'price-only' ? 'MRP/DLC update completed' : 'Missing part upload completed';
+        const completedMessage = mode === 'price-only' ? 'MRP/DLC update completed' : (mode === 'moq-only' ? 'MOQ update completed' : 'Missing part upload completed');
         setCatalogueUploadProgress({
           ...data,
           stage: 'completed',
@@ -15309,8 +16967,10 @@
     $('#plainLoadBinsBtn')?.addEventListener('click', () => loadPlainBinOptions().catch((error) => toast(error.message, 'error')));
     $('#plainShowBinsBtn')?.addEventListener('click', () => showPlainBinLocations().catch((error) => toast(error.message, 'error')));
     $('#plainBinLabelMode')?.addEventListener('change', () => {
-      if ($('#plainBinLabelMode')?.value === 'bin-auto-parts') loadPlainBinOptions().catch((error) => toast(error.message, 'error'));
+      updatePlainBinLabelMode();
+      loadPlainBinOptions().catch((error) => toast(error.message, 'error'));
     });
+    $('#plainBinOutputMode')?.addEventListener('change', updatePlainBinOutputMode);
     $('#plainBinDealer')?.addEventListener('change', () => loadPlainBinOptions().catch((error) => toast(error.message, 'error')));
     $('#plainBinSelectButton')?.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -15326,6 +16986,16 @@
       const value = cleanDealerCode(box.value || '');
       if (box.checked) state.plainBinSelectedBins.add(value);
       else state.plainBinSelectedBins.delete(value);
+      updatePlainBinSelectedView();
+      renderPlainBinShowList(state.plainBinLocations || []);
+    });
+    $('#plainBinSelectedList')?.addEventListener('click', (event) => {
+      const button = event.target.closest('.plain-bin-chip-remove');
+      if (!button) return;
+      const value = cleanDealerCode(button.dataset.bin || '');
+      state.plainBinSelectedBins.delete(value);
+      const option = $(`.plain-bin-option[value="${CSS.escape(value)}"]`, $('#plainBinSelectPanel'));
+      if (option) option.checked = false;
       updatePlainBinSelectedView();
       renderPlainBinShowList(state.plainBinLocations || []);
     });
@@ -15349,6 +17019,8 @@
           return true;
         }).join('\n');
         $('#plainBinLabelMode').value = 'bulk';
+        updatePlainBinLabelMode();
+        schedulePlainBinPreview();
         toast(`${range.length} bin location label(s) added`);
       } catch (error) {
         toast(error.message, 'error');
@@ -15358,13 +17030,18 @@
       try {
         const items = plainBinLabelItemsFromInput();
         if (!items.length) throw new Error('Enter at least one bin location');
+        const qrMode = $('#plainBinOutputMode')?.value === 'part-bin-qr';
         downloadPost('/api/qr/bin-location-label-pdf', {
           items,
           ...plainBinLabelOptions()
-        }, 'Daksh_Bin_Location_Labels.pdf').catch((error) => toast(error.message, 'error'));
+        }, qrMode ? 'Daksh_QR_Bin_Part_Labels.pdf' : 'Daksh_Bin_Location_Labels.pdf').catch((error) => toast(error.message, 'error'));
       } catch (error) {
         toast(error.message, 'error');
       }
+    });
+    ['plainBinParts', 'plainBulkBinLocations', 'plainBinRangeFrom', 'plainBinRangeTo', 'plainBinPaperSize', 'plainBinOrientation', 'plainBinPaperWidth', 'plainBinPaperHeight', 'plainBinLabelWidth', 'plainBinLabelHeight', 'plainBinColumns', 'plainBinMaxParts', 'plainBinMarginMm', 'plainBinGapMm', 'plainBinFontSize', 'plainPartFontSize'].forEach((id) => {
+      $(`#${id}`)?.addEventListener('input', schedulePlainBinPreview);
+      $(`#${id}`)?.addEventListener('change', schedulePlainBinPreview);
     });
 
     $('#backupDbBtn').addEventListener('click', () => downloadGet('/api/backup/download', 'Daksh_Inventory_Backup.json').catch((error) => toast(error.message, 'error')));
@@ -15464,6 +17141,19 @@
     });
     $('#refreshUsersBtn').addEventListener('click', () => loadUsers().then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
     $('#userRows')?.addEventListener('change', onUserActionChange);
+    $('#userRows')?.addEventListener('click', (event) => {
+      const button = event.target.closest('.forceLogoutUserBtn');
+      if (!button || button.disabled) return;
+      const username = button.dataset.username || 'this user';
+      if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
+      api('/api/auth/force-logout', {
+        method: 'POST',
+        body: { userId: button.dataset.id, reason: 'Force logout from Master User Login' }
+      }).then(async (result) => {
+        toast(result.ended ? `${username} was logged out.` : result.message);
+        await loadUsers();
+      }).catch((error) => toast(error.message, 'error'));
+    });
     $('#allowUnknownToggle')?.addEventListener('change', (event) => {
       localStorage.setItem('dakshAllowUnknown', event.target.checked ? 'true' : 'false');
       toast(event.target.checked ? 'Unknown save prompt enabled' : 'Unknown save prompt disabled');
@@ -15472,6 +17162,10 @@
     $('#smartBinAllowMultipleLocationsToggle')?.addEventListener('change', () => saveSmartBinSuggestionSettings().catch((error) => toast(error.message, 'error')));
     $('#smartBinRequireReasonToggle')?.addEventListener('change', () => saveSmartBinSuggestionSettings().catch((error) => toast(error.message, 'error')));
     $('#smartBinMaxLocationsInput')?.addEventListener('change', () => saveSmartBinSuggestionSettings().catch((error) => toast(error.message, 'error')));
+    $('#sessionRecoveryEnabled')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
+    $('#sessionHeartbeatInterval')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
+    $('#sessionExpiryTimeout')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
+    $('#sessionActivityMonitoring')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#smartBinExistingBinSelect')?.addEventListener('change', () => refreshSmartBinActionLabels(smartBinPromptPayload || {}));
     $('#smartBinUseExistingBtn')?.addEventListener('click', () => resolveSmartBinSuggestionAction('USE_EXISTING_BIN', smartBinPromptPayload || {}).catch((error) => toast(error.message, 'error')));
     $('#smartBinSaveNewBtn')?.addEventListener('click', () => resolveSmartBinSuggestionAction('SAVE_NEW_BIN', smartBinPromptPayload || {}).catch((error) => toast(error.message, 'error')));
@@ -15500,6 +17194,15 @@
       state.lastRealtimeAt = Date.now();
       socket.emit('device:hello', { deviceId: ensureDeviceId(), deviceName: 'Dashboard Browser', deviceType: 'web' });
       addConnectionLog('Device connected', 'success');
+      // Re-read operational selectors after a reconnect so a central Bin
+      // Master cleanup, mobile sync, or server restart cannot leave stale
+      // source/destination choices visible in an already-open browser.
+      if ($('#binTransfer')?.classList.contains('active')) {
+        const dealer = binTransferCriteria().dealerCode || currentDealerCode();
+        if (dealer) loadBinTransferBins(dealer).catch(console.warn);
+      }
+      if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
+      if ($('#dashboard')?.classList.contains('active')) queueDashboardRefresh(250);
     });
     if (state.dashboardHeartbeatTimer) clearInterval(state.dashboardHeartbeatTimer);
     state.dashboardHeartbeatTimer = setInterval(() => {
@@ -15548,8 +17251,8 @@
     });
     socket.on('dashboard:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
-      markReportsStale('dashboard update', { autoRefresh: false });
-      // Keep the displayed dashboard snapshot stable until the user refreshes it.
+      markReportsStale('dashboard update');
+      queueDashboardRefresh(350);
       updateScannerStatusBar({ at: new Date() });
     });
     socket.on('inventory:update', (payload = {}) => {
@@ -15560,15 +17263,22 @@
         clearTimeout(state.scanHistoryRealtimeTimer);
         state.scanHistoryRealtimeTimer = setTimeout(() => loadScanHistory().catch(console.warn), 80);
       }
+      if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
+      if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
+      queueReconciliationRefresh('mobile inventory update');
+      queueDashboardRefresh(350);
     });
     socket.on('reports:update', () => {
       state.lastRealtimeAt = Date.now();
-      markReportsStale('report broadcast', { autoRefresh: false });
+      markReportsStale('report broadcast');
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
     });
     socket.on('dealer-stock:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
       markReportsStale('dealer stock update', { autoRefresh: false });
+      state.dashboardLoaded = false;
+      state.reportCache.clear();
+      if ($('#dashboard')?.classList.contains('active')) loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] dealer stock refresh failed', error));
       // The upload response already carries the bounded preview, and the
       // submitting tab refreshes reconciliation exactly once after commit.
       if (payload.reason === 'dealer-stock-uploaded') return;
@@ -15690,12 +17400,23 @@
       state.partMasterLookupCache.clear();
       state.reportFilterDropdownsLoadedAt = 0;
       markReportsStale('master update');
+      if (payload.scope === 'bins') {
+        const dealer = currentDealerCode();
+        if (payload.dealerCode && cleanDealerCode(payload.dealerCode) !== cleanDealerCode(dealer)) return;
+        const refresh = [];
+        if ($('#binTransfer')?.classList.contains('active')) {
+          refresh.push(loadBins(), loadBinTransferBins(dealer), loadBinLabelBins(dealer));
+        }
+        if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) refresh.push(loadPlainBinOptions());
+        if (refresh.length) Promise.all(refresh).catch(console.warn);
+      }
       const jobs = [];
       if ($('#scan')?.classList.contains('active') && isAdmin()) jobs.push(loadBins());
       if ($('#reports')?.classList.contains('active')) jobs.push(loadCategories());
       if ($('#master')?.classList.contains('active')) {
         jobs.push(loadPartSearchFilters());
-        if (isAdmin()) jobs.push(loadCatalogueRequiredColumns(), loadUsers());
+        if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) jobs.push(loadCatalogueRequiredColumns());
+        if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true) jobs.push(loadUsers());
       }
       queueDashboardRefresh(400);
       if (hasPartSearchFilter() || !$('#partMasterResultsCard')?.hidden) jobs.push(loadParts(state.masterSearch.page || 1));
@@ -15716,6 +17437,7 @@
         bootWarn('startup stopped: validateSession returned false');
         return;
       }
+      startAuthSessionHeartbeat();
       if (!setUserChrome()) {
         bootWarn('startup stopped: setUserChrome returned false');
         return;
@@ -15728,7 +17450,15 @@
       restoreBarcodeScanDefaults();
       bootLog('binding dashboard UI start');
       bindNavigation();
+      bindAccessControl();
+      applyEffectiveAccess().catch(error => bootWarn('effective access load failed', errorDetails(error)));
+      // Policy saves from a Super Admin session take effect for open Admin,
+      // Audit and Mobile screens without requiring their users to clear cache.
+      window.setInterval(() => {
+        if (!document.hidden && normalizeUiRole(state.user?.role) !== 'super_admin') applyEffectiveAccess().catch(() => {});
+      }, 15000);
       bindEvents();
+      window.setTimeout(() => applyEffectiveAccess().catch(() => {}), 2000);
       enhanceCoreTables();
       bindSuggestions();
       bindMasterSearchSuggestions();
@@ -15757,7 +17487,7 @@
       setAutoSyncState();
       window.addEventListener('online', () => syncPendingQueue({ silent: true, includeFailed: true }).catch(console.warn));
       window.addEventListener('storage', (event) => {
-        if (event.key === 'dakshToken' && !event.newValue) {
+        if (event.key === 'dakshToken' && !event.newValue && !storageGet('dakshToken')) {
           bootWarn('storage event cleared token; redirecting to login');
           state.token = '';
           state.user = null;

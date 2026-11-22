@@ -43,6 +43,12 @@ for (const bin of ['A1', 'B2']) {
     assert.equal(scan.qty, 1);
   });
 }
+test('manual UPI outward rejects a user-selected bin that does not match the ledger location', async () => {
+  const context = locationHarness([stockRow('in1', 'INWARD', 1, { upiNo: 'UPI001', binLocation: 'A1' })]);
+  const scan = { dealerCode: 'D01', auditId: 'AUD1', scanType: 'OUTWARD', partNumber: 'PART123',
+    upiNo: 'UPI001', binLocation: 'B2', quantity: 1, scanSource: 'manual' };
+  assert.match(await context.prepareUpiSourceLocation(scan), /Selected bin B2 does not match.*A1/);
+});
 test('already outward UPI is rejected and unknown/dealer/audit mismatch never resolves stock', async () => {
   const rows = [stockRow('in1', 'INWARD', 1, { upiNo: 'UPI001' }), stockRow('out2', 'OUTWARD', 1, { upiNo: 'UPI001' })];
   const context = locationHarness(rows);

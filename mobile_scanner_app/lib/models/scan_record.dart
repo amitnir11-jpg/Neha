@@ -224,6 +224,11 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
   final direct = _metadataMap(map['metadata']);
   metadata.addAll(direct);
   for (final key in [
+    'moq',
+    'mrp',
+    'currentCatalogueMRP',
+    'dlc',
+    'currentCatalogueDLC',
     'smartBinDecision',
     'smartBinReason',
     'smartBinSuggestedBin',

@@ -9,7 +9,7 @@ const fixtureAudit = { success: true, dealerCode: '11646', auditId: 'AUD-FIXTURE
 const parts = {
   '53155AAW000S': { partNumber: '53155AAW000S', partDescription: 'END STEERING HANDLE', category: 'SHEET METAL', mrp: 15, dlc: 12.38 },
   '14610AAT001S': { partNumber: '14610AAT001S', partDescription: 'CAM SHAFT', category: 'ENGINE', mrp: 25, dlc: 22.5 },
-  '957010805000S': { partNumber: '957010805000S', partDescription: 'BOLT 8X50', category: 'FASTENER', mrp: 11, dlc: 9.5 },
+  '957010805000S': { partNumber: '957010805000S', partDescription: 'BOLT 8X50', category: 'FASTENER', mrp: 11, dlc: 9.5, moq: 10 },
   '19510KTP900S': { partNumber: '19510KTP900S', partDescription: 'RADIATOR CAP', category: 'ENGINE', mrp: 120, dlc: 98 }
 };
 const initialRows = Array.from({ length: 22 }, (_, index) => {
@@ -61,7 +61,7 @@ const server = http.createServer((req, res) => {
         else if (url.pathname==='/api/local-parts' && req.method()==='GET') data={success:true,entries:localSaves.map((entry,index)=>({...entry,id:`LOCAL${index+1}`,status:'ACTIVE',referenceAuditId:fixtureAudit.auditId,totalMrpValue:Number(entry.quantity)*Number(entry.mrp),totalDlcValue:Number(entry.quantity)*Number(entry.dlc)})),pagination:{page:1,totalPages:1},summary:{grandTotalQuantity:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity),0),grandTotalMrpValue:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity)*Number(entry.mrp),0),grandTotalDlcValue:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity)*Number(entry.dlc),0)}};
         else if (url.pathname==='/api/qr/bins' || url.pathname==='/api/master/bins') data={success:true,bins:[{binCode:'A-01',binLocation:'A-01',dealerCode:'11646'},{binCode:'B-02',binLocation:'B-02',dealerCode:'11646'}]};
         else if (url.pathname==='/api/scans/validate-bin') data={success:true,valid:['A-01','B-02'].includes(url.searchParams.get('binLocation'))};
-        else if (url.pathname==='/api/scans/set-bin' && req.method()==='POST') data={success:true,valid:true,binLocation:req.postDataJSON().binLocation};
+        else if (url.pathname==='/api/scans/create-bin' && req.method()==='POST') data={success:true,valid:true,binLocation:req.postDataJSON().binLocation};
         else if (url.pathname==='/api/scans/resolve-code') data={success:true,binOptions:[{binLocation:'A-01',availableQty:100},{binLocation:'B-02',availableQty:100}]};
         else if (url.pathname==='/api/scans/part-summary') {
           const partNumber=url.searchParams.get('partNumber');const partRows=rows.filter(row=>row.partNumber===partNumber);
@@ -90,14 +90,14 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.locator('#barcodeEntry').getAttribute('class'),'subview active','Scan must open directly on Barcode/Web Scan');
       assert.ok(requests.filter(request=>request.path==='/api/scans/history').every(request=>new URLSearchParams(request.query).get('limit')==='10'));
       await page.waitForFunction(()=>document.querySelectorAll('#scanHistoryRows tr').length===10);
-      assert.equal(await page.locator('#scanHistoryRows').locator('xpath=..').locator('th[data-col-key="bin"]').textContent().then(text=>text.trim()),'Bin Location');
+      assert.equal(await page.locator('#scanHistoryRows').locator('xpath=..').locator('th[data-col-key="bin"] .scan-history-sort-label').textContent().then(text=>text.trim()),'Bin Location');
       const historyTable=page.locator('#scanHistoryRows').locator('xpath=..');
-      const layoutKey=`daksh_table_scan_history:${encodeURIComponent(`${role}-USER-FIXTURE`.toLowerCase())}`;
+      const layoutKey=`daksh_table_scan_history:${encodeURIComponent(`${role}-USER-FIXTURE`.toLowerCase())}:barcode`;
       const defaultPartIndex=await historyTable.locator('thead th').evaluateAll(headers=>headers.findIndex(header=>header.dataset.colKey==='part-number'));
       const historyRequestsBeforeLayout=requests.filter(request=>request.path==='/api/scans/history').length;
-      await historyTable.locator('th[data-col-key="part-number"]').dragTo(historyTable.locator('th[data-col-key="bin"]'));
-      await page.waitForFunction(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('daksh_table_scan_history:')))||'{}').columnOrder?.length===14);
-      await historyTable.locator('th[data-col-key="qty"]').dragTo(historyTable.locator('th[data-col-key="part-description"]'));
+      await historyTable.locator('th[data-col-key="part-number"] .column-drag-handle').dragTo(historyTable.locator('th[data-col-key="bin"]'));
+      await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)||'{}').columnOrder?.length===14,layoutKey);
+      await historyTable.locator('th[data-col-key="qty"] .column-drag-handle').dragTo(historyTable.locator('th[data-col-key="part-description"]'));
       let orderedKeys=await historyTable.locator('thead th').evaluateAll(headers=>headers.map(header=>header.dataset.colKey));
       assert.notEqual(orderedKeys.indexOf('part-number'),defaultPartIndex,'Part Number moves from its default position');
       assert.ok(orderedKeys.indexOf('qty')<orderedKeys.indexOf('part-description'),'Quantity can move before Description');
@@ -114,7 +114,7 @@ const server = http.createServer((req, res) => {
       assert.ok(savedLayout.columnOrder&&savedLayout.columnWidths.bin,'Layout preference is saved for the logged-in user');
       await page.reload();await page.waitForFunction(()=>document.querySelectorAll('#scanHistoryRows tr').length===10);
       orderedKeys=await historyTable.locator('thead th').evaluateAll(headers=>headers.map(header=>header.dataset.colKey));
-      assert.ok(orderedKeys.indexOf('part-number')>orderedKeys.indexOf('bin'),'Saved column order restores after reload');
+      assert.deepEqual(orderedKeys,savedLayout.columnOrder,'Saved column order restores after reload');
       assert.ok(await historyTable.locator('th[data-col-key="bin"]').evaluate(header=>header.getBoundingClientRect().width)>=binWidthBefore+40,'Saved column width restores after reload');
       await page.locator('#scanHistoryResetLayout').click();
       orderedKeys=await historyTable.locator('thead th').evaluateAll(headers=>headers.map(header=>header.dataset.colKey));
@@ -150,6 +150,9 @@ const server = http.createServer((req, res) => {
       const raw=page.locator('#barcodeRaw'); const bin=page.locator('#barcodeBinLocation');
       assert.equal(await raw.isDisabled(),true);assert.equal(saves.length,0);
       await bin.fill('A-01');await bin.press('Enter');await page.waitForFunction(()=>!document.querySelector('#barcodeRaw').disabled);
+      const binValidation=requests.filter(req=>req.path==='/api/scans/validate-bin'&&req.query.includes('source=barcode')).at(-1);
+      assert.equal(binValidation?.method,'GET','Selecting a bin must validate without invoking creation');
+      assert.equal(requests.some(req=>req.path==='/api/scans/set-bin'&&req.method==='POST'),false,'Set Bin must not create bins implicitly');
       await raw.fill('BIN:A-01');await raw.press('Enter');await page.waitForFunction(()=>document.querySelector('#barcodeCurrentBin').textContent==='A-01');
       await page.waitForFunction(()=>document.querySelector('#barcodeCurrentBin').textContent==='A-01'&&!document.querySelector('#barcodeRaw').disabled);const beforeHistory=requests.filter(req=>req.path==='/api/scans/history').length;
       await raw.fill('53155AAW000S');await raw.press('Enter');await page.waitForFunction(()=>document.querySelector('#barcodeReadyStatus').textContent.includes('Saved'));
@@ -165,7 +168,7 @@ const server = http.createServer((req, res) => {
         await page.waitForTimeout(220);assert.equal(saves.length,count+1);assert.equal(saves.at(-1).scanType,type);if(type==='DAMAGE')assert.equal(await bin.inputValue(),'A-01');
       }
       await page.locator('#barcodeScanForm [name="type"]').selectOption('INWARD');
-      await page.locator('#barcodePartNumber').fill('957010805000S');await page.waitForTimeout(500);assert.equal(await page.locator('#barcodeScanForm [data-fill="partName"]').inputValue(),'BOLT 8X50');await page.locator('#barcodeScanForm [name="qty"]').fill('3');
+      await page.locator('#barcodePartNumber').fill('957010805000S');await page.waitForTimeout(500);assert.equal(await page.locator('#barcodeScanForm [data-fill="partName"]').inputValue(),'BOLT 8X50');assert.equal(await page.locator('#barcodePartMoq').inputValue(),'10');assert.equal(await page.locator('#barcodePartMoq').getAttribute('readonly'),'');assert.equal(await page.locator('#barcodeScanForm [name="qty"]').inputValue(),'10');const manualWidths=await page.locator('#barcodePartNumber, #barcodeScanForm [name="regdNo"], #barcodeScanForm [name="jobCardNo"]').evaluateAll(inputs=>inputs.map(input=>input.getBoundingClientRect().width));assert.ok(manualWidths[0]>manualWidths[1]&&manualWidths[0]>manualWidths[2],'Part Number stays wider than Regd No and Job Card No');await page.locator('#barcodeScanForm [name="qty"]').fill('3');
       const manualCount=saves.length;await page.locator('#saveBarcodeManualScan').click();await page.waitForFunction(()=>document.querySelector('#saveBarcodeManualScan').disabled===false);assert.equal(saves.length,manualCount+1);assert.equal(saves.at(-1).source,'manual');assert.equal(saves.at(-1).qty,3);assert.equal(await bin.inputValue(),'A-01');
       await page.locator('#barcodeBeep').uncheck();const tones=await page.evaluate(()=>window.fixtureToneCount);
       const rapidCount=saves.length;for(const part of ['PART=19510KTP900S|UPI=RAPID1','PART=957010805000S|UPI=RAPID2','PART=14610AAT001S|UPI=RAPID3']){await raw.fill(part);await raw.press('Enter');await page.waitForTimeout(35);}await page.waitForTimeout(750);assert.equal(saves.length,rapidCount+3);assert.equal(await page.evaluate(()=>window.fixtureToneCount),tones);assert.equal(await page.locator('#barcodeScanForm [data-fill="partName"]').inputValue(),'CAM SHAFT');assert.equal(await page.locator('#barcodeScanForm [data-fill="mrp"]').inputValue(),'25');assert.equal(await page.locator('#barcodeScanForm [data-fill="category"]').inputValue(),'ENGINE');

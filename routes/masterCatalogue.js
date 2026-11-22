@@ -90,6 +90,10 @@ async function uploadErrorResponse(res, error, sourceFileName = '', extra = {}) 
 
 router.post('/upload', auth.requireAuth, auth.requireAdmin, uploadCatalogueFile, async (req, res) => {
   prepareLongUpload(req, res);
+  const requestedMode = String(req.body && (req.body.mode || req.body.importMode || req.body.catalogueUploadMode) || '').trim().toLowerCase();
+  if (['moq-only', 'moq', 'minimum-order-quantity', 'update-moq'].includes(requestedMode)) {
+    return res.status(403).json({ success: false, message: 'MOQ is locked and cannot be changed from the application.' });
+  }
   const uploadId = cleanText(req.body && req.body.uploadId);
   const emitProgress = (progress = {}) => emitCatalogueUploadProgress(req.io, uploadId, progress);
   try {

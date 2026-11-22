@@ -100,6 +100,10 @@ function scanIdFilter(scanId) {
 function auditPayload(action, before, after, req, reason, remarks) {
   const actor = actorFromRequest(req);
   return {
+    ...require('../utils/transactionTracking').transactionTracking({ ...after,
+      transactionUserId: actor.userId, transactionUserName: actor.name || actor.username,
+      transactionTimestamp: new Date(), scanSourceStamp: require('../utils/transactionTracking').scanSourceStamp(req.body || {})
+    }),
     action: String(action || 'UPDATE').toUpperCase(),
     scanId: scanIdentifier(after || before),
     dealerCode: clean((after || before || {}).dealerCode).toUpperCase(),
@@ -133,6 +137,41 @@ function invalidateScanCaches(rows = []) {
     tags: ['scan', 'scans', 'inventory', 'dashboard', 'report', 'reports', 'reconciliation', 'mobile', 'stock'],
     scope: invalidatedScope(row)
   }));
+}
+
+async function refreshPartBinProjections(rows = []) {
+  // PartBinLocation is a disposable projection used by the scan popup. It is
+  // intentionally refreshed from the committed inventory ledger after a
+  // delete or restore; Bin Master locations and scan-history rows are never
+  // removed by this repair.
+  const { rebuildPartBinLocations } = require('./PartBinLocationService');
+  const scopes = new Map();
+  rows.forEach((row) => {
+    const dealerCode = clean(row.dealerCode).toUpperCase();
+    const auditId = clean(row.auditId);
+    const partNumber = clean(row.normalizedPartNumber || row.partNumber || row.part).toUpperCase();
+    if (dealerCode && auditId && partNumber) scopes.set(`${dealerCode}|${auditId}|${partNumber}`, { dealerCode, auditId, partNumber });
+  });
+  await Promise.all(Array.from(scopes.values(), (scope) => rebuildPartBinLocations(scope).catch(() => undefined)));
+}
+
+async function syncAffectedBinActivity(rows = []) {
+  const { syncBinsWithCurrentStock } = require('./DealerBinService');
+  const scopes = new Map();
+  rows.forEach((row) => {
+    const dealerCode = clean(row.dealerCode).toUpperCase();
+    const binCode = stockMovementBin(row);
+    if (dealerCode && binCode) {
+      const key = `${dealerCode}|${binCode}`;
+      scopes.set(key, { dealerCode, binCode });
+    }
+  });
+  const grouped = new Map();
+  scopes.forEach(({ dealerCode, binCode }) => {
+    if (!grouped.has(dealerCode)) grouped.set(dealerCode, []);
+    grouped.get(dealerCode).push(binCode);
+  });
+  await Promise.all(Array.from(grouped, ([dealerCode, binCodes]) => syncBinsWithCurrentStock(dealerCode, binCodes)));
 }
 
 function emitScanMutation(req, event, payload, rows = []) {
@@ -236,11 +275,21 @@ async function saveAuditOrRollback(before, after, req, reason, remarks, action, 
 
 async function updateScan(scan, update, req, options = {}) {
   if (!inDatabaseTransaction()) return withDatabaseTransaction(() => updateScan(scan, update, req, options));
-  assertScanModificationAccess(req, scan);
+  assertScanModificationAccess(req, scan, {
+    inwardQuantityAddition: options.inwardQuantityAddition === true
+  });
   if (scan && (scan.isDeleted === true || clean(scan.status).toUpperCase() === 'DELETED')) {
     const error = new Error('Deleted scans must be restored before they can be modified.');
     error.status = 409;
     throw error;
+  }
+  if (Array.isArray(scan?.excelContributions) && scan.excelContributions.length > 1) {
+    const changed = update?.$set || update || {};
+    if (['qty', 'quantity', 'partNumber', 'normalizedPartNumber', 'bin', 'binLocation'].some(field => Object.prototype.hasOwnProperty.call(changed, field))) {
+      const error = new Error('This scan combines multiple Excel uploads. Edit or remove its upload receipts in Upload History first.');
+      error.status = 409;
+      throw error;
+    }
   }
   const { reason, remarks } = requireReason(modificationBody(req, options));
   const before = clone(scan);
@@ -280,6 +329,13 @@ async function softDeleteScans(filter, req, options = {}) {
   if (req?.activeDealerId && req.activeDealerId !== 'ALL') scopedFilter.dealerCode = req.activeDealerId;
   const rows = await Inventory.find({ ...scopedFilter, isDeleted: { $ne: true }, deletedAt: null }).lean();
   rows.forEach(row => assertScanModificationAccess(req, row));
+  for (const row of rows) {
+    if (Array.isArray(row.excelContributions) && row.excelContributions.length > 1) {
+      const error = new Error('This scan combines multiple Excel uploads. Remove the relevant upload in Upload History before deleting the combined scan.');
+      error.status = 409;
+      throw error;
+    }
+  }
   for (const row of rows) {
     const dependencies = await findInwardDependencies(row, rows);
     if (dependencies.length) {
@@ -339,6 +395,9 @@ async function softDeleteScans(filter, req, options = {}) {
   const deletedRows = changed.map((item) => item.after);
   afterDatabaseCommit(() => {
     invalidateScanCaches(deletedRows);
+    return Promise.all([refreshPartBinProjections(deletedRows), syncAffectedBinActivity(deletedRows)]);
+  });
+  afterDatabaseCommit(() => {
     emitScanMutation(req, 'scan:deleted', { action: 'DELETE', count: deletedRows.length, scans: deletedRows }, deletedRows);
   });
   return { deletedCount: deletedRows.length, rows: deletedRows };
@@ -407,6 +466,9 @@ async function restoreScan(scanId, req) {
   }
   afterDatabaseCommit(() => {
     invalidateScanCaches([after]);
+    return Promise.all([refreshPartBinProjections([after]), syncAffectedBinActivity([after])]);
+  });
+  afterDatabaseCommit(() => {
     emitScanMutation(req, 'scan:modified', { action: 'RESTORE', scan: after }, [after]);
   });
   return after;

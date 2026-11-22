@@ -243,13 +243,19 @@ router.get('/logs', auth.requireAuth, async (req, res) => {
 
 router.post('/logs/clear', auth.requireAuth, auth.requireAdmin, async (req, res) => {
   try {
-    const filter = {};
-    if (req.body.deviceId) filter.deviceId = clean(req.body.deviceId);
+    const dealerCode = clean(req.activeDealerId || req.body.dealerCode).toUpperCase();
+    if (!dealerCode || dealerCode === 'ALL') return res.status(400).json({ success: false, message: 'Select one dealer before clearing connection logs.' });
+    const devices = await Device.find({ dealerCode, status: 'offline' }).lean();
+    const knownIds = new Set(devices.map(device => clean(device.deviceId)).filter(Boolean));
+    const requestedId = clean(req.body.deviceId);
+    if (requestedId && !knownIds.has(requestedId)) return res.status(404).json({ success: false, message: 'Device not found for this dealer.' });
+    const ids = requestedId ? [requestedId] : [...knownIds];
+    const filter = { deviceId: { $in: ids } };
     const result = await ScannerLog.deleteMany(filter);
     req.io.emit('devices:update', { scannerLogsCleared: result.deletedCount || 0, at: new Date() });
     res.json({
       success: true,
-      message: 'Scanner connection logs cleared',
+      message: 'Offline scanner connection logs cleared',
       deletedCount: result.deletedCount || 0
     });
   } catch (error) {

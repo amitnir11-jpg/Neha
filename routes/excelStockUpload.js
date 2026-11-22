@@ -28,6 +28,78 @@ function integerQty(value) {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
+function uploadContributions(scan) {
+  if (Array.isArray(scan.excelContributions)) return scan.excelContributions;
+  if (upper(scan.source) === 'MANUAL' && !scan.upiCode && !scan.upiNo && !scan.globalUpiKey) {
+    return [{ batchId: 'MANUAL-SCAN', sourceRow: 0, qty: Number(scan.qty ?? scan.quantity) }];
+  }
+  const sourceRow = Number(String(scan.scanId || scan.uniqueScanId || '').match(/-(\d+)-[0-9a-f]{8}-/i)?.[1]);
+  return scan.uploadBatchId && Number.isInteger(sourceRow)
+    ? [{ batchId: scan.uploadBatchId, sourceRow, qty: Number(scan.qty ?? scan.quantity) }]
+    : [];
+}
+
+function matchingUploadScan(scans, statuses, partNumber, binLocation, qty, currentBatchId = '') {
+  return scans.find(scan => normalizePartNumber(scan.normalizedPartNumber || scan.partNumber) === partNumber
+    && upper(scan.binLocation || scan.bin) === binLocation
+    && upper(scan.scanType || scan.movementType) === 'INWARD'
+    && uploadContributions(scan).some(item => Number(item.qty) === qty
+      && (item.batchId === currentBatchId || !['DELETED', 'REVERSED', 'CANCELLED', 'SUPERSEDED'].includes(statuses.get(item.batchId))))) || null;
+}
+
+async function uploadDuplicateContext(dealerCode, auditId, partNumbers) {
+  const parts = [...new Set(partNumbers)].filter(Boolean);
+  if (!parts.length) return { scans: [], statuses: new Map() };
+  const [scans, batches] = await Promise.all([
+    Inventory.find({ dealerCode, auditId, source: { $in: ['EXCEL_MANUAL', 'manual'] }, isDeleted: { $ne: true },
+      $or: [{ normalizedPartNumber: { $in: parts } }, { partNumber: { $in: parts } }] }).lean(),
+    getPrismaClient().excelStockUploadBatch.findMany({ where: { dealerCode, auditId }, select: { batchId: true, status: true } })
+  ]);
+  return { scans, statuses: new Map(batches.map(batch => [batch.batchId, batch.status])) };
+}
+
+async function scanForReceipt(batch, row, sourceScans) {
+  if (row.mergedIntoInventoryId) return Inventory.findOne({ _id: row.mergedIntoInventoryId, dealerCode: batch.dealerCode, auditId: batch.auditId }).lean();
+  const source = sourceScans.find(scan => String(scan.scanId || scan.uniqueScanId || '').startsWith(`EXCEL-${batch.batchId}-${row.sourceRow}-`));
+  return source ? Inventory.findOne({ _id: source._id || source.id, dealerCode: batch.dealerCode, auditId: batch.auditId }).lean() : null;
+}
+
+function receiptMatchesScan(batch, row, scan) {
+  return scan && ['EXCEL_MANUAL', 'MANUAL'].includes(upper(scan.source))
+    && normalizePartNumber(scan.normalizedPartNumber || scan.partNumber) === normalizePartNumber(row.partNumber)
+    && upper(scan.binLocation || scan.bin) === upper(row.binLocation)
+    && uploadContributions(scan).some(item => item.batchId === batch.batchId && Number(item.sourceRow) === Number(row.sourceRow) && Number(item.qty) === Number(row.qty));
+}
+
+async function removeUploadContribution(batch, row, scan, req) {
+  if (scan.isDeleted === true || scan.deletedAt) return;
+  const contributions = uploadContributions(scan);
+  const remaining = contributions.filter(item => !(item.batchId === batch.batchId && Number(item.sourceRow) === Number(row.sourceRow)));
+  if (!remaining.length) {
+    const removed = await require('../services/ScanModificationService').softDeleteScans({ _id: scan._id || scan.id, dealerCode: batch.dealerCode }, req,
+      { reason: 'Incorrect Excel stock upload deleted from history' });
+    if (removed.deletedCount !== 1) throw Object.assign(new Error('The uploaded stock could not be deleted.'), { statusCode: 409 });
+    return;
+  }
+  const stock = await loadPartStock({ dealerCode: batch.dealerCode, auditId: batch.auditId, partNumber: row.partNumber });
+  const available = Number(stock.binBreakdown?.find(item => upper(item.binLocation) === upper(row.binLocation))?.availableQty ?? 0);
+  if (available < Number(row.qty)) throw Object.assign(new Error(`Cannot remove ${row.partNumber} from ${row.binLocation}: later stock activity has used these units.`), { statusCode: 409 });
+  const oldQty = Number(scan.qty ?? scan.quantity);
+  const nextQty = oldQty - Number(row.qty);
+  const nextRemaining = Math.max(0, Number(scan.remainingQty ?? oldQty) - Number(row.qty));
+  if (nextQty <= 0) throw Object.assign(new Error('The upload receipt quantity does not match the stock record.'), { statusCode: 409 });
+  const updated = await Inventory.findOneAndUpdate({ _id: scan._id || scan.id, dealerCode: batch.dealerCode, isDeleted: { $ne: true } }, { $set: {
+    qty: nextQty, quantity: nextQty, remainingQty: nextRemaining, activeInventory: nextRemaining > 0,
+    excelContributions: remaining, updatedAt: new Date()
+  } }, { new: true }).lean();
+  if (!updated) throw Object.assign(new Error('The uploaded stock changed during deletion.'), { statusCode: 409 });
+  await ScanAuditLog.create({ action: 'UPDATE', scanId: String(scan.scanId || scan._id || scan.id), dealerCode: batch.dealerCode,
+    dealerName: batch.dealerName, auditId: batch.auditId, partNumber: row.partNumber,
+    performedByUserId: actor(req), performedByUsername: req.user?.username || '', performedByName: actorName(req), performedByRole: req.user?.role || '',
+    reason: 'Excel upload contribution removed from combined stock record', oldData: { qty: oldQty, excelContributions: contributions },
+    newData: { qty: nextQty, excelContributions: remaining }, timestamp: new Date() });
+}
+
 function sourceValue(row, headings, names) {
   const index = headings.findIndex(value => names.includes(value));
   return index >= 0 ? clean(row[index]) : '';
@@ -74,6 +146,7 @@ async function validateRows(dealerCode, auditId, inputRows) {
   const masterByPart = new Map([...pricesByPart].map(([part, price]) => [part, { price, master: price.masterRecord || price }]));
   const stockEntries = await Promise.all(partNumbers.map(async partNumber => [partNumber, await loadPartStock({ dealerCode, auditId, partNumber })]));
   const stockByPart = new Map(stockEntries);
+  const duplicates = await uploadDuplicateContext(dealerCode, auditId, partNumbers);
   const rows = [];
   for (const input of inputRows) {
     if (input.committed === true || input.deleted === true) { rows.push({ ...input }); continue; }
@@ -106,30 +179,35 @@ async function validateRows(dealerCode, auditId, inputRows) {
     if (!reason) {
       const stock = stockByPart.get(partNumber) || {};
       existing = Number(stock.binBreakdown?.find(item => upper(item.binLocation) === binLocation)?.availableQty ?? 0);
+      const duplicate = matchingUploadScan(duplicates.scans, duplicates.statuses, partNumber, binLocation, qty);
+      if (duplicate && row.duplicateAcknowledged !== true) {
+        reason = `Already uploaded: ${partNumber}, ${qty} units in bin ${binLocation} (current bin balance ${existing}). Cross-check before approving additional quantity.`;
+        validationStatus = 'DUPLICATE_STOCK';
+      } else if (duplicate) validationStatus = 'APPROVED_ADDITIONAL_QTY';
     }
     row.partNumber = partNumber || clean(row.partNumber);
     row.binLocation = binLocation || clean(row.binLocation);
     row.qty = qty ?? row.qty;
     row.existingQty = existing;
-    row.finalQty = reason ? null : existing + qty;
+    row.finalQty = reason && validationStatus !== 'DUPLICATE_STOCK' ? null : existing + qty;
     row.partDescription = clean(master?.partDescription || master?.partName || '');
-    row.validationStatus = reason ? validationStatus : 'VALID';
+    row.validationStatus = reason && validationStatus === 'VALID' ? 'INVALID_ROW' : validationStatus;
     row.valuationStatus = reason && /DLC|MRP|Part Master/.test(reason) ? 'PENDING_UNVALUED' : 'VALUED';
     row.status = reason ? 'REJECTED' : 'ACCEPTED';
     row.reason = reason;
     row.checked = reason ? false : input.checked === true;
     rows.push(row);
   }
-  // Surface repeated part/bin rows to the reviewer. They remain accepted because
-  // a stock sheet may legitimately split one bin balance across rows; commit
-  // retains a separate immutable receipt for each source row.
+  // An exact repeat within the same sheet needs the same explicit review as a
+  // repeat from an earlier upload. Different quantities may be genuine additions.
   const seen = new Map();
   rows.forEach(row => {
-    if (row.status !== 'ACCEPTED') return;
-    const key = `${normalizePartNumber(row.partNumber)}::${upper(row.binLocation)}`;
+    if (!['ACCEPTED', 'DUPLICATE_STOCK'].includes(row.validationStatus) && row.status !== 'ACCEPTED') return;
+    const key = `${normalizePartNumber(row.partNumber)}::${upper(row.binLocation)}::${row.qty}`;
     if (seen.has(key)) {
-      row.validationStatus = 'DUPLICATE_RECORD';
-      row.reason = `Duplicate part and bin (matches Excel row ${seen.get(key)})`;
+      if (row.duplicateAcknowledged === true) { row.validationStatus = 'APPROVED_ADDITIONAL_QTY'; row.status = 'ACCEPTED'; row.reason = ''; }
+      else { row.validationStatus = 'DUPLICATE_STOCK'; row.status = 'REJECTED'; row.checked = false;
+        row.reason = `Already in this file: same part, quantity and bin as Excel row ${seen.get(key)}. Cross-check before approving additional quantity.`; }
     } else seen.set(key, row.sourceRow);
   });
   return rows;
@@ -145,7 +223,7 @@ function summarize(rows) {
   return { acceptedRows: accepted.length, rejectedRows: rejected, uploadedQty: accepted.reduce((sum, row) => sum + Number(row.qty || 0), 0),
     validationSummary: { totalRows: rows.length, validRows: accepted.length, invalidPartRows: count('INVALID_PART_NUMBER').length,
       missingDlcRows: count('DLC_MISSING').length, missingMrpRows: count('MRP_MISSING').length, bothPricesMissingRows: count('BOTH_PRICES_MISSING').length,
-      duplicateRows: rows.filter(row => row.validationStatus === 'DUPLICATE_RECORD').length, affectedQty: issueQty, pendingExceptionQty: issueQty,
+      duplicateRows: rows.filter(row => ['DUPLICATE_RECORD', 'DUPLICATE_STOCK'].includes(row.validationStatus)).length, affectedQty: issueQty, pendingExceptionQty: issueQty,
       approvedStockQty: acceptedQty, uniqueAffectedSkus: new Set(issues.map(row => row.partNumber).filter(Boolean)).size,
       validatedDlcValue: accepted.reduce((sum, row) => sum + Number(row.qty || 0) * Number(row.masterDlc || 0), 0),
       validatedMrpValue: accepted.reduce((sum, row) => sum + Number(row.qty || 0) * Number(row.masterMrp || 0), 0) } };
@@ -175,6 +253,7 @@ router.post('/preview', auth.requireAuth, upload.single('file'), async (req, res
     if (!sourceRows.length) return res.status(400).json({ success: false, message: 'No stock rows were found.' });
     if (sourceRows.length > 10000) return res.status(413).json({ success: false, message: 'A batch can contain at most 10,000 rows.' });
     const rows = await validateRows(scope.dealerCode, scope.auditId, sourceRows);
+    rows.forEach(row => { row.checked = row.status === 'ACCEPTED'; });
     const summary = summarize(rows); const batchId = `EXL-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
     const fileHash = createHash('sha256').update(`${scope.dealerCode}|${scope.auditId}|`).update(req.file.buffer).digest('hex');
     let batch;
@@ -253,6 +332,7 @@ router.patch('/batches/:batchId/rows', auth.requireAuth, async (req, res, next) 
       const changed = saved.partNumber !== incoming.partNumber || Number(saved.qty) !== Number(incoming.qty) || saved.binLocation !== incoming.binLocation;
       edits.push({ ...saved, partNumber: incoming.partNumber, qty: incoming.qty, binLocation: incoming.binLocation,
         correctedPartNumber: '', correctedQty: undefined, correctedBinLocation: '', checked: !changed && incoming.checked === true,
+        duplicateAcknowledged: !changed && incoming.duplicateAcknowledged === true,
         corrections: changed ? [...(saved.corrections || []), { at: new Date().toISOString(), by: actorName(req), partNumber: incoming.partNumber, qty: incoming.qty, binLocation: incoming.binLocation }] : saved.corrections || [] });
     }
     const validated = await validateRows(batch.dealerCode, batch.auditId, edits);
@@ -286,19 +366,42 @@ router.post('/batches/:batchId/confirm', auth.requireAuth, async (req, res, next
       const now = new Date();
       for (const row of eligible) {
         const bin = await Bin.findOne({ dealerCode: batch.dealerCode, binCode: row.binLocation }).lean();
-        if (!bin) await Bin.create({ dealerCode: batch.dealerCode, binCode: row.binLocation, binName: row.binLocation, bin: row.binLocation, binLocation: row.binLocation, active: true });
+        if (!bin || bin.active === false || bin.isArchived) throw Object.assign(new Error(`Bin ${row.binLocation} is not active in Bin Master. Create or reactivate it before confirming this upload.`), { statusCode: 422 });
         const stock = await loadPartStock({ dealerCode: batch.dealerCode, auditId: batch.auditId, partNumber: row.partNumber });
         const existing = Number(stock.binBreakdown?.find(item => upper(item.binLocation) === row.binLocation)?.availableQty ?? 0);
-        await Inventory.create({ dealerCode: batch.dealerCode, dealerName: batch.dealerName, auditId: batch.auditId,
+        if (row.validationStatus === 'APPROVED_ADDITIONAL_QTY') {
+          const context = await uploadDuplicateContext(batch.dealerCode, batch.auditId, [row.partNumber]);
+          const target = matchingUploadScan(context.scans, context.statuses, row.partNumber, row.binLocation, Number(row.qty), batch.batchId);
+          if (!target) throw Object.assign(new Error(`The matching stock record for ${row.partNumber} in ${row.binLocation} changed. Revalidate this row before saving.`), { statusCode: 409 });
+          const contributions = [...uploadContributions(target), { batchId: batch.batchId, sourceRow: row.sourceRow, qty: Number(row.qty) }];
+          const oldQty = Number(target.qty ?? target.quantity);
+          if (!Number.isSafeInteger(oldQty + Number(row.qty))) throw Object.assign(new Error('The combined stock quantity is too large.'), { statusCode: 400 });
+          const updated = await Inventory.findOneAndUpdate({ _id: target._id || target.id, dealerCode: batch.dealerCode, isDeleted: { $ne: true } }, { $set: {
+            qty: oldQty + Number(row.qty), quantity: oldQty + Number(row.qty),
+            remainingQty: Number(target.remainingQty ?? oldQty) + Number(row.qty), activeInventory: true, excelContributions: contributions,
+            updatedAt: now
+          } }, { new: true }).lean();
+          if (!updated) throw Object.assign(new Error('The matching stock record changed. Revalidate before saving.'), { statusCode: 409 });
+          await ScanAuditLog.create({ action: 'UPDATE', scanId: String(target.scanId || target._id || target.id), dealerCode: batch.dealerCode,
+            dealerName: batch.dealerName, auditId: batch.auditId, partNumber: row.partNumber,
+            performedByUserId: actor(req), performedByUsername: req.user?.username || '', performedByName: actorName(req), performedByRole: req.user?.role || '',
+            reason: 'Additional Excel quantity approved after exact duplicate review', oldData: { qty: oldQty, excelContributions: uploadContributions(target) },
+            newData: { qty: oldQty + Number(row.qty), excelContributions: contributions }, timestamp: now });
+          row.mergedIntoScanId = String(target.scanId || target.uniqueScanId || '');
+          row.mergedIntoInventoryId = String(target._id || target.id);
+        } else {
+          const scanId = `EXCEL-${batch.batchId}-${row.sourceRow}-${randomUUID()}`;
+          await Inventory.create({ dealerCode: batch.dealerCode, dealerName: batch.dealerName, auditId: batch.auditId,
           partNumber: row.partNumber, normalizedPartNumber: row.partNumber, part: row.partNumber,
           partName: row.partDescription, quantity: row.qty, qty: row.qty,
           binLocation: row.binLocation, bin: row.binLocation, currentBin: row.binLocation,
           scanType: 'INWARD', type: 'INWARD', movementType: 'INWARD', source: 'EXCEL_MANUAL', scanMode: 'Excel Manual Stock Upload',
           masterFound: true, masterMatch: true, isMasterMatched: true, isLocalPart: false,
           activeInventory: true, remainingQty: Number(row.qty), status: 'ACCEPTED', scanStatus: 'ACCEPTED', syncStatus: 'synced',
-          uniqueScanId: `EXCEL-${batch.batchId}-${row.sourceRow}-${randomUUID()}`, scanId: `EXCEL-${batch.batchId}-${row.sourceRow}-${randomUUID()}`,
+          uniqueScanId: scanId, scanId, excelContributions: [{ batchId: batch.batchId, sourceRow: row.sourceRow, qty: Number(row.qty) }],
           timestamp: now, scanTime: now, createdAt: now, userId: actor(req), username: req.user?.username || '', staffName: actorName(req),
           uploadBatchId: batch.batchId, uploadExistingQty: existing, uploadFinalQty: existing + Number(row.qty) });
+        }
         row.existingQty = existing;
         row.finalQty = existing + Number(row.qty);
       }
@@ -335,18 +438,16 @@ router.delete('/batches/:batchId', auth.requireAuth, async (req, res, next) => {
       const access = await auth.validateUserDealerAccess(req.user, saved.dealerCode);
       if (!access.allowed) throw Object.assign(new Error('Unauthorized dealer access.'), { statusCode: 403 });
       if (saved.status === 'DELETED') throw Object.assign(new Error('This upload is already deleted.'), { statusCode: 409 });
-      const committed = saved.rows.filter(row => row.committed && !row.deleted);
+      const committed = saved.rows.filter(row => row.committed);
       if (committed.length && ['COMMITTED', 'PARTIALLY_COMMITTED'].includes(saved.status)) {
         const scope = await resolveScope(req, saved.dealerCode);
         if (scope.auditId !== saved.auditId) throw Object.assign(new Error('Only uploads in the active audit can have their stock deleted.'), { statusCode: 409 });
-        const scans = await Inventory.find({ dealerCode: saved.dealerCode, auditId: saved.auditId, uploadBatchId: saved.batchId, source: 'EXCEL_MANUAL', isDeleted: { $ne: true } }).lean();
-        if (scans.length !== committed.length || committed.some(row => scans.filter(scan =>
-          (String(scan.scanId || '').startsWith(`EXCEL-${saved.batchId}-${row.sourceRow}-`) || String(scan.uniqueScanId || '').startsWith(`EXCEL-${saved.batchId}-${row.sourceRow}-`))
-          && normalizePartNumber(scan.partNumber) === row.partNumber && upper(scan.binLocation || scan.bin) === row.binLocation && Number(scan.qty ?? scan.quantity) === Number(row.qty)).length !== 1)) {
-          throw Object.assign(new Error('Uploaded stock records do not match the batch receipt; deletion was stopped.'), { statusCode: 409 });
+        const sourceScans = await Inventory.find({ dealerCode: saved.dealerCode, auditId: saved.auditId, uploadBatchId: saved.batchId, source: 'EXCEL_MANUAL' }).lean();
+        for (const row of committed) {
+          const scan = await scanForReceipt(saved, row, sourceScans);
+          if (!receiptMatchesScan(saved, row, scan)) throw Object.assign(new Error('Uploaded stock records do not match the batch receipt; deletion was stopped.'), { statusCode: 409 });
+          await removeUploadContribution(saved, row, scan, req);
         }
-        const removed = await require('../services/ScanModificationService').softDeleteScans({ _id: { $in: scans.map(scan => scan._id || scan.id) }, dealerCode: saved.dealerCode }, req, { reason: 'Incorrect Excel stock upload deleted from history' });
-        if (removed.deletedCount !== committed.length) throw Object.assign(new Error('Uploaded stock could not be fully deleted.'), { statusCode: 409 });
       }
       await ScanAuditLog.create({ action: 'DELETE', scanId: saved.batchId, dealerCode: saved.dealerCode, dealerName: saved.dealerName,
         auditId: saved.auditId, performedByUserId: actor(req), performedByUsername: req.user?.username || '', performedByName: actorName(req), performedByRole: req.user?.role || '',
@@ -374,13 +475,10 @@ router.delete('/batches/:batchId/rows/:sourceRow', auth.requireAuth, async (req,
       if (row.committed) {
         const scope = await resolveScope(req, saved.dealerCode);
         if (scope.auditId !== saved.auditId) throw Object.assign(new Error('Only rows in the active audit can be deleted.'), { statusCode: 409 });
-        const scans = await Inventory.find({ dealerCode: saved.dealerCode, auditId: saved.auditId, uploadBatchId: saved.batchId, source: 'EXCEL_MANUAL', isDeleted: { $ne: true } }).lean();
-        const prefix = `EXCEL-${saved.batchId}-${row.sourceRow}-`;
-        const matches = scans.filter(scan => (String(scan.scanId || '').startsWith(prefix) || String(scan.uniqueScanId || '').startsWith(prefix))
-          && normalizePartNumber(scan.partNumber) === row.partNumber && upper(scan.binLocation || scan.bin) === row.binLocation && Number(scan.qty ?? scan.quantity) === Number(row.qty));
-        if (matches.length !== 1) throw Object.assign(new Error('The uploaded stock record does not match this row; deletion was stopped.'), { statusCode: 409 });
-        const removed = await require('../services/ScanModificationService').softDeleteScans({ _id: matches[0]._id || matches[0].id, dealerCode: saved.dealerCode }, req, { reason: 'Incorrect part removed from Excel stock upload' });
-        if (removed.deletedCount !== 1) throw Object.assign(new Error('The uploaded stock row could not be deleted.'), { statusCode: 409 });
+        const scans = await Inventory.find({ dealerCode: saved.dealerCode, auditId: saved.auditId, uploadBatchId: saved.batchId, source: 'EXCEL_MANUAL' }).lean();
+        const scan = await scanForReceipt(saved, row, scans);
+        if (!receiptMatchesScan(saved, row, scan)) throw Object.assign(new Error('The uploaded stock record does not match this row; deletion was stopped.'), { statusCode: 409 });
+        await removeUploadContribution(saved, row, scan, req);
       }
       row.deleted = true; row.deletedAt = new Date().toISOString(); row.deletedBy = actor(req); row.status = 'DELETED'; row.checked = false;
       const remaining = saved.rows.filter(item => !item.deleted);
@@ -409,13 +507,10 @@ router.post('/batches/:batchId/reverse', auth.requireAuth, auth.requireAdmin, as
       if (batch.status !== 'COMMITTED') throw Object.assign(new Error('Only a fully committed, unreversed batch can be reversed.'), { statusCode: 409 });
       const rows = (batch.rows || []).filter(row => row.committed === true && !row.deleted);
       const now = new Date();
-      const sourceRows = await Inventory.find({ dealerCode: batch.dealerCode, auditId: batch.auditId, uploadBatchId: batch.batchId, source: 'EXCEL_MANUAL', isDeleted: { $ne: true } }).lean();
-      if (sourceRows.length !== rows.length) throw Object.assign(new Error('Committed Excel ledger records do not match the batch receipt; reversal was stopped for review.'), { statusCode: 409 });
-      for (const source of sourceRows) {
-        const matches = rows.find(row => normalizePartNumber(row.partNumber) === normalizePartNumber(source.normalizedPartNumber || source.partNumber)
-          && upper(row.binLocation) === upper(source.binLocation || source.bin)
-          && Number(row.qty) === Number(source.qty ?? source.quantity));
-        if (!matches || source.source !== 'EXCEL_MANUAL' || String(source.scanType || source.movementType).toUpperCase() !== 'INWARD') {
+      const sourceRows = await Inventory.find({ dealerCode: batch.dealerCode, auditId: batch.auditId, uploadBatchId: batch.batchId, source: 'EXCEL_MANUAL' }).lean();
+      for (const row of rows) {
+        const source = await scanForReceipt(batch, row, sourceRows);
+        if (!receiptMatchesScan(batch, row, source) || source.isDeleted === true || String(source.scanType || source.movementType).toUpperCase() !== 'INWARD') {
           throw Object.assign(new Error('A batch ledger row does not match its committed receipt; reversal was stopped for review.'), { statusCode: 409 });
         }
         if (source.status === 'SUCCESS' || source.scanStatus === 'SUCCESS') {

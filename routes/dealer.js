@@ -13,7 +13,7 @@ function cleanCode(value) {
 router.get('/', auth.requireAuth, async (req, res) => {
   try {
     const userAccess = await auth.userDealerAccessCodes(req.user);
-    const canSeeAll = auth.isAdminRole(req.user.role);
+    const canSeeAll = auth.canSeeAllDealers(req.user);
     const dealerFilter = { dealerCode: { $not: /^SYNC/i }, dealerName: { $not: /Sync Test/i } };
     const auditFilter = {};
     if (!canSeeAll) {

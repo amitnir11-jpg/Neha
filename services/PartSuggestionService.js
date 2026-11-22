@@ -70,6 +70,7 @@ async function partSuggestions(input, dealerCode = '', client = getPrismaClient(
     return {
       partNumber: price.partNumber, partDescription: price.description,
       mrp: price.mrp, dlc: price.dlc, category: price.category,
+      moq: Number(price.moq || price.masterRecord?.moq || 0),
       model: price.model, year: price.year, productGroup: price.productGroup
     };
   }).filter(Boolean);
@@ -79,7 +80,8 @@ async function suggestionsHandler(req, res) {
   try {
     const requestedDealer = req.activeDealerId || req.query.dealerCode || req.query.activeDealerId || '';
     const dealerCode = String(requestedDealer || '').trim().toUpperCase();
-    if (!dealerCode || dealerCode === 'ALL') {
+    const sharedMasterSearch = req.baseUrl === '/api/master' && req.path === '/suggestions';
+    if ((!dealerCode || dealerCode === 'ALL') && !sharedMasterSearch) {
       return res.status(400).json({ success: false, message: 'Select dealer first' });
     }
     const suggestions = await partSuggestions(req.query, dealerCode);

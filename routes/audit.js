@@ -63,7 +63,7 @@ async function auditUserPayload(body = {}) {
       { username: auditUserKey.toLowerCase() },
       { email: auditUserKey.toLowerCase() }
     ];
-    if (/^[a-f0-9]{24}$/i.test(auditUserKey)) clauses.push({ _id: auditUserKey });
+    clauses.push({ _id: auditUserKey });
     auditUser = await User.findOne({ $or: clauses }).lean();
   }
   return {
@@ -166,7 +166,13 @@ router.post('/', auth.requireAuth, auth.requireAdmin, async (req, res) => {
     }
     const auditClosedDate = isClosed ? new Date() : undefined;
     const auditId = requestedAuditId;
-    const auditUser = await auditUserPayload(req.body);
+    const existingDealer = await Dealer.findOne({ dealerCode }).lean();
+    const auditUser = await auditUserPayload({
+      auditUserId: existingDealer?.auditUserId,
+      auditorUsername: existingDealer?.auditorUsername,
+      auditorName: existingDealer?.auditorName,
+      ...req.body
+    });
     // Establish the dealer master row before creating its audit session. This
     // also satisfies the dealer/audit foreign key for new PostgreSQL writes.
     await Dealer.findOneAndUpdate(
