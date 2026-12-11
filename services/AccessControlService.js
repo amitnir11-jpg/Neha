@@ -41,7 +41,11 @@ const AUDIT_FUNCTIONS = new Set([
 ]);
 function roleDefaultPermissions(resource, current) {
   if (!['audit_user', 'mobile_user'].includes(current)) return blank(resource);
-  if (OPERATOR_TABS.has(resource.id)) return permitted(resource, ['show', 'view']);
+  if (resource.id === 'tab:reports' && current === 'audit_user') return blank(resource);
+  if (resource.kind === 'report') return current === 'audit_user' ? blank(resource) : permitted(resource, ['show', 'view']);
+  if (resource.kind === 'module') return blank(resource);
+  if (resource.id === 'function:scan-bin-create' && current === 'mobile_user') return blank(resource);
+  if (OPERATOR_TABS.has(resource.id) && resource.id !== 'tab:reports') return permitted(resource, ['show', 'view']);
   if (AUDIT_FUNCTIONS.has(resource.id)) {
     const actions = ['show', 'view'];
     if (resource.id === 'function:scan-regular-part' || resource.id === 'function:scan-local-part') actions.push('create', 'edit');
@@ -49,7 +53,6 @@ function roleDefaultPermissions(resource, current) {
     if (resource.id === 'function:bin-label-print') actions.push('print');
     return permitted(resource, actions);
   }
-  if (resource.kind === 'report') return permitted(resource, current === 'audit_user' ? ['show', 'view', 'export', 'print'] : ['show', 'view']);
   return blank(resource);
 }
 function normalizePolicy(policy) { const value = policy && typeof policy === 'object' ? policy : {}; return { version: 2, roles: value.roles && typeof value.roles === 'object' ? value.roles : {}, users: value.users && typeof value.users === 'object' ? value.users : {} }; }
@@ -78,7 +81,7 @@ const methodAction = method => method === 'GET' ? 'view' : method === 'DELETE' ?
 const requirement = (key,action) => ({ resourceId: `function:${key}`,action });
 function requestRequirement(req) {
  const base=String(req.baseUrl||'').toLowerCase(), path=String(req.path||'').toLowerCase(), method=String(req.method||'GET').toUpperCase(), format=String(req.query?.format||'').toLowerCase();
- if (base === '/api/reports') { const raw=path.replace(/^\//,'').split('/')[0]; if (raw === 'download-complete-audit-pack') return {resourceId:'tab:reports',action:'view'}; const key=({'bin-wise':'bin-wise-stock','bin-stock':'bin-wise-stock','wrong-not-found-master':'invalid-scan-report','duplicate-scans':'scan-register','valid-scans':'scan-register','device-wise':'scan-register'})[raw]||raw; return {resourceId:`report:${key}`,action:raw === 'new-part-identification' && method === 'POST' ? 'approve' : format?(format==='pdf'?'print':'export'):'view'}; }
+ if (base === '/api/reports') { const raw=path.replace(/^\//,'').split('/')[0]; if (raw === 'download-complete-audit-pack') return {resourceId:'report:download-complete-audit-pack',action:'export'}; const key=({'bin-wise':'bin-wise-stock','bin-stock':'bin-wise-stock','wrong-not-found-master':'invalid-scan-report','duplicate-scans':'scan-register','valid-scans':'scan-register','device-wise':'scan-register'})[raw]||raw; return {resourceId:`report:${key}`,action:raw === 'new-part-identification' && method === 'POST' ? 'approve' : format?(format==='pdf'?'print':'export'):'view'}; }
  if (base === '/api/local-parts') return requirement('scan-local-part',methodAction(method));
  if (base === '/api/excel-stock-upload') return requirement('scan-excel-upload',method==='GET'?'view':method==='DELETE'?'delete':/approve|save|commit/.test(path)?'approve':'import');
  if (['/api/master','/api/master-parts','/api/master-catalogue'].includes(base)) return requirement(/export|download/.test(path)?'part-master-export':/price|mrp|dlc/.test(path)?'part-master-price':/upload|import/.test(path)?'part-master-import':'part-master',/export|download/.test(path)?'export':/price|mrp|dlc/.test(path)?'price':/upload|import/.test(path)?'import':methodAction(method));

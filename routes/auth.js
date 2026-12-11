@@ -371,9 +371,8 @@ function matrixAccessError(user, req) {
   if (base === '/api/reports') {
     if (user.permissions?.canViewReports === false) return 'Report access is disabled for this account.';
     const reportPath = path.replace(/\/$/, '');
-    const limitedReport = /^\/(?:bin-wise-stock|bin-wise|bin-stock|category-wise-variance-summary)(?:\/(?:email|export))?$/.test(reportPath);
-    if (!limitedReport) return 'This role can access bin-wise and category-wise reports only.';
-    if (write) return adminOnly;
+    // Per-report view/export permissions are enforced by AccessControlService.
+    if (write && role !== 'audit_user') return adminOnly;
     if (role === 'mobile_user' && ['excel', 'xlsx', 'csv', 'pdf'].includes(String(req.query?.format || '').toLowerCase())) {
       return 'Report export is not enabled for Mobile Users.';
     }

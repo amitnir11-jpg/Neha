@@ -3605,14 +3605,13 @@
     });
     const reportTypeSelect = $('#reportTypeSelect');
     if (reportTypeSelect) {
-      const limitedReports = new Set(['bin-wise-stock', 'category-wise-variance-summary']);
       Array.from(reportTypeSelect.options).forEach((option) => {
         if (!option.value) return;
-        option.hidden = limitedRole && !limitedReports.has(option.value);
-        option.disabled = option.hidden;
+        option.hidden = limitedRole;
+        option.disabled = limitedRole;
       });
-      if (limitedRole && !limitedReports.has(reportTypeSelect.value)) {
-        reportTypeSelect.value = 'bin-wise-stock';
+      if (limitedRole && reportTypeSelect.value) {
+        reportTypeSelect.value = '';
       }
     }
     ['#reportExcel', '#reportPdf', '#reportPrint', '#downloadCompleteAuditPackBtn'].forEach((selector) => {
@@ -14569,7 +14568,7 @@
     $('#accessSelectAll')?.addEventListener('click', () => { $$('#accessPermissionRows input').forEach(input => { if (!input.checked) { input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); } }); }); $('#accessDeselectAll')?.addEventListener('click', () => { $$('#accessPermissionRows input').forEach(input => { if (input.checked) { input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); } }); }); $('#accessReset')?.addEventListener('click', () => { const bucket = accessBucket(); const target = accessTarget(); if (accessControlState.policy[bucket]) delete accessControlState.policy[bucket][target]; renderAccessPermissions(); }); $('#accessPreview')?.addEventListener('click', async () => { const userId = $('#accessUserSelect')?.value || ''; const role = $('#accessRoleSelect')?.value || 'audit_user'; const data = await api(`/api/access-control/preview?role=${encodeURIComponent(role)}&userId=${encodeURIComponent(userId)}`); const allowed = Object.entries(data.effective || {}).filter(([, permissions]) => permissions.view).map(([resource]) => resource.replace(/^(tab|report):/, '')).join(', '); window.alert(`Effective view access: ${allowed || 'No permitted resources'}`); }); $('#accessSavePolicy')?.addEventListener('click', () => saveAccessPolicy().then(() => setAccessControlMessage('Permission changes saved and will be enforced on the next request.', 'success')).catch(error => { setAccessControlMessage(error.message, 'error'); toast(error.message, 'error'); })); $('#accessRefreshAssignments')?.addEventListener('click', () => loadAccessControl().catch(error => toast(error.message, 'error'))); $('#accessRefreshLogs')?.addEventListener('click', () => loadAccessLogs().catch(error => toast(error.message, 'error'))); $('#accessAssignmentRows')?.addEventListener('click', async event => { const id = event.target.dataset.saveAssignment; if (!id) return; const dealer = $(`[data-assignment-dealer="${CSS.escape(id)}"]`)?.value || ''; const audit = $(`[data-assignment-audit="${CSS.escape(id)}"]`)?.value || ''; try { await api(`/api/access-control/assignments/${encodeURIComponent(id)}`, { method: 'PUT', body: { dealerAccess: dealer, auditId: audit } }); setAccessControlMessage('Dealer and audit assignment saved.', 'success'); await loadAccessControl(); } catch (error) { setAccessControlMessage(error.message, 'error'); toast(error.message, 'error'); } });
   }
   function permittedReportTypes() {
-    if (!state.effectiveAccessLoaded) return Object.keys(REPORT_TITLES);
+    if (!state.effectiveAccessLoaded) return [];
     return Object.keys(REPORT_TITLES).filter((type) => {
       const permission = state.effectiveAccess[`report:${type}`];
       return permission?.show === true && permission?.view === true;
@@ -14577,7 +14576,7 @@
   }
 
   function isReportTypePermitted(type) {
-    return !state.effectiveAccessLoaded || permittedReportTypes().includes(type);
+    return state.effectiveAccessLoaded && permittedReportTypes().includes(type);
   }
 
   function permittedViewIds() {
