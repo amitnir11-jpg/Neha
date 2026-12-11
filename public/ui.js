@@ -3654,9 +3654,23 @@
       if (isAdminUser()) {
         ensureActiveDealerSelection();
       } else {
-        const selected = cleanDealerCode(data.activeDealerId || activeDealerId() || '');
-        if (selected) setActiveDealerId(selected, { persistAssigned: true });
-        else if (state.assignedDealers.length === 1) setActiveDealerId(state.assignedDealers[0].dealerCode || state.assignedDealers[0].id || '', { persistAssigned: true });
+        // A dealer selection from a previous account or older assignment must
+        // never override the server's current assignment. Otherwise scoped
+        // requests use that stale code and the API rejects dealer and report
+        // requests before the assigned dealer can be selected in the UI.
+        const assignedCodes = new Set(state.assignedDealers
+          .map(dealer => cleanDealerCode(dealer.dealerCode || dealer.code || dealer.id || ''))
+          .filter(Boolean));
+        const requested = cleanDealerCode(data.activeDealerId || '');
+        const current = cleanDealerCode(activeDealerId() || '');
+        const selected = assignedCodes.has(requested)
+          ? requested
+          : assignedCodes.has(current)
+            ? current
+            : state.assignedDealers.length === 1
+              ? cleanDealerCode(state.assignedDealers[0].dealerCode || state.assignedDealers[0].code || state.assignedDealers[0].id || '')
+              : '';
+        setActiveDealerId(selected, { persistAssigned: true });
       }
       storageSet('dakshUser', JSON.stringify(state.user));
       bootLog('validateSession success', {
