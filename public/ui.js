@@ -3680,6 +3680,9 @@
     const enabled = dealers.filter(dealer => dealer.active !== false && !isTestDealer(dealer));
     const setupSelector = ['dashboardDealerSelect', 'dashboardAuditDealerSelect'].includes(select.id);
     if (isAdminUser() && setupSelector) return enabled;
+    // Audit Users must be able to choose their assigned dealer before its
+    // first audit is opened; scan writes remain server-gated until active.
+    if (normalizeUiRole(state.user?.role) === 'audit_user' && setupSelector) return enabled;
     return enabled.filter(dealer => ['ACTIVE', 'IN_PROGRESS'].includes(
       normalizeAuditWorkflowStatus(dealer.auditStatus || dealer.status || 'NONE')
     ));
