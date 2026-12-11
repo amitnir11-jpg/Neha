@@ -999,9 +999,10 @@
   }
 
   function withActiveDealerBody(body, path = '') {
-    // Authentication and other unscoped requests must not inherit a dealer
-    // from an earlier user's browser session. Explicit body fields are kept.
-    if (!shouldAttachDealerScope(path)) return body;
+    // Authentication requests must not inherit another user's dealer. Any
+    // dealer explicitly supplied by the caller remains in the original body.
+    if (/^\/api\/auth(?:\/|\?|$)/.test(path)) return body;
+    if (/^\/api\/admin-delete\/permanent-cleanup\/(?:preview|execute)(?:\?|$)/.test(path)) return body;
     if (!body) return body;
     const dealerCode = activeDealerId();
     if (!dealerCode) return body;
