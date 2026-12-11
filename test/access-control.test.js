@@ -65,6 +65,17 @@ test('audit report role baseline remains usable while explicit action grants res
   assert.equal(permissions.print, false);
 });
 
+test('Audit Users can read scan history while scan writes keep separate grants', () => {
+  const user = { id: 'yash', role: 'audit_user' };
+  const permissions = control.effectivePermissions({}, user, 'function:scan-history');
+  assert.equal(permissions.show, true);
+  assert.equal(permissions.view, true);
+  assert.equal(permissions.delete, false);
+  assert.equal(permissions.export, false);
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/history', method: 'GET', query: {} }),
+    { resourceId: 'function:scan-history', action: 'view' });
+});
+
 test('bin label preview is read access and printing requires print access', () => {
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/bin-transfer', path: '/labels/preview', method: 'POST', query: {} }), { resourceId: 'function:bin-label-print', action: 'view' });
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/bin-transfer', path: '/labels/log', method: 'POST', query: {} }), { resourceId: 'function:bin-label-print', action: 'print' });
