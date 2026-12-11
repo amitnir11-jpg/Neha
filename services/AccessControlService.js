@@ -42,7 +42,9 @@ const AUDIT_FUNCTIONS = new Set([
 function roleDefaultPermissions(resource, current) {
   if (!['audit_user', 'mobile_user'].includes(current)) return blank(resource);
   if (resource.id === 'tab:reports') return permitted(resource, ['show', 'view']);
-  if (resource.kind === 'report') return current === 'audit_user' ? blank(resource) : permitted(resource, ['show', 'view']);
+  // Keep backward-compatible role baseline for existing audit accounts;
+  // explicit role/user false grants still override it per action below.
+  if (resource.kind === 'report') return current === 'audit_user' ? permitted(resource, ['show', 'view', 'export', 'print']) : permitted(resource, ['show', 'view']);
   if (resource.kind === 'module') return blank(resource);
   if (resource.id === 'function:scan-bin-create' && current === 'mobile_user') return blank(resource);
   if (OPERATOR_TABS.has(resource.id) && resource.id !== 'tab:reports') return permitted(resource, ['show', 'view']);

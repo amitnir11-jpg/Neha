@@ -54,10 +54,10 @@ test('audit pack access requires its explicit export permission', () => {
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/reports', path: '/download-complete-audit-pack', method: 'POST', query: {} }), { resourceId: 'report:download-complete-audit-pack', action: 'export' });
 });
 
-test('audit report access is denied by default and follows explicit action grants', () => {
+test('audit report role baseline remains usable while explicit action grants restrict access', () => {
   const user = { id: 'yash', role: 'audit_user' };
   const key = 'report:bin-wise-stock';
-  assert.equal(control.effectivePermissions({}, user, key).view, false);
+  assert.equal(control.effectivePermissions({}, user, key).view, true);
   const policy = { roles: { audit_user: { [key]: { show: true, view: true, export: false, print: false } } } };
   const permissions = control.effectivePermissions(policy, user, key);
   assert.equal(permissions.view, true);
