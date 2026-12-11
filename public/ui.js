@@ -3607,10 +3607,10 @@
     if (reportTypeSelect) {
       Array.from(reportTypeSelect.options).forEach((option) => {
         if (!option.value) return;
-        option.hidden = limitedRole;
-        option.disabled = limitedRole;
+        option.hidden = role === 'mobile_user';
+        option.disabled = role === 'mobile_user';
       });
-      if (limitedRole && reportTypeSelect.value) {
+      if (role === 'mobile_user' && reportTypeSelect.value) {
         reportTypeSelect.value = '';
       }
     }
@@ -14627,7 +14627,10 @@
     Object.entries(effective).forEach(([resource, permissions]) => {
       if (!resource.startsWith('tab:')) return;
       const view = resource.slice(4); const link = $(`.side-link[data-view="${CSS.escape(view)}"]`);
-      if (link) link.classList.toggle('hidden', permissions.show !== true || permissions.view !== true);
+      if (link) {
+        const auditReportsTab = view === 'reports' && normalizeUiRole(state.user?.role) === 'audit_user';
+        link.classList.toggle('hidden', !auditReportsTab && (permissions.show !== true || permissions.view !== true));
+      }
     });
     // These selectors correspond to the concrete nested controls in Daksh.html.
     // Backend checks remain authoritative; this only keeps the desktop UI honest.
