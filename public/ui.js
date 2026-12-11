@@ -851,7 +851,7 @@
         startAuthSessionHeartbeat(data.heartbeatIntervalSeconds);
       }
     } catch (error) {
-      if (error.status === 401 || error.status === 403) {
+      if (error.status === 401) {
         stopAuthSessionHeartbeat();
         clearSession();
         navigateTo('/?sessionExpired=1', { replace: true });
@@ -999,7 +999,9 @@
   }
 
   function withActiveDealerBody(body, path = '') {
-    if (/^\/api\/admin-delete\/permanent-cleanup\/(?:preview|execute)(?:\?|$)/.test(path)) return body;
+    // Authentication and other unscoped requests must not inherit a dealer
+    // from an earlier user's browser session. Explicit body fields are kept.
+    if (!shouldAttachDealerScope(path)) return body;
     if (!body) return body;
     const dealerCode = activeDealerId();
     if (!dealerCode) return body;
