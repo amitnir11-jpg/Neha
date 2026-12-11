@@ -41,7 +41,7 @@ const AUDIT_FUNCTIONS = new Set([
 ]);
 function roleDefaultPermissions(resource, current) {
   if (!['audit_user', 'mobile_user'].includes(current)) return blank(resource);
-  if (resource.id === 'tab:reports' && current === 'audit_user') return blank(resource);
+  if (resource.id === 'tab:reports') return permitted(resource, ['show', 'view']);
   if (resource.kind === 'report') return current === 'audit_user' ? blank(resource) : permitted(resource, ['show', 'view']);
   if (resource.kind === 'module') return blank(resource);
   if (resource.id === 'function:scan-bin-create' && current === 'mobile_user') return blank(resource);
