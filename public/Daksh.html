@@ -32,7 +32,7 @@
   <link rel="stylesheet" href="/barcode-workspace.css?v=20261109-part-field-width-v2">
   <link rel="stylesheet" href="/excel-stock-upload.css?v=20261019-review-v1">
   <link rel="stylesheet" href="/excel-upload-history.css?v=20261012-compact-v1">
-  <link rel="stylesheet" href="/dashboard-redesign.css?v=20261117-dashboard-v1">
+  <link rel="stylesheet" href="/dashboard-redesign.css?v=20261126-dashboard-compact-v2">
   <link rel="stylesheet" href="/device-control.css?v=20261118-device-control-v5">
 </head>
 <body class="app-booting">
@@ -213,7 +213,7 @@
             </div>
             <div class="dashboard-audit-overview">
               <div id="dashboardCompletionRing" class="dashboard-completion-ring" role="progressbar" aria-label="Audit completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <div><strong id="dashboardCompletionPercent">0%</strong><span>Completed</span></div>
+                <div><strong id="dashboardCompletionPercent">—</strong><span>Completed</span></div>
               </div>
               <div class="dashboard-overview-legend dashboard-audit-legend">
                 <div class="dashboard-overview-item"><span class="dashboard-overview-dot connected"></span><div><strong>Matched</strong><span id="auditMatched">—</span></div></div>
@@ -724,8 +724,8 @@
             </div>
             <form id="binTransferForm" class="filter-grid compact-filter">
               <label>Dealer Code<select name="dealerCode" id="binTransferDealer" class="dealerSelect bin-transfer-dealer" required></select></label>
-              <div class="bin-transfer-source-field"><span>Source Bin</span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All</label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
-              <label>Destination Bin<select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
+              <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
+              <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
               <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Enter part number to find bin"></label>
               <button id="binTransferShowPartsBtn" class="btn primary" type="button">Show Parts</button>
             </form>
@@ -1819,7 +1819,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=2.0.75-central-bins"></script>
+  <script src="/ui.js?v=2.0.128-dashboard-completion"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

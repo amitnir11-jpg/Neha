@@ -115,3 +115,116 @@
 @media (max-width: 1380px) { #dashboard.daksh-dashboard-v2 .enterprise-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }
 @media (max-width: 980px) { #dashboard.daksh-dashboard-v2 { padding: 16px !important; } #dashboard.daksh-dashboard-v2 .dashboard-page-heading { flex-direction: column !important; } #dashboard.daksh-dashboard-v2 .dashboard-heading-controls { width: 100% !important; justify-content: flex-start !important; } #dashboard.daksh-dashboard-v2 .dashboard-middle, #dashboard.daksh-dashboard-v2 .dashboard-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } #dashboard.daksh-dashboard-v2 .dashboard-reconciliation-content { grid-template-columns: minmax(0, 1fr) !important; } }
 @media (max-width: 620px) { #dashboard.daksh-dashboard-v2 { gap: 12px !important; padding: 12px !important; } #dashboard.daksh-dashboard-v2 .dashboard-page-heading h1 { font-size: 24px !important; } #dashboard.daksh-dashboard-v2 .dashboard-heading-controls > * { flex: 1 1 100% !important; } #dashboard.daksh-dashboard-v2 .dashboard-heading-controls label { grid-template-columns: auto minmax(0, 1fr) !important; } #dashboard.daksh-dashboard-v2 .dashboard-page-status { justify-content: center !important; } #dashboard.daksh-dashboard-v2 .enterprise-kpi-grid, #dashboard.daksh-dashboard-v2 .dashboard-middle, #dashboard.daksh-dashboard-v2 .dashboard-bottom { grid-template-columns: minmax(0, 1fr) !important; } #dashboard.daksh-dashboard-v2 .dashboard-kpi { min-height: 112px !important; } #dashboard.daksh-dashboard-v2 .dashboard-reconciliation-head { flex-direction: column !important; } #dashboard.daksh-dashboard-v2 .dashboard-reconciliation-actions { justify-content: flex-start !important; } #dashboard.daksh-dashboard-v2 .dashboard-reconciliation-bars { gap: 8px !important; } #dashboard.daksh-dashboard-v2 .dashboard-analysis-category { min-height: 142px !important; padding: 10px !important; } }
+
+/* Reference dashboard composition. The bottom wrapper becomes transparent to
+   the grid so the existing health widget can sit beside reconciliation. */
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  grid-template-rows: 64px 96px 215px 256px 210px !important;
+  align-content: start !important;
+  gap: 11px !important;
+  padding: 12px 24px 18px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  color: #102342 !important;
+  background: #f5f8fc !important;
+}
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-page-heading { grid-row: 1 !important; grid-column: 1 / -1 !important; min-height: 0 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-kpis { grid-row: 2 !important; grid-column: 1 / -1 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-middle { grid-row: 3 !important; grid-column: 1 / -1 !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 11px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-reconciliation-card { grid-row: 4 !important; grid-column: 1 / span 3 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-bottom { display: contents !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .dashboard-health-card { grid-row: 4 !important; grid-column: 4 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .recent-scans-card { grid-row: 5 !important; grid-column: 1 / span 2 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .dashboard-top-bins-card { grid-row: 5 !important; grid-column: 3 / span 2 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) .app.app-layout { grid-template-rows: 60px 38px minmax(0, 1fr) !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) .side-brand,
+body:has(#dashboard.daksh-dashboard-v2.view.active) .main > .topbar { height: 60px !important; min-height: 60px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) .enterprise-dashboard-nav { grid-row: 2 !important; height: 38px !important; min-height: 38px !important; }
+
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpis { gap: 11px !important; grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi {
+  display: grid !important; grid-template-columns: 45px minmax(0, 1fr) !important;
+  height: 96px !important; min-height: 96px !important; padding: 10px 12px !important;
+  border-radius: 11px !important; box-shadow: 0 2px 9px #142f5012 !important;
+}
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-copy { gap: 3px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-copy strong { font-size: clamp(20px, 1.65vw, 28px) !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-stock strong,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-damage strong,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-duplicate strong { font-size: clamp(17px, 1.4vw, 25px) !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle > .card,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .card,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-card {
+  width: 100% !important; height: 100% !important; min-height: 0 !important;
+  padding: 10px 14px !important; overflow: hidden !important;
+  border-radius: 12px !important; box-shadow: 0 2px 9px #142f5012 !important;
+}
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .card-head { margin-bottom: 8px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .card-head h2,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-head h2 { color: #102342 !important; font-size: 17px !important; font-weight: 800 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-completion-ring {
+  width: 138px !important; height: 138px !important; flex-basis: 138px !important;
+  background: radial-gradient(circle at center, #fff 0 62%, transparent 63%), conic-gradient(#19b94b var(--completion, 0%), #dce3ee 0) !important;
+}
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-audit-overview { grid-template-columns: 150px minmax(0, 1fr) !important; gap: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-distribution-list { gap: 10px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-value-chart { height: 74px !important; min-height: 74px !important; padding-top: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-value-column.scanned > span { background: #08a99e !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-value-meta { min-height: 20px !important; margin-top: 2px !important; }
+
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-card { display: grid !important; grid-template-rows: auto auto minmax(0, 1fr) !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-content { grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr) !important; min-height: 0 !important; gap: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-bars { min-height: 0 !important; height: 100% !important; padding-top: 0 !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-analysis-category { grid-template-rows: auto minmax(0, 1fr) auto !important; min-height: 0 !important; max-height: 100% !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-analysis-summary-row { min-height: 23px !important; padding-top: 2px !important; padding-bottom: 2px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-analysis-summary-row > strong { white-space: normal !important; overflow-wrap: anywhere !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-health-list > div { min-height: 25px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-wrap { max-height: none !important; height: calc(100% - 34px) !important; overflow: hidden !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-table { width: 100% !important; min-width: 0 !important; table-layout: fixed !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-table th,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-table td { height: 24px !important; padding: 3px 7px !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-table th:nth-child(3),
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-table td:nth-child(3) { width: 34% !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-top-bins-list { gap: 6px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-top-bin-row { min-height: 23px !important; }
+
+@media (max-width: 1499px) {
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active { grid-template-rows: 62px auto auto auto auto !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle > .card { min-height: 190px !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-card,
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .card { min-height: 180px !important; }
+}
+@media (max-width: 1380px) {
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 1199px) {
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active { display: flex !important; gap: 12px !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-bottom { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .dashboard-health-card { grid-column: 1 / -1 !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle > .dashboard-value-card { grid-column: 1 / -1 !important; }
+}
+@media (max-width: 700px) {
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle,
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active > .dashboard-bottom { grid-template-columns: minmax(0, 1fr) !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-middle > .dashboard-value-card,
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-bottom > .dashboard-health-card { grid-column: auto !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-content { grid-template-columns: minmax(0, 1fr) !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-reconciliation-card { min-height: 320px !important; }
+  body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-stream-wrap { overflow-x: auto !important; }
+}
+
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-copy > span { font-size: 13px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-kpi-copy small { font-size: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-overview-item { font-size: 13px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-distribution-list strong,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-distribution-list em { font-size: 13px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-analysis-summary-row > span,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-analysis-summary-row > strong { font-size: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-data-table th,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-data-table td { font-size: 12px !important; }
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-top-bin-row,
+body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v2.view.active .dashboard-health-list > div { font-size: 13px !important; }

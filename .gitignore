@@ -43,6 +43,11 @@ release/
 *.p12
 .local-https/
 .perfect-daksh-build/
+# Local development SDKs, diagnostic backups, and credentials must never be
+# included in a shared testing deployment.
+.flutter-sdk/
+outputs/
+user id and password.txt
 DAKSH-DEPLOYMENT/build/
 DAKSH-DEPLOYMENT/staging/
 DAKSH-DEPLOYMENT/runtime/

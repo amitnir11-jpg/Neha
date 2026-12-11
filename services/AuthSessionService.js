@@ -99,12 +99,6 @@ function deviceType(req = {}) {
   return 'Web Browser';
 }
 
-function isLoopbackRequest(req = {}) {
-  const address = clean(req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress)
-    .replace(/^::ffff:/i, '').toLowerCase();
-  return address === '127.0.0.1' || address === '::1';
-}
-
 function current(user, sid, now = Date.now(), inactivityTimeoutMs = DEFAULT_SESSION_SETTINGS.sessionExpiryTimeoutSeconds * 1000) {
   const last = new Date(user?.activeSessionLastActivityAt || 0).getTime();
   return Boolean(sid && user?.activeSessionId === sid && Number.isFinite(last) && now - last < inactivityTimeoutMs);
@@ -157,15 +151,12 @@ async function start(user, req, dealerCode = '') {
     const existingDeviceId = clean(fresh.activeSessionDeviceId);
     const sameBrowser = incomingDeviceId.startsWith('WEB-') && existingDeviceId === incomingDeviceId
       && deviceType(req) !== 'Android APK' && fresh.activeSessionDeviceType !== 'Android APK';
-    const sameLocalDesktop = isLoopbackRequest(req)
-      && deviceType(req) === 'Windows PC'
-      && fresh.activeSessionDeviceType === 'Windows PC';
     const hasExpiredSession = Boolean(fresh.activeSessionId)
       && !current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings));
     const recentlyExpired = !fresh.activeSessionId && fresh.lastSessionExpiredAt
       && Date.now() - new Date(fresh.lastSessionExpiredAt).getTime() < 10 * 60 * 1000;
     const expiredSessionId = hasExpiredSession ? fresh.activeSessionId : fresh.lastSessionExpiredId;
-    if (current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings)) && !sameBrowser && !sameLocalDesktop) {
+    if (current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings)) && !sameBrowser) {
       const error = new Error('This user is already logged in on another device. Please log out from the existing device or contact your administrator.');
       error.status = 409;
       error.code = 'ACTIVE_SESSION_EXISTS';
@@ -212,8 +203,8 @@ async function start(user, req, dealerCode = '') {
       sessionId,
       dealerCode,
       deviceType: kind,
-      message: (sameBrowser || sameLocalDesktop)
-        ? 'Login successful; previous session from this local browser was replaced.'
+      message: sameBrowser
+        ? 'Login successful; previous session from this browser was replaced.'
         : 'Login successful.'
     });
     return { sessionId, deviceType: kind, heartbeatIntervalSeconds: settings.heartbeatIntervalSeconds };
@@ -309,7 +300,6 @@ module.exports = {
   audit,
   current,
   deviceType,
-  isLoopbackRequest,
   sessionInfo,
   getSettings,
   saveSettings,

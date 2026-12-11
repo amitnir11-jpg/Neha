@@ -61,7 +61,7 @@ test('a fresh password login from the same browser replaces its stale session', 
   }
 });
 
-test('a fresh browser login from the same local Windows PC replaces its prior browser session', async () => {
+test('a different browser on loopback cannot replace an active Windows session', async () => {
   const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate,
     auditCreate: AuditLog.create, transaction: prisma.$transaction };
   const user = { _id: 'user-1', username: 'operator', activeSessionId: 'session-1',
@@ -70,12 +70,11 @@ test('a fresh browser login from the same local Windows PC replaces its prior br
   try {
     prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
     User.findOne = () => ({ async lean() { return { ...user }; } });
-    let saved;
-    User.findOneAndUpdate = async (_filter, update) => { saved = update.$set; return { ...user, ...saved }; };
+    User.findOneAndUpdate = () => { throw new Error('Existing session must remain unchanged'); };
     AuditLog.create = async () => ({});
-    const result = await start(user, windowsRequest('WEB-NEW-PROFILE', '::ffff:127.0.0.1'));
-    assert.notEqual(result.sessionId, 'session-1');
-    assert.equal(saved.activeSessionDeviceId, 'WEB-NEW-PROFILE');
+    await assert.rejects(start(user, windowsRequest('WEB-NEW-PROFILE', '::ffff:127.0.0.1')), error =>
+      error.code === 'ACTIVE_SESSION_EXISTS' && error.status === 409);
+    assert.equal(user.activeSessionId, 'session-1');
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;

@@ -3876,13 +3876,8 @@
     setDashboardKpiValue('dashConnectedScanners', wholeNumber(stats.activeDevices || 0));
     setDashboardKpiValue('dashOfflineDevices', wholeNumber(stats.offlineDevices || 0));
     setDashboardKpiValue('dashboardPendingKpi', wholeNumber(stats.pendingSyncCount || stats.pendingSync || 0));
-    const completion = Math.max(0, Math.min(100, Number(stats.auditCompletionPercent ?? stats.completionPercent ?? 0) || 0));
-    setText('dashboardCompletionPercent', `${Math.round(completion)}%`);
-    const completionRing = $('#dashboardCompletionRing');
-    if (completionRing) {
-      completionRing.setAttribute('aria-valuenow', String(Math.round(completion)));
-      completionRing.style.setProperty('--completion', `${completion}%`);
-    }
+    // The reconciliation response owns the completion ring. Dashboard stats use
+    // a different denominator and must not briefly reset the visible audit.
     setDashboardKpiValue('auditLiveInventory', wholeNumber(stats.totalUniqueScannedParts || stats.totalScanRecords || 0));
     // The audit legend is filled from the dealer reconciliation report, not sync queue counters.
     setDashboardKpiValue('auditFailed', wholeNumber(stats.failedCount || 0));
@@ -10732,18 +10727,18 @@
   }
 
   function optionList(items, placeholder) {
-    return `<option value="">${escapeHtml(placeholder)}</option>` + items.map((item) => {
+    return `<option value="">${escapeHtml(placeholder)}</option>` + items.map((item, index) => {
       const value = typeof item === 'string' ? item : item.binCode || item.partNumber || '';
       const label = typeof item === 'string' ? item : item.label || item.binName || item.binCode || item.partNumber || '';
-      return `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
+      return `<option value="${escapeHtml(value)}">${index + 1}. ${escapeHtml(label)}</option>`;
     }).join('');
   }
 
   function sourceBinOptionList(items) {
-    return '<option value="ALL">All</option>' + items.map((item) => {
+    return '<option value="ALL">All</option>' + items.map((item, index) => {
       const value = typeof item === 'string' ? item : item.binCode || item.binLocation || item.bin || '';
       const label = typeof item === 'string' ? item : item.label || item.binName || item.binCode || item.binLocation || item.bin || '';
-      return value ? `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>` : '';
+      return value ? `<option value="${escapeHtml(value)}">${index + 1}. ${escapeHtml(label)}</option>` : '';
     }).join('');
   }
 
@@ -10775,6 +10770,9 @@
     const allOption = $('.bin-transfer-source-all', picker);
     const list = $('.bin-transfer-source-options', picker);
     const bins = Array.from(select.options).filter((option) => option.value && option.value !== 'ALL');
+    setText('binTransferSourceCount', `${bins.length} bins`);
+    const menuCount = $('.bin-transfer-source-menu-count', picker);
+    if (menuCount) menuCount.textContent = `${bins.length} bins`;
     const everyBinSelected = bins.length > 0 && bins.every((option) => chosen.includes('ALL') || chosen.includes(option.value));
     const someBinsSelected = chosen.includes('ALL') || bins.some((option) => chosen.includes(option.value));
     if (allOption) {
@@ -10818,6 +10816,7 @@
       ? [...sourceBins, { binCode: explicitBin, binName: `${explicitBin} (new destination)` }]
       : sourceBins;
     state.binTransferDestinationBins = bins;
+    setText('binTransferDestinationCount', `${bins.length} bins`);
     const placeholder = destinationBinPlaceholder(data, bins);
     const options = optionList(bins, placeholder);
     const allowed = new Set(bins.map((bin) => binOptionKey(binOptionValue(bin))).filter(Boolean));
@@ -10845,6 +10844,7 @@
   async function loadBinTransferDestinationBins(dealerCode, sourceBins = [], preferredValue = '') {
     if (!dealerCode) {
       state.binTransferDestinationBins = [];
+      setText('binTransferDestinationCount', '0 bins');
       $$('.bin-transfer-to').forEach((select) => {
         select.innerHTML = '<option value="">Select Transfer To Bin</option>';
         select.value = '';
@@ -10886,10 +10886,10 @@
 
   function destinationOptions(selectedValue = '') {
     const selectedKey = binOptionKey(selectedValue);
-    return '<option value="">Select Transfer To Bin</option>' + (state.binTransferDestinationBins || []).map((bin) => {
+    return '<option value="">Select Transfer To Bin</option>' + (state.binTransferDestinationBins || []).map((bin, index) => {
       const value = binOptionValue(bin);
       const selected = selectedKey && binOptionKey(value) === selectedKey ? ' selected' : '';
-      return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(value)}</option>`;
+      return `<option value="${escapeHtml(value)}"${selected}>${index + 1}. ${escapeHtml(value)}</option>`;
     }).join('');
   }
 
@@ -10972,6 +10972,8 @@
     const option = `<option value="">${escapeHtml(message)}</option>`;
     $$('.bin-transfer-from').forEach((select) => { select.innerHTML = option; select.value = ''; });
     $$('.bin-transfer-to').forEach((select) => { select.innerHTML = option; select.value = ''; });
+    setText('binTransferSourceCount', '0 bins');
+    setText('binTransferDestinationCount', '0 bins');
     setBinTransferSubmitDisabled(true);
     $('#binTransferPartsRows').innerHTML = `<tr><td colspan="10" class="muted">${escapeHtml(message)}</td></tr>`;
     setText('binTransferPartsCount', 'Loading...');
@@ -11000,6 +11002,8 @@
     state.binTransferExplicitDestinationBin = '';
     if (!dealerCode) {
       state.binTransferDestinationBins = [];
+      setText('binTransferSourceCount', '0 bins');
+      setText('binTransferDestinationCount', '0 bins');
       $$('.bin-transfer-from').forEach((select) => { select.innerHTML = '<option value="">Select Source Bin</option>'; });
       $$('.bin-transfer-to').forEach((select) => { select.innerHTML = '<option value="">Select Transfer To Bin</option>'; });
       setBinTransferSubmitDisabled(true);
