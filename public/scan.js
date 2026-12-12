@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261212-concurrent-scan-v1';
+  const APP_VERSION = '20261212-concurrent-scan-v2';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
