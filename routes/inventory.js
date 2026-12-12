@@ -1077,6 +1077,57 @@ function dashboardAggregateSummary(rows = [], now = new Date()) {
   };
 }
 
+function dashboardSummaryForRows(rows = []) {
+  const uniqueRows = new Map();
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    const identity = dashboardScanIdentity(row);
+    const current = uniqueRows.get(identity);
+    if (!current || compareDashboardEvent(row, current) < 0) uniqueRows.set(identity, row);
+  });
+  const scans = Array.from(uniqueRows.values());
+  const parts = new Set();
+  let totalQuantity = 0;
+  let actualValueDlc = 0;
+  let actualValueMrp = 0;
+  let totalPhysicalQty = 0;
+  let fittedWorkshopQty = 0;
+  let totalDealerStockQty = 0;
+  scans.forEach((scan) => {
+    const part = masterPartNumber(scan);
+    if (part) parts.add(part);
+    const qty = Math.abs(dashboardNumber(scan, ['qty', 'quantity']));
+    const type = dashboardUpperValue(scan, ['scanType', 'type'], 'INWARD');
+    const signed = stockMovementQuantity({ ...scan, qty });
+    totalQuantity += qty;
+    if (['INWARD', 'OUTWARD', 'DAMAGE', 'FITTED', 'FITTED_RETURN'].includes(type)) totalPhysicalQty += signed;
+    if (type === 'FITTED') fittedWorkshopQty += qty;
+    totalDealerStockQty += signed;
+    const dlc = dashboardNumber(scan, ['finalDlcValue', 'dlcValue', 'actualStockValue', 'stockValue']);
+    const mrp = dashboardNumber(scan, ['actualMrpValue']);
+    actualValueDlc += dlc;
+    actualValueMrp += mrp;
+  });
+  return {
+    uniqueParts: parts.size,
+    scanRows: scans.length,
+    totalQuantity,
+    totalPhysicalQty,
+    totalFittedWorkshopQty: fittedWorkshopQty,
+    totalDealerStockQty,
+    totalActualStockValue: actualValueDlc,
+    totalPhysicalDlcValue: actualValueDlc,
+    totalActualMrpValue: actualValueMrp,
+    lastScanTime: dashboardEventAt(scans.reduce((latest, scan) => !latest || compareDashboardEvent(scan, latest) > 0 ? scan : latest, null) || {}),
+    lastScannedPart: dashboardUpperValue(scans.reduce((latest, scan) => !latest || compareDashboardEvent(scan, latest) > 0 ? scan : latest, null) || {}, ['normalizedPartNumber', 'partNumber', 'part']),
+    auditCount: scans.length,
+    duplicateCount: Math.max(0, (Array.isArray(rows) ? rows.length : 0) - scans.length),
+    pendingSync: scans.filter((scan) => !['SYNCED', 'ACCEPTED', 'COMPLETED'].includes(dashboardUpperValue(scan, ['syncStatus'], 'PENDING'))).length,
+    mismatchCount: 0,
+    totalMasterParts: 0,
+    totalDmsStockQty: 0
+  };
+}
+
 async function dashboardRecentRows(filter = {}, limit = 12) {
   const cappedLimit = Math.max(0, Math.min(Number(limit || 12) || 12, 100));
   const recentFilter = applyRecentScanMode({ ...filter }, 'real');
@@ -1137,7 +1188,7 @@ async function dashboardDealerStockSummary(filter = {}) {
   };
 }
 
-async function dashboardStats(filter, reportQuery = filter) {
+async function dashboardStats(filter) {
   const dashboardNow = new Date();
   const liveCutoff = new Date(dashboardNow.getTime() - 30 * 1000);
   const duplicateFilter = {};
@@ -1145,31 +1196,17 @@ async function dashboardStats(filter, reportQuery = filter) {
   if (filter && filter.auditId) duplicateFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) duplicateFilter.timestamp = filter.timestamp;
 
-  const mismatchText = {
-    $concat: [
-      {
-        $reduce: {
-          input: { $ifNull: ['$warnings', []] },
-          initialValue: '',
-          in: { $concat: ['$$value', ' ', { $toString: '$$this' }] }
-        }
-      },
-      ' ',
-      { $ifNull: ['$remarks', ''] }
-    ]
-  };
-
   const deviceScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
   const catalogueScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
   const failedFilter = { ...deviceScope };
   if (filter && filter.auditId) failedFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) failedFilter.timestamp = filter.timestamp;
 
-  const [reportData, dashboardSummary, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockSummary] = await Promise.all([
-    require('./report').buildReportData(reportQuery),
+  const [dashboardRows, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockSummary] = await Promise.all([
     Inventory.find(applyTestScanMode({ ...(filter || {}) }, 'real'))
+      .select('id _id dealerCode auditId partNumber normalizedPartNumber part qty quantity bin binLocation scanType type source scanSource entryMode entryChannel scanMode userId timestamp scanTime createdAt scanStatus status isDeleted deletedAt syncStatus finalInventoryValue finalDlcValue dlcValue actualStockValue stockValue actualMrpValue')
       .lean()
-      .then((rows) => dashboardAggregateSummary(rows, dashboardNow)),
+      .then((rows) => ({ rows, summary: dashboardAggregateSummary(rows, dashboardNow) })),
     Device.countDocuments({ ...deviceScope, status: 'online', lastSeen: { $gte: liveCutoff } }),
     Device.countDocuments(deviceScope),
     DuplicateScanLog.countDocuments(duplicateFilter),
@@ -1178,7 +1215,8 @@ async function dashboardStats(filter, reportQuery = filter) {
     dashboardDealerStockSummary(filter)
   ]);
 
-  const summary = Array.isArray(reportData.summary) && reportData.summary.length ? reportData.summary[0] : {};
+  const summary = dashboardSummaryForRows(dashboardRows.rows);
+  const dashboardSummary = dashboardRows.summary;
   const lastScan = dashboardSummary.latestScan || {};
   const multipleBinPartCount = dashboardSummary.multipleBinPartCount;
   const todayCount = dashboardSummary.todayCount;
@@ -1234,8 +1272,8 @@ async function dashboardStats(filter, reportQuery = filter) {
       fitted: fittedCount,
       total: distributionTotal
     },
-    totalScannedValue: Number(summary.totalDealerStockValueDLC || summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
-    actualStockValueDLC: Number(summary.totalDealerStockValueDLC || summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
+    totalScannedValue: Number(summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
+    actualStockValueDLC: Number(summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
     systemStockValue,
     masterStockValue: systemStockValue,
     totalSystemValue: systemStockValue,
@@ -1244,8 +1282,8 @@ async function dashboardStats(filter, reportQuery = filter) {
     dealerStockDmsQty: Number(dealerStockSummary.dmsStockQty || summary.totalDmsStockQty || 0),
     dealerStockValue: Number(dealerStockSummary.stockValue || 0),
     dealerStockMissingPriceLines: Number(dealerStockSummary.missingPriceLineCount || 0),
-    valuationSummary: reportData.valuationSummary || dealerStockSummary.valuationSummary || null,
-    valuationComplete: (reportData.valuationSummary || dealerStockSummary.valuationSummary)?.valuationComplete !== false,
+    valuationSummary: dealerStockSummary.valuationSummary || null,
+    valuationComplete: dealerStockSummary.valuationSummary?.valuationComplete !== false,
     actualStockValueMRP: Number(summary.totalActualMrpValue || summary.totalPhysicalMrpValue || 0),
     valuationBasis: 'DLC',
     lastScanTime: summary.lastScanTime || lastScan.time || null,
@@ -5399,15 +5437,9 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
     return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'dashboard' }, async (normalizedQuery) => {
       const { filter, reportQuery, range, activeAudit } = await activeDashboardScope(normalizedQuery);
       const [stats, recent] = await Promise.all([
-      dashboardStats(filter, reportQuery),
+      dashboardStats(filter),
       dashboardRecentRows(filter, 20)
     ]);
-    const reconciliation = filter.dealerCode && filter.dealerCode !== '__NO_DEALER_SELECTED__' ? await require('./report').validateValuationReports(filter) : null;
-    if (reconciliation) {
-      stats.totalScannedValue = reconciliation.totals.dashboard;
-      stats.actualStockValueDLC = reconciliation.totals.dashboard;
-      stats.valuationBasis = 'DLC';
-    }
     stampDashboardScope(stats, filter);
     stats.dashboardRange = range || 'audit';
 
@@ -5418,7 +5450,7 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
       dealerCode: filter.dealerCode || '',
       auditId: filter.auditId || '',
       stats,
-      reconciliation,
+      reconciliation: null,
       recent
     };
     });
