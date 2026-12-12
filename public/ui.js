@@ -13796,7 +13796,7 @@
   }
 
   function ensureScanBinReady(dealerCode, binLocation, scanType = 'INWARD', source = 'barcode') {
-    const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}|${source}`;
+    const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}`;
     const pending = state.scanBinValidationRequests.get(key);
     if (pending) return pending;
     const normalizedBin = cleanDealerCode(binLocation);
@@ -13823,9 +13823,17 @@
       update(form);
       return Promise.resolve(false);
     }
+    const pendingKey = `${dealerCode}|${binLocation}|INWARD`;
+    if (state[stateName] === key) {
+      update(form);
+      return Promise.resolve(true);
+    }
+    if (state[`${stateName}PendingKey`] === pendingKey && state[`${stateName}Pending`]) {
+      return state[`${stateName}Pending`];
+    }
     state[stateName] = '';
     update(form);
-    return ensureScanBinReady(dealerCode, binLocation, 'INWARD', fieldName === 'binLocation' ? 'barcode' : 'manual')
+    const request = ensureScanBinReady(dealerCode, binLocation, 'INWARD', fieldName === 'binLocation' ? 'barcode' : 'manual')
       .then(result => {
         if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value) !== key) return false;
         state[stateName] = result.valid ? key : '';
@@ -13839,7 +13847,16 @@
         }
         return false;
       })
-      .finally(() => update(form));
+      .finally(() => {
+        if (state[`${stateName}Pending`] === request) {
+          state[`${stateName}Pending`] = null;
+          state[`${stateName}PendingKey`] = '';
+        }
+        update(form);
+      });
+    state[`${stateName}PendingKey`] = pendingKey;
+    state[`${stateName}Pending`] = request;
+    return request;
   }
 
   async function validateManualSourceBin(form = $('#manualScanForm')) {
