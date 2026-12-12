@@ -14188,9 +14188,15 @@
     $('#barcodeDeviceId').value = ensureDeviceId();
     $('[name="qty"]', form).value = $('[name="qty"]', form).value || 1;
     const savedBin = localStorage.getItem(BARCODE_LAST_BIN_KEY) || '';
-    if (savedBin && !$('[name="binLocation"]', form).value) $('[name="binLocation"]', form).value = savedBin;
+    if (savedBin && !$('[name="binLocation"]', form).value) {
+      $('[name="binLocation"]', form).value = savedBin;
+      const dealerCode = cleanDealerCode(form.elements.dealerCode.value);
+      const validatedKey = binValidationKey(dealerCode, savedBin);
+      const cached = state.scanBinValidationRequests.get(`${dealerCode}|${cleanDealerCode(savedBin)}|INWARD`);
+      if (cached?.result?.valid && cached.expiresAt > Date.now()) state.validatedBarcodeBin = validatedKey;
+    }
     updateScanTypeFields(form);
-    validateBarcodeSourceBin(form).catch(console.warn);
+    if (!state.validatedBarcodeBin) validateBarcodeSourceBin(form).catch(console.warn);
     setLivePill('barcodeAutoSaveStatus', 'Auto Save: ON', true);
   }
 
