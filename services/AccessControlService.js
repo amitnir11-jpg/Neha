@@ -66,7 +66,12 @@ function normalizedOverride(input = {}) { return Object.fromEntries(ACTIONS.map(
 function effectivePermissions(policy, user, resourceId) {
  const resource = resourceById(resourceId); if (!resource) return blank({}); if (role(user?.role) === 'super_admin') return Object.fromEntries(ACTIONS.map(action => [action,true]));
  const canonicalId = LEGACY_RESOURCE_IDS[resourceId] || resourceId;
- const current = role(user?.role), result = roleDefaultPermissions(resource, current), overrides = [policy?.roles?.[current]?.[canonicalId] || policy?.roles?.[current]?.[resourceId],policy?.users?.[String(user?.id || user?._id || '')]?.[canonicalId] || policy?.users?.[String(user?.id || user?._id || '')]?.[resourceId]];
+ const current = role(user?.role), result = roleDefaultPermissions(resource, current);
+ const rolePolicy = policy?.roles?.[current] || {};
+ const roleOverride = rolePolicy[canonicalId] || rolePolicy[resourceId] || {};
+ const userPolicy = policy?.users?.[String(user?.id || user?._id || '')] || {};
+ const userOverride = userPolicy[canonicalId] || userPolicy[resourceId] || {};
+ const reportAllowlist = current === 'audit_user' && Object.keys(rolePolicy).some(key => key.startsWith('report:'));
  // Admin may find parts by default. Changes require an explicit grant.
  if (current === 'admin' && canonicalId === 'function:part-master') Object.assign(result, permitted(resource, ['show','view']));
  if (current === 'admin' && canonicalId === 'function:scan-history') Object.assign(result, permitted(resource, ['show','view']));
@@ -74,7 +79,12 @@ function effectivePermissions(policy, user, resourceId) {
  // Existing Admin accounts operate the Bin Transfer workspace. Keep its
  // established controls usable when no explicit role/user override exists.
  if (current === 'admin' && resource.parentId === 'tab:binTransfer') Object.assign(result, permitted(resource, resource.actions));
- overrides.filter(Boolean).forEach(override => resource.actions.forEach(action => { if (typeof override[action] === 'boolean') result[action] = override[action]; }));
+ // Explicit role actions govern every user tagged with that role. Individual
+ // overrides apply only where the role leaves an action unspecified.
+ resource.actions.forEach(action => {
+   if (typeof roleOverride[action] === 'boolean') result[action] = roleOverride[action];
+   else if (typeof userOverride[action] === 'boolean' && !(resource.kind === 'report' && reportAllowlist)) result[action] = userOverride[action];
+ });
  // Import is the grant for the whole dealer-stock upload workflow, including
  // opening its panel, downloading its template and reviewing uploaded stock.
  if (canonicalId === 'function:recon-excel-upload' && result.import) { result.show = true; result.view = true; }

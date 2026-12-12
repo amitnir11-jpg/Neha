@@ -14476,11 +14476,20 @@
   function accessOverrides() { const bucket = accessBucket(); const key = accessTarget(); return accessControlState.policy[bucket]?.[key] || {}; }
   function renderAccessPermissions() {
     const search = String($('#accessSearch')?.value || '').toLowerCase(), overrides = accessOverrides(), actions = ['show','view','create','edit','delete','import','export','print','approve','price'];
+    const selectedUserId = $('#accessUserSelect')?.value || '';
+    const selectedUser = selectedUserId ? accessControlState.users.find(user => String(user.id) === String(selectedUserId)) : null;
+    const selectedRole = selectedUser ? normalizeUiRole(selectedUser.role) : ($('#accessRoleSelect')?.value || 'admin');
+    const roleOverrides = accessControlState.policy.roles?.[selectedRole] || {};
     const matches = r => !search || r.name.toLowerCase().includes(search) || r.key.toLowerCase().includes(search);
     const cell = (resource, action) => {
       if (resource.actions && !resource.actions.includes(action)) return '<td class="muted" aria-label="Not applicable">—</td>';
       const impliedByImport = resource.id === 'function:recon-excel-upload' && ['show', 'view'].includes(action) && overrides[resource.id]?.import === true;
-      return `<td><input type="checkbox" aria-label="${escapeHtml(action)} ${escapeHtml(resource.name)}" data-access-resource="${escapeHtml(resource.id)}" data-access-action="${action}" ${overrides[resource.id]?.[action] === true || impliedByImport ? 'checked' : ''} ${impliedByImport ? 'disabled title="Granted by Import permission"' : ''}></td>`;
+      const inherited = roleOverrides[resource.id]?.[action];
+      const checked = selectedUserId && typeof inherited === 'boolean' ? inherited : overrides[resource.id]?.[action] === true;
+      const roleControlsAction = Boolean(selectedUserId) && typeof inherited === 'boolean';
+      const disabled = impliedByImport || roleControlsAction;
+      const title = impliedByImport ? 'Granted by Import permission' : roleControlsAction ? 'Controlled by the selected role and applied to all users with that role' : '';
+      return `<td><input type="checkbox" aria-label="${escapeHtml(action)} ${escapeHtml(resource.name)}" data-access-resource="${escapeHtml(resource.id)}" data-access-action="${action}" ${checked || impliedByImport ? 'checked' : ''} ${disabled ? `disabled title="${escapeHtml(title)}"` : ''}></td>`;
     };
     const moduleRows = accessControlState.resources.filter(r => r.kind === 'module' || r.kind === 'tab');
     const hasHierarchy = accessControlState.resources.some(resource => resource.parentId);
@@ -14575,7 +14584,7 @@
     bindAccessControlTabLayout();
     setupAccessPermissionColumnResize();
     $$('.access-control-tabs [data-access-tab]').forEach(button => button.addEventListener('click', () => { $$('.access-control-tabs [data-access-tab]').forEach(item => item.classList.toggle('active', item === button)); $$('[data-access-panel]').forEach(panel => panel.classList.toggle('hidden', panel.dataset.accessPanel !== button.dataset.accessTab)); if (button.dataset.accessTab === 'logs') loadAccessLogs().catch(error => toast(error.message, 'error')); }));
-    $('#accessRoleSelect')?.addEventListener('change', () => { if ($('#accessUserSelect')) $('#accessUserSelect').value = ''; renderAccessPermissions(); }); $('#accessUserSelect')?.addEventListener('change', renderAccessPermissions); $('#accessSearch')?.addEventListener('input', renderAccessPermissions);
+    $('#accessRoleSelect')?.addEventListener('change', () => { if ($('#accessUserSelect')) $('#accessUserSelect').value = ''; renderAccessPermissions(); }); $('#accessUserSelect')?.addEventListener('change', () => { const user = accessControlState.users.find(item => String(item.id) === String($('#accessUserSelect')?.value || '')); if (user && $('#accessRoleSelect')) $('#accessRoleSelect').value = normalizeUiRole(user.role); renderAccessPermissions(); }); $('#accessSearch')?.addEventListener('input', renderAccessPermissions);
     $('#accessControl')?.addEventListener('change', event => { const input = event.target; if (!input.dataset.accessResource) return; const bucket = accessBucket(); const target = accessTarget(); accessControlState.policy[bucket] ||= {}; accessControlState.policy[bucket][target] ||= {}; accessControlState.policy[bucket][target][input.dataset.accessResource] ||= {}; accessControlState.policy[bucket][target][input.dataset.accessResource][input.dataset.accessAction] = input.checked; renderAccessPermissions(); });
     $('#accessControl')?.addEventListener('click', event => { const toggle = event.target.closest('[data-access-toggle]'); if (!toggle) return; const id = toggle.dataset.accessToggle; accessControlState.expanded[id] = toggle.getAttribute('aria-expanded') !== 'true'; renderAccessPermissions(); });
     $('#accessExpandAll')?.addEventListener('click', () => { accessControlState.resources.filter(r => r.kind === 'module' || r.kind === 'tab').forEach(r => { accessControlState.expanded[r.id] = true; }); renderAccessPermissions(); });
