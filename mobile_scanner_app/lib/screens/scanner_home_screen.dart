@@ -232,9 +232,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 
   Future<void> _sendAuthHeartbeat() async {
-    if (_authHeartbeatInFlight || !_online || !_serverConnected || !_appResumed)
+    if (_authHeartbeatInFlight ||
+        !_online ||
+        !_serverConnected ||
+        !_appResumed) {
       return;
-    _authHeartbeatInFlight = true;
+    }
     try {
       final response = await ApiClient(_settings).authHeartbeat();
       if (!mounted) return;
@@ -740,7 +743,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         (!_online ||
             DateTime.now().difference(_validatedBinAt!) <
                 const Duration(minutes: 5));
-    if (_scanType == 'INWARD' && !binCacheValid) {
+    if (_scanType == 'INWARD' && _online && !binCacheValid) {
       _setStatus(
           'Press Enter to validate and activate this bin', Colors.orange);
       return;
@@ -1328,8 +1331,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             const Duration(minutes: 5)) {
       return Future<void>.value();
     }
-    if (_binResolveFuture != null && _binResolveTarget == bin)
+    if (_binResolveFuture != null && _binResolveTarget == bin) {
       return _binResolveFuture!;
+    }
     _binResolveTarget = bin;
     final future = _resolveInwardBinRequest(bin);
     _binResolveFuture = future;
@@ -1343,7 +1347,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
   Future<void> _resolveInwardBinRequest(String bin) async {
     if (!_online || _dealerCode.isEmpty) {
-      _setStatus('Connect to the server to validate this bin', Colors.red);
+      _setStatus('Offline: scans using this bin will be checked when they sync',
+          Colors.orange);
       return;
     }
     final dealer = _dealerCode;

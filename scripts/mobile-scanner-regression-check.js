@@ -49,7 +49,8 @@ assert.strictEqual((scanJs.match(/startCaptureScan\(/g) || []).length, 1, 'Captu
 assert.ok(scanJs.includes('startCamera({ allowCaptureFallback: false })'), 'Automatic resume paths must not open the capture picker without a user tap');
 assert.ok(/\.camera-overlay\s*\{\s*position:\s*static;/s.test(scanCss), 'Scanner status must remain visible outside the camera video frame');
 assert.ok(nativeScannerHome.includes("ApiClient(_settings).resolveInwardBin("), 'Native scanner must resolve a bin before camera scans can save');
-assert.ok(nativeScannerHome.includes("if (_scanType == 'INWARD' && !binCacheValid)"), 'Native camera capture must wait for successful bin confirmation');
+assert.ok(nativeScannerHome.includes("if (_scanType == 'INWARD' && _online && !binCacheValid)"), 'Online native camera capture must wait for successful bin confirmation');
+assert.ok(scanJs.includes('if (!navigator.onLine) {'), 'Offline web scans must remain queueable for server validation during sync');
 
 const initStart = scanJs.indexOf('async function init()');
 const cameraStart = scanJs.indexOf('requestAutoCameraStart({ focusBin: false });', initStart);

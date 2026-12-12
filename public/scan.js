@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261212-bin-resolve-v1';
+  const APP_VERSION = '20261212-bin-resolve-v2';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -1546,7 +1546,7 @@
   }
 
   function inwardBinReady(bin = loadActiveBin()) {
-    return Boolean(bin) && state.validatedInwardBin === inwardBinScopeKey(bin);
+    return Boolean(bin) && (!navigator.onLine || state.validatedInwardBin === inwardBinScopeKey(bin));
   }
 
   function inwardBinScopeKey(bin, source = 'scanner') {
@@ -1560,6 +1560,11 @@
     const key = inwardBinScopeKey(bin, source);
     if (state.validatedInwardBin === key && bin) return true;
     if (!bin || !activeDealerCode()) return false;
+    if (!navigator.onLine) {
+      state.binValidationError = 'Offline: this bin will be checked when scans sync.';
+      renderModeFields(); renderBinPanel(); renderCameraControlState();
+      return true;
+    }
     const cached = state.binValidationCache.get(key);
     if (cached?.expiresAt > Date.now()) return true;
     if (cached?.promise) return cached.promise;
@@ -1641,6 +1646,8 @@
       panel.classList.toggle('blocked', !ready);
       message.textContent = partFirstMode() && !state.pendingSourcePart
         ? 'Scan or enter the part number first. The system will find its source bin.'
+        : ready && !navigator.onLine
+          ? `Bin ${current} selected offline. Server validation will run when scans sync.`
         : ready
         ? partFirstMode()
           ? `Part ${state.pendingSourcePart} is assigned to source bin ${current}. Scan the UPI / QR code next.`

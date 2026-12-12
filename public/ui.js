@@ -15349,7 +15349,26 @@
       state.barcodeBinValidationError = '';
       state.barcodeBinValidationPending = false;
       state.barcodeBinValidationPendingKey = '';
-      // Validate only after explicit confirmation (Enter/Tab/change/blur).
+      // Automatically validate completed bin input.
+clearTimeout(state.barcodeAutoBinTimer);
+const binField = event.target;
+const binForm = binField.closest('form');
+const expectedBin = binField.value;
+const expectedDealer = binForm?.elements.dealerCode.value;
+
+updateBarcodeWorkspace(binForm);
+
+if (expectedBin && expectedDealer &&
+    binForm?.elements.type.value === 'INWARD') {
+    state.barcodeAutoBinTimer = setTimeout(() => {
+        if (binField.value !== expectedBin ||
+            binForm.elements.dealerCode.value !== expectedDealer ||
+            binForm.elements.type.value !== 'INWARD') return;
+
+        validateBarcodeSourceBin(binForm)
+            .catch(console.warn);
+    }, 500);
+}
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {
       const form = $('#barcodeScanForm');
