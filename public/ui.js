@@ -1051,7 +1051,9 @@
       && /^\/api\/(?:health|devices|scans\/history|sync\/status)(?:\?|$)/.test(path);
     const dashboardRead = (options.method || 'GET').toUpperCase() === 'GET'
       && /^\/api\/scans\/(?:dashboard(?:\/product-group-summary(?:\/details)?)?|live|recent)(?:\?|$)/.test(path);
-    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : 0, ...fetchOptions } = options;
+    const binValidationRead = (options.method || 'GET').toUpperCase() === 'GET'
+      && /^\/api\/scans\/validate-bin(?:\?|$)/.test(path);
+    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : binValidationRead ? 12000 : 0, ...fetchOptions } = options;
     const headers = fetchOptions.headers ? { ...fetchOptions.headers } : {};
     const requestBody = fetchOptions.body ? withActiveDealerBody(fetchOptions.body, path) : fetchOptions.body;
     const requestPath = apiUrl(withActiveDealerQuery(path, requestBody));
@@ -1126,6 +1128,7 @@
       }
       return data;
     } catch (error) {
+      if (timeoutTriggered && binValidationRead) throw new Error('Bin validation timed out. Please retry or check your connection.');
       if (timeoutTriggered) throw new Error(dashboardRead
         ? `Server response delayed — retry. (${path})`
         : 'Server response delayed — retry.');
