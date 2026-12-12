@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261212-bin-resolve-v2';
+  const APP_VERSION = '20261212-concurrent-scan-v1';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -3167,8 +3167,11 @@
       await putRecord(record);
       response = await api('/api/scans/process', { method: 'POST', body: convertToSyncPayload(record), timeoutMs: API_TIMEOUT_MS });
     }
+    // A successful scan response already carries the saved record. Fetching a
+    // part summary here adds a second database read to every mobile scan and
+    // can starve other scanners during busy audits. Refresh summaries when
+    // the operator explicitly changes part/context instead.
     if (response.partSummary && record.dealerCode === activeDealerCode() && record.auditId === activeAuditId()) renderPartStockSummary(response.partSummary);
-    else refreshPartStockSummary(record.partNumber).catch(() => undefined);
     const serverScan = response.scan || (Array.isArray(response.insertedRecords) ? response.insertedRecords[0] : null) || {};
     const saved = mergeStoredRecordWithServer(record, serverScan, {
       status: 'synced',
@@ -4554,9 +4557,20 @@
       const scanId = clean(payload.uniqueScanId || payload.scanId || payload.clientScanId || '');
       if (scanId && state.recentLocalScanIds.has(scanId)) return;
       clearTimeout(state.inventoryRefreshTimer);
-      state.inventoryRefreshTimer = setTimeout(() => refreshLiveRecentScans({ force: true }).catch(() => undefined), 80);
+      state.inventoryRefreshTimer = setTimeout(() => refreshLiveRecentScans({ force: true }).catch(() => undefined), 1500);
     };
-    ['connect', 'scan:saved', 'scan:deleted', 'inventory:update', 'sync:completed'].forEach((event) => socket.on(event, refresh));
+    socket.on('connect', () => refreshLiveRecentScans({ force: true }).catch(() => undefined));
+    socket.on('scan:saved', (scan = {}) => {
+      if (scan.dealerCode && upper(scan.dealerCode) !== activeDealerCode()) return;
+      if (scan.auditId && clean(scan.auditId) !== activeAuditId()) return;
+      const scanId = clean(scan.uniqueScanId || scan.scanId || '');
+      if (!scanId || state.recentLocalScanIds.has(scanId)) return;
+      const current = Array.isArray(state.liveRecentRows) ? state.liveRecentRows : [];
+      state.liveRecentRows = [scan, ...current.filter((row) => clean(row.uniqueScanId || row.scanId) !== scanId)].slice(0, 20);
+      updateLastScan(mergeRecentRows()[0] || null);
+      renderHistoryRows();
+    });
+    ['scan:deleted', 'inventory:update', 'sync:completed'].forEach((event) => socket.on(event, refresh));
   }
 
   function startTimers() {

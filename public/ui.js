@@ -4805,10 +4805,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     state.lastRealtimeAt = Date.now();
     if (options.showSuccess === true) showScanPopup(scan);
     prependScanHistory(scan);
-    refreshPartStockSummary(scan).catch(error => console.warn('[SCAN] part summary refresh failed', error.message));
-    clearTimeout(state.scanHistoryRealtimeTimer);
-    state.scanHistoryRealtimeTimer = setTimeout(() => loadScanHistory().catch((error) => console.warn('[SCAN] history refresh failed', error.message)), 80);
-    queueDashboardRefresh(500);
+    // The saved event already contains the committed row. Do not make every
+    // scanner reload history, part stock and dashboard aggregates per scan.
   }
 
   function setDashboardLoading(loading) {
@@ -17547,21 +17545,14 @@ if (expectedBin && expectedDealer &&
     socket.on('dashboard:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
       markReportsStale('dashboard update');
-      queueDashboardRefresh(350);
       updateScannerStatusBar({ at: new Date() });
     });
     socket.on('inventory:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
       markReportsStale('inventory update', { autoRefresh: false });
-      refreshPartStockSummary(payload).catch(console.warn);
-      if ($('#scan')?.classList.contains('active')) {
-        clearTimeout(state.scanHistoryRealtimeTimer);
-        state.scanHistoryRealtimeTimer = setTimeout(() => loadScanHistory().catch(console.warn), 80);
-      }
+      if ($('#scan')?.classList.contains('active')) prependScanHistory(payload.scan || payload);
       if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
-      queueReconciliationRefresh('mobile inventory update');
-      queueDashboardRefresh(350);
     });
     socket.on('reports:update', () => {
       state.lastRealtimeAt = Date.now();

@@ -47,7 +47,6 @@ const { defaultQuantityFromMoq } = require('../utils/partMoq');
 const pendingUpiStateRefreshes = new Map();
 let activeUpiStateRefreshes = 0;
 const MAX_PARALLEL_UPI_REFRESHES = 2;
-let pendingEnterpriseRealtimeRefresh = null;
 
 function scheduleUpiStateRefreshAfterResponse(scan, req) {
   const upiCode = upiCodeValue(scan);
@@ -149,6 +148,21 @@ const NO_OUTWARD_STOCK_MESSAGE = 'Part is not available in the selected source b
 
 function clean(value) {
   return String(value || '').trim();
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const values = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Math.min(values.length || 1, Number(concurrency) || 1));
+  const results = new Array(values.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (nextIndex < values.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(values[index], index);
+    }
+  }));
+  return results;
 }
 
 function upper(value) {
@@ -1624,70 +1638,15 @@ async function logDuplicateScan(scan = {}, existing = {}, reason = 'Duplicate sc
   }
 }
 
-function queueEnterpriseRealtimeRefresh(io, scans = []) {
-  if (!pendingEnterpriseRealtimeRefresh) {
-    pendingEnterpriseRealtimeRefresh = { io, scans: [], count: 0, timer: null };
-  }
-  const pending = pendingEnterpriseRealtimeRefresh;
-  pending.io = io;
-  pending.count += scans.length;
-  pending.scans.push(...scans);
-  // Preserve the newest rows while bounding memory during a burst of scanner
-  // traffic. The count still reflects every committed scan in the burst.
-  if (pending.scans.length > 200) pending.scans.splice(0, pending.scans.length - 200);
-  if (pending.timer) return;
-  const delay = Math.max(250, Number(process.env.SCAN_REALTIME_AGGREGATE_DELAY_MS) || 1000);
-  pending.timer = setTimeout(async () => {
-    const batch = pendingEnterpriseRealtimeRefresh;
-    pendingEnterpriseRealtimeRefresh = null;
-    if (!batch || !batch.io) return;
-    const targetIo = batch.io;
-    let stats = null;
-    let recent = [];
-    try {
-      [stats, recent] = await Promise.all([
-        inventory.dashboardStats ? inventory.dashboardStats({}) : null,
-        Inventory.find(inventory.applyTransactionScanFilter ? inventory.applyTransactionScanFilter({}) : {})
-          .sort({ timestamp: -1, createdAt: -1 })
-          .limit(10)
-          .lean()
-      ]);
-    } catch (error) {
-      logSync('realtime aggregate refresh failed', { message: error.message });
-    }
-    const publicScans = batch.scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
-    const recentPublic = recent.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
-    const realtimePayload = {
-      source: 'sync-api',
-      count: batch.count,
-      scans: publicScans,
-      stats,
-      recent: recentPublic,
-      at: new Date()
-    };
-    targetIo.emit('reports:update', realtimePayload);
-    targetIo.emit('warehouse:feed', realtimePayload);
-    targetIo.emit('inventory:update', realtimePayload);
-    targetIo.emit('stats:update', stats || realtimePayload);
-    targetIo.emit('dashboard:update', realtimePayload);
-    targetIo.emit('scan:last10:update', recentPublic);
-    targetIo.emit('syncData', realtimePayload);
-    logSync('socket broadcast success', { count: Math.min(batch.count, 20), events: ['scan:saved', 'inventory:update', 'stats:update', 'dashboard:update', 'reports:update', 'warehouse:feed', 'syncData'] });
-  }, delay);
-  if (typeof pending.timer.unref === 'function') pending.timer.unref();
-}
-
 function emitEnterpriseRealtime(io, scans = []) {
   if (!io) return;
   const publicScans = scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
   publicScans.slice(-20).forEach((scan) => {
     io.emit('scan:saved', scan);
     io.emit('scan:new', scan);
-    io.emit('scanData', scan);
   });
-  // Scan acknowledgement must not wait for global dashboard aggregation. The
-  // saved row is already committed; send aggregate refreshes in a short batch.
-  queueEnterpriseRealtimeRefresh(io, scans);
+  // Keep scan acknowledgements lightweight. Dashboard and report aggregates
+  // refresh on their own schedule or when the operator requests a refresh.
 }
 
 async function findManualPartBinDuplicate(scan = {}) {
@@ -2807,34 +2766,42 @@ async function pushHandler(req, res) {
       let insertedCount = 0;
       let duplicateCount = 0;
       let failedCount = 0;
-      for (let index = 0; index < incoming.length; index += 1) {
-        const normalized = normalizeScan(incoming[index]);
+      const configuredConcurrency = Number(process.env.SCAN_SYNC_CONCURRENCY || 4);
+      const concurrency = Math.max(1, Math.min(8, Number.isFinite(configuredConcurrency) ? configuredConcurrency : 4));
+      const processedRows = await mapWithConcurrency(incoming, concurrency, async (item, index) => {
+        const normalized = normalizeScan(item);
         const ack = ackMetaFromScan(normalized, index + 1);
         try {
-          const result = await saveNormalizedScan(normalized, req);
-          const status = clean(result.status).toLowerCase();
-          if (status === 'synced' || status === 'verification') {
-            const logStatus = result.updated ? 'synced' : 'inserted';
-            logs.push(syncLogFromAck(result.scan || normalized, ack, logStatus));
-            if (logStatus === 'inserted') insertedCount += 1;
-            if (result.scan && !result.updated) insertedRecords.push(publicScanRow(result.scan));
-          } else if (status === 'duplicate') {
-            duplicateCount += 1;
-            logs.push(syncLogFromAck(result.scan || normalized, ack, 'duplicate', result.message || result.error || 'Duplicate scan skipped'));
-          } else {
-            failedCount += 1;
-            const reason = result.message || result.error || 'Scan could not be saved';
-            failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
-            logs.push(syncLogFromAck(result.scan || normalized, ack, 'failed', reason));
-          }
+          return { index, normalized, ack, result: await saveNormalizedScan(normalized, req) };
         } catch (error) {
+          return { index, normalized, ack, error };
+        }
+      });
+      processedRows.forEach(({ index, normalized, ack, result, error }) => {
+        if (error) {
           failedCount += 1;
           const reason = error.message || 'Scan could not be saved';
           failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
           logs.push(syncLogFromAck(normalized, ack, 'failed', reason));
+          return;
         }
-      }
-      markBatchPerf('sequentialUpiSave');
+        const status = clean(result.status).toLowerCase();
+        if (status === 'synced' || status === 'verification') {
+          const logStatus = result.updated ? 'synced' : 'inserted';
+          logs.push(syncLogFromAck(result.scan || normalized, ack, logStatus));
+          if (logStatus === 'inserted') insertedCount += 1;
+          if (result.scan && !result.updated) insertedRecords.push(publicScanRow(result.scan));
+        } else if (status === 'duplicate') {
+          duplicateCount += 1;
+          logs.push(syncLogFromAck(result.scan || normalized, ack, 'duplicate', result.message || result.error || 'Duplicate scan skipped'));
+        } else {
+          failedCount += 1;
+          const reason = result.message || result.error || 'Scan could not be saved';
+          failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
+          logs.push(syncLogFromAck(result.scan || normalized, ack, 'failed', reason));
+        }
+      });
+      markBatchPerf('concurrentUpiSave');
       const syncedCount = insertedCount + logs.filter((item) => item.status === 'synced').length;
       logBatchPerf('completed');
       return res.json({
@@ -3742,5 +3709,6 @@ router.normalizeScan = normalizeScan;
 router.applyMasterDefaultScanQuantity = applyMasterDefaultScanQuantity;
 router.saveNormalizedScan = saveNormalizedScan;
 router.emitEnterpriseRealtime = emitEnterpriseRealtime;
+router.mapWithConcurrency = mapWithConcurrency;
 
 module.exports = router;

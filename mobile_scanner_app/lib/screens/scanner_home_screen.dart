@@ -152,7 +152,6 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             }
           } catch (_) {}
         });
-        _socket.on('scan:saved', scheduleLiveRefresh);
         _socket.on('scan:deleted', scheduleLiveRefresh);
         _socket.on('sync:completed', scheduleLiveRefresh);
       } catch (_) {}
