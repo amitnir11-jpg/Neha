@@ -3937,7 +3937,7 @@
   function updateDashboardCards(stats = {}) {
     setDashboardKpiValue('dashTotalParts', wholeNumber(stats.totalUniqueScannedParts || 0));
     const dashboardSystemDlc = Number(stats.systemStockValue || 0);
-    const dashboardPhysicalDlc = Number(stats.actualStockValueDLC || 0);
+    const dashboardPhysicalDlc = Number(stats.actualStockValueDLC ?? stats.totalScannedValue ?? 0);
     const dashboardDifferenceDlc = dashboardPhysicalDlc - dashboardSystemDlc;
     setDashboardKpiValue('dashSystemStockDlc', `₹ ${money2(dashboardSystemDlc)}`);
     setDashboardKpiValue('dashStockDifferenceDlc', `${dashboardDifferenceDlc < 0 ? '-' : '+'}₹ ${money2(Math.abs(dashboardDifferenceDlc))}`);
@@ -3945,7 +3945,9 @@
     setDashboardKpiValue('dashToday', wholeNumber(stats.totalScannedToday || 0));
     setDashboardKpiValue('dashTotalScanQty', wholeNumber(stats.totalScannedQuantity || stats.totalQuantity || stats.partsScanned || stats.totalScanQty || 0));
     setDashboardKpiValue('dashScanRows', wholeNumber(stats.totalScanRecords ?? stats.scanRows ?? 0));
-    setDashboardKpiValue('dashStockValueDlc', `₹ ${money2(stats.actualStockValueDLC || stats.totalScannedValue || 0)}`);
+    setDashboardKpiValue('dashStockValueDlc', `₹ ${money2(dashboardPhysicalDlc)}${stats.physicalDlcIncomplete ? ' (Partial)' : ''}`);
+const dlcNote = $('#dashStockValueDlc')?.parentElement?.querySelector('small');
+if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only - missing prices pending' : 'Current audit value';
     setDashboardKpiValue('dashboardPhysicalStockQty', wholeNumber(stats.physicalBinStockQty || 0));
     setDashboardKpiValue('dashboardFittedStockQty', wholeNumber(stats.fittedWorkshopQty || 0));
     setDashboardKpiValue('dashboardTotalDealerStockQty', wholeNumber(stats.totalDealerStockQty || 0));

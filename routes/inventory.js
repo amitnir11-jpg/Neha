@@ -20,7 +20,7 @@ const auth = require('./auth');
 const scanModification = require('../services/ScanModificationService');
 const centralBins = require('../services/CentralBinService');
 const { requireScanModification, assertScanModificationAccess } = require('../utils/scanModificationAccess');
-const { stockMovementQuantity } = require('../utils/stockQuantity');
+const { stockMovementQuantity, stockAvailableQuantity, activeStockTransaction } = require('../utils/stockQuantity');
 const { loadPartStock } = require('../services/StockCalculationService');
 const { withDatabaseTransaction } = require('../services/prisma');
 const { normalizePartNumber } = require('../utils/normalize');
@@ -1140,7 +1140,49 @@ async function dashboardRecentRows(filter = {}, limit = 12) {
   return scans.map((record) => publicScanWithMaster(record, masterLookup));
 }
 
-async function dashboardDealerStockSummary(filter = {}) {
+function dashboardValuationRows(stockRows = [], scanRows = [], priceByPart = new Map(), dealerCode = '', auditId = '') {
+  const aggregatedRows = aggregateDealerStockRows(stockRows);
+  const physicalByPart = new Map();
+  const uniqueScans = new Map();
+  (Array.isArray(scanRows) ? scanRows : []).forEach((scan) => {
+    const identity = dashboardScanIdentity(scan);
+    const current = uniqueScans.get(identity);
+    if (!current || compareDashboardEvent(scan, current) < 0) uniqueScans.set(identity, scan);
+  });
+  uniqueScans.forEach((scan) => {
+    if (!activeStockTransaction(scan)) return;
+    const partNumber = masterPartNumber(scan);
+    if (!partNumber) return;
+    const current = physicalByPart.get(partNumber) || { quantity: 0, priceSource: scan };
+    current.quantity += stockAvailableQuantity(scan);
+    if (compareDashboardEvent(scan, current.priceSource) > 0) current.priceSource = scan;
+    physicalByPart.set(partNumber, current);
+  });
+  const stockByPart = new Map(aggregatedRows.map((row) => [
+    normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part), row
+  ]).filter(([partNumber]) => Boolean(partNumber)));
+  const partNumbers = Array.from(new Set([...stockByPart.keys(), ...physicalByPart.keys()]));
+  return partNumbers.map((partNumber) => {
+    const stockRow = stockByPart.get(partNumber) || null;
+    const physical = physicalByPart.get(partNumber) || { quantity: 0, priceSource: null };
+    const priceSource = stockRow || physical.priceSource || {};
+    const price = savedAuditPrice(priceSource, priceByPart.get(partNumber) || null);
+    return {
+      ...(stockRow || {}),
+      dealerCode,
+      auditId,
+      partNumber,
+      normalizedPartNumber: partNumber,
+      dmsStock: stockRow ? Number(stockRow.dmsStock ?? stockRow.systemQty ?? 0) : 0,
+      dlc: price?.dlc ?? null,
+      mrp: price?.mrp ?? null,
+      actualQuantity: physical.quantity,
+      uploadedStockPresent: Boolean(stockRow)
+    };
+  });
+}
+
+async function dashboardDealerStockSummary(filter = {}, scanRows = [], stockRows = null) {
   const dealerCode = normalizeDealerCode(filter && filter.dealerCode);
   const auditId = clean(filter && filter.auditId);
   if (!dealerCode || dealerCode === 'ALL' || !auditId) {
@@ -1152,29 +1194,16 @@ async function dashboardDealerStockSummary(filter = {}) {
     };
   }
 
-  const rows = await DealerStock.find({ dealerCode, auditId })
+  const rows = Array.isArray(stockRows) ? stockRows : await DealerStock.find({ dealerCode, auditId })
     .select('dealerCode auditId partNumber normalizedPartNumber partNo part dmsStock systemQty mrp dlp dlc currentCatalogueMRP currentCatalogueDLC')
     .lean();
-  if (!rows.length) {
-    return {
-      partLineCount: 0,
-      dmsStockQty: 0,
-      stockValue: 0,
-      missingPriceLineCount: 0
-    };
-  }
-
   const aggregatedRows = aggregateDealerStockRows(rows);
-  const partNumbers = Array.from(new Set(aggregatedRows
-    .map((row) => normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part))
-    .filter(Boolean)));
+  const partNumbers = Array.from(new Set([
+    ...aggregatedRows.map((row) => normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part)),
+    ...(Array.isArray(scanRows) ? scanRows.map(masterPartNumber) : [])
+  ].filter(Boolean)));
   const priceByPart = partNumbers.length ? await getPricesFromPartMaster(partNumbers, dealerCode) : new Map();
-
-  const pricedRows = aggregatedRows.map((row) => {
-    const partNumber = normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part);
-    const price = savedAuditPrice(row, priceByPart.get(partNumber) || null);
-    return { ...row, dlc: price?.dlc ?? null, mrp: price?.mrp ?? null, actualQuantity: 0, uploadedStockPresent: true };
-  });
+  const pricedRows = dashboardValuationRows(rows, scanRows, priceByPart, dealerCode, auditId);
   const valuationSummary = summarizeAuditValuation(pricedRows);
 
   return {
@@ -1202,7 +1231,14 @@ async function dashboardStats(filter) {
   if (filter && filter.auditId) failedFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) failedFilter.timestamp = filter.timestamp;
 
-  const [dashboardRows, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockSummary] = await Promise.all([
+  const dealerCode = normalizeDealerCode(filter && filter.dealerCode);
+  const auditId = clean(filter && filter.auditId);
+  const dealerStockQuery = dealerCode && dealerCode !== 'ALL' && auditId
+    ? DealerStock.find({ dealerCode, auditId })
+      .select('dealerCode auditId partNumber normalizedPartNumber partNo part dmsStock systemQty mrp dlp dlc currentCatalogueMRP currentCatalogueDLC')
+      .lean()
+    : Promise.resolve([]);
+  const [dashboardRows, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockRows] = await Promise.all([
     Inventory.find(applyTestScanMode({ ...(filter || {}) }, 'real'))
       .select('id _id dealerCode auditId partNumber normalizedPartNumber part qty quantity bin binLocation scanType type source scanSource entryMode entryChannel scanMode userId timestamp scanTime createdAt scanStatus status isDeleted deletedAt syncStatus finalInventoryValue finalDlcValue dlcValue actualStockValue stockValue actualMrpValue')
       .lean()
@@ -1212,9 +1248,10 @@ async function dashboardStats(filter) {
     DuplicateScanLog.countDocuments(duplicateFilter),
     Inventory.countDocuments({ ...failedFilter, syncStatus: 'failed', isDeleted: { $ne: true }, deletedAt: null }),
     MasterCatalogue.countDocuments(catalogueScope),
-    dashboardDealerStockSummary(filter)
+    dealerStockQuery
   ]);
 
+  const dealerStockSummary = await dashboardDealerStockSummary(filter, dashboardRows.rows, dealerStockRows);
   const summary = dashboardSummaryForRows(dashboardRows.rows);
   const dashboardSummary = dashboardRows.summary;
   const lastScan = dashboardSummary.latestScan || {};
@@ -1272,8 +1309,9 @@ async function dashboardStats(filter) {
       fitted: fittedCount,
       total: distributionTotal
     },
-    totalScannedValue: Number(summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
-    actualStockValueDLC: Number(summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
+    totalScannedValue: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
+    physicalDlcIncomplete: dealerStockSummary.valuationSummary ? dealerStockSummary.valuationSummary.totalPhysicalDlcValue == null : true,
+    actualStockValueDLC: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
     systemStockValue,
     masterStockValue: systemStockValue,
     totalSystemValue: systemStockValue,
@@ -5861,6 +5899,7 @@ module.exports.normalizeDealerCode = normalizeDealerCode;
 module.exports.findMasterPart = findMasterPart;
 module.exports.numberValue = numberValue;
 module.exports.dashboardStats = dashboardStats;
+module.exports.dashboardValuationRows = dashboardValuationRows;
 module.exports.dashboardAggregateSummary = dashboardAggregateSummary;
 module.exports.dashboardRecentRows = dashboardRecentRows;
 module.exports.publicScan = publicScan;
