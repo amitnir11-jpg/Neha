@@ -13,6 +13,7 @@ const accessControl = require('../services/AccessControlService');
 const authSessions = require('../services/AuthSessionService');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
+const { clearCache } = require('../utils/safeCache');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
@@ -1058,6 +1059,7 @@ router.post('/logout', async (req, res) => {
         await authSessions.browserCloseNotice(claims.id, claims.sid, req);
         return res.json({ success: true, noticeReceived: true });
       }
+      clearCache({ tags: [`dashboard-user:${String(claims.id || '')}`, `report-user:${String(claims.id || '')}`], clearInFlight: true });
       await authSessions.end(claims.id, claims.sid, req);
     }
     clearAuthCookie(res, req);

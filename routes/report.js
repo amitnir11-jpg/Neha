@@ -1,5 +1,6 @@
 const { stockMovementQuantity } = require('../utils/stockQuantity');
 const express = require('express');
+const { createHash } = require('crypto');
 const ExcelJS = require('exceljs');
 const XLSX = require('xlsx');
 const { performance } = require('perf_hooks');
@@ -137,13 +138,15 @@ async function cachedReport(namespace, query, builder) {
   // Cache callbacks receive metadata as their second argument. Report builders
   // use that argument for optional preloaded rows, so pass only the filters.
   const result = await getCachedReport(namespace, query, (filters) => builder(filters), {
-    ignoreKeys: ['page', 'limit', 'format', 'columns', 'fields']
+    ignoreKeys: ['page', 'limit', 'format', 'columns', 'fields'],
+    tags: query?._cacheUserTag ? [`report-user:${query._cacheUserTag}`] : []
   });
   return result.data;
 }
 
 async function sendCachedDownload(res, namespace, query, builder, options = {}) {
-  const result = await getCachedResponse(namespace, query, builder, options);
+  const tags = [...[].concat(options.tags || []), ...(query?._cacheUserTag ? [`report-user:${query._cacheUserTag}`] : [])];
+  const result = await getCachedResponse(namespace, query, builder, { ...options, tags });
   applyCacheHeaders(res, result);
   if (options.contentType) res.setHeader('Content-Type', options.contentType);
   if (options.contentDisposition) res.setHeader('Content-Disposition', options.contentDisposition);
@@ -506,6 +509,20 @@ function requireDealerForReport(payload = {}) {
     error.statusCode = 400;
     throw error;
   }
+  return query;
+}
+
+function scopedReportQuery(req = {}) {
+  const query = requireDealerForReport(req.query || {});
+  const user = req.user || {};
+  const permissionScope = {
+    userId: cleanText(user.id || user._id || user.username || ''),
+    role: auth.normalizeRole(user.role, ''),
+    dealerAccess: Array.isArray(user.dealerAccess) ? user.dealerAccess.map((code) => cleanText(code).toUpperCase()).sort() : [],
+    permissions: user.permissions || user.effectiveAccess || {}
+  };
+  query._viewer = createHash('sha256').update(JSON.stringify(permissionScope)).digest('hex');
+  query._cacheUserTag = permissionScope.userId;
   return query;
 }
 
@@ -4464,7 +4481,7 @@ router.get('/movement_wise_stock_analysis', auth.requireAuth, async (req, res) =
 
 router.get('/stock-summary', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const data = await cachedBuildStockSummaryReport(reportQuery);
     const detailRows = Array.isArray(data.detailRows) ? data.detailRows : [];
     const categoryPhysicalValue = detailRows.reduce((sum, row) => sum + Number(row.physicalValueOnDlc || 0), 0);
@@ -4508,7 +4525,7 @@ router.get('/stock-summary', auth.requireAuth, async (req, res) => {
 
 router.get('/category-wise-variance-summary', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const data = await cachedBuildCategoryWiseVarianceSummary(reportQuery);
     const reconciliation = await validateValuationReports(reportQuery, { category: data });
     if (req.query.format === 'excel') {
@@ -4561,7 +4578,7 @@ router.get('/category-wise-variance-summary', auth.requireAuth, async (req, res)
 
 router.get('/partwise-inventory-audit', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const data = await cachedBuildPartwiseInventoryAuditReport(reportQuery);
     const reconciliation = await validateValuationReports(reportQuery, { partwise: data });
     if (req.query.format === 'excel') {
@@ -4703,7 +4720,7 @@ router.post('/partwise-inventory-audit/email', auth.requireAuth, auth.requireAdm
 
 router.get('/data', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1);
     const limit = Math.min(1000, Math.max(25, Number.parseInt(req.query.limit || '250', 10) || 250));
     const skip = (page - 1) * limit;
@@ -4736,7 +4753,7 @@ router.get('/data', auth.requireAuth, async (req, res) => {
 
 router.get('/parts-inventory-refresh-template.csv', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const rows = await cachedBuildPartsInventoryRefreshRows(reportQuery);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="Parts_Inventory_Refresh_Template.csv"');
@@ -4748,7 +4765,7 @@ router.get('/parts-inventory-refresh-template.csv', auth.requireAuth, async (req
 
 router.get('/parts-inventory-refresh-template', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const rows = await cachedBuildPartsInventoryRefreshRows(reportQuery);
     const maxBinCount = Math.max(1, ...rows.map((row) => (row.binLocations || []).length));
     const binColumns = Array.from({ length: maxBinCount }, (_, index) => ({
@@ -4806,7 +4823,7 @@ router.get('/parts-inventory-refresh-template', auth.requireAuth, async (req, re
 
 router.get('/full', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     return sendCachedDownload(res, 'report-download', {
       ...reportQuery,
       reportType: 'full',
@@ -4825,7 +4842,7 @@ router.get('/full', auth.requireAuth, async (req, res) => {
 
 router.get('/full.csv', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const data = await cachedBuildReportData(reportQuery);
     return sendCachedDownload(res, 'report-download', {
       ...reportQuery,
@@ -4842,7 +4859,7 @@ router.get('/full.csv', auth.requireAuth, async (req, res) => {
 
 router.get('/pdf', auth.requireAuth, async (req, res) => {
   try {
-    const reportQuery = requireDealerForReport(req.query);
+    const reportQuery = scopedReportQuery(req);
     const data = await cachedBuildReportData(reportQuery);
     return sendCachedDownload(res, 'report-download', {
       ...reportQuery,

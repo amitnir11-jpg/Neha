@@ -144,7 +144,10 @@
     dashboardAbortController: null,
     dashboardTopBinsAbortController: null,
     dashboardLoaded: false,
+    dashboardLoadedScopeKey: '',
+    dashboardLoadScopeKey: '',
     dashboardLastLoadedAt: 0,
+    dashboardVisibilityListenerAttached: false,
     dashboardStats: {},
     scanRefreshTimer: null,
     scanRefreshInFlight: false,
@@ -902,6 +905,17 @@
     window.location.reload();
   }
 
+  async function clearDashboardCacheAndReload() {
+    const dealerCode = dashboardScopeDealerCode();
+    const auditId = state.activeAudit && cleanDealerCode(state.activeAudit.dealerCode) === cleanDealerCode(dealerCode)
+      ? String(state.activeAudit.auditId || '')
+      : '';
+    await api('/api/scans/cache/clear', { method: 'POST', body: { dealerCode, auditId } });
+    invalidateDashboardScope();
+    state.reportCache.clear();
+    await clearCacheAndReload();
+  }
+
   function appUrl(path) {
     return new URL(path, window.location.origin).href;
   }
@@ -1599,6 +1613,38 @@
     return params.toString();
   }
 
+  function dashboardViewScopeBaseKey() {
+    const user = state.user || {};
+    const permissionContext = {
+      userId: String(user.id || user._id || user.username || ''),
+      role: normalizeUiRole(user.role),
+      assignedDealers: (state.assignedDealers || []).map((dealer) => cleanDealerCode(dealer.dealerCode || dealer.code || dealer.id || dealer)).sort(),
+      effectiveAccess: state.effectiveAccess || {}
+    };
+    return JSON.stringify({
+      permissionContext,
+      dealerCode: dashboardScopeDealerCode(),
+      range: selectedDashboardRange()
+    });
+  }
+
+  function dashboardViewScopeKey() {
+    const dealerCode = dashboardScopeDealerCode();
+    const auditId = state.activeAudit && cleanDealerCode(state.activeAudit.dealerCode) === cleanDealerCode(dealerCode)
+      ? String(state.activeAudit.auditId || state.activeAudit._id || '')
+      : '';
+    return `${dashboardViewScopeBaseKey()}|${auditId}`;
+  }
+
+  function updateDashboardRefreshMeta(errorMessage = '') {
+    const last = Number(state.dashboardLastLoadedAt || 0);
+    const formatted = last
+      ? new Date(last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '—';
+    setText('dashboardLastRefreshed', `Last refreshed: ${formatted}`);
+    setText('dashboardRefreshMessage', errorMessage || '');
+  }
+
   function activeAuditMatchesScan(scan = {}) {
     const dashboardDealer = dashboardScopeDealerCode();
     if (!dashboardDealer) return true;
@@ -1693,6 +1739,8 @@
     state.scanStreamRecords = [];
     state.dashboardStats = null;
     state.dashboardLoaded = false;
+    state.dashboardLoadedScopeKey = '';
+    state.dashboardLoadScopeKey = '';
     state.dashboardLastLoadedAt = 0;
     state.dashboardLoadPromise = null;
     state.dashboardAbortController = null;
@@ -4745,6 +4793,22 @@
     document.body.classList.toggle('app-booting', Boolean(loading));
   }
 
+  function invalidateDashboardScope() {
+    state.dashboardLoadRequestId = (state.dashboardLoadRequestId || 0) + 1;
+    state.dashboardAbortController?.abort();
+    state.dashboardTopBinsAbortController?.abort();
+    state.dashboardLoadPromise = null;
+    state.dashboardLoadScopeKey = '';
+    state.dashboardAbortController = null;
+    state.dashboardTopBinsAbortController = null;
+    state.dashboardLoaded = false;
+    state.dashboardLoadedScopeKey = '';
+    state.dashboardLastLoadedAt = 0;
+    setDashboardRefreshState(false);
+    setDashboardLoading(false);
+    updateDashboardRefreshMeta('');
+  }
+
   let dashboardAnalysisCategories = null;
   let dashboardAnalysisMode = 'quantity';
 
@@ -4902,13 +4966,13 @@
     });
   }
 
-  async function loadDashboardStageOneDetails(requestId, controller) {
+  async function loadDashboardStageOneDetails(requestId, controller, options = {}) {
     const dealerCode = dashboardScopeDealerCode();
     if (!dealerCode || dealerCode === '__NO_DEALER_SELECTED__') {
       setText('dashboardReconciliationStatus', 'Select a dealer to see reconciliation.');
       setText('dashboardEntrySourceDistribution', 'Select a dealer to see entry sources.');
       setDashboardKpiValue('dashActiveBins', '—');
-      return;
+      return true;
     }
     const query = dashboardQueryString();
     const scope = new URLSearchParams(query);
@@ -4926,21 +4990,30 @@
     })();
     const [recon, bins, sources] = await Promise.allSettled([loadReconciliation, loadBins, loadSources]);
     if (controller.signal.aborted || state.dashboardLoadRequestId !== requestId) return;
+    let refreshFailed = false;
     const responseDealer = cleanDealerCode(recon.status === 'fulfilled' ? recon.value?.scope?.dealerCode : '');
     if (recon.status === 'fulfilled' && recon.value?.success !== false && responseDealer === cleanDealerCode(dealerCode)) renderDashboardReconciliation(recon.value);
-    else {
+    else if (!options.preserveOnFailure) {
+      refreshFailed = true;
       dashboardAnalysisCategories = null; renderDashboardAnalysis();
       setText('dashboardReconciliationStatus', 'Reconciliation details unavailable for this account or audit.');
       setDashboardKpiValue('dashOpenExceptions', '—');
       ['auditMatched', 'auditShortage', 'auditExcess', 'auditPending'].forEach((id) => setText(id, '—'));
       setText('dashboardCompletionPercent', '—');
-    }
+    } else refreshFailed = true;
     if (bins.status === 'fulfilled' && bins.value?.success !== false) {
       const binList = bins.value.fromBins || bins.value.bins || [];
       setDashboardKpiValue('dashActiveBins', wholeNumber(Array.isArray(binList) ? binList.length : 0));
-    } else setDashboardKpiValue('dashActiveBins', '—');
+    } else {
+      refreshFailed = true;
+      if (!options.preserveOnFailure) setDashboardKpiValue('dashActiveBins', '—');
+    }
     if (sources.status === 'fulfilled' && sources.value?.success !== false && (sources.value.rows || []).every((row) => !row.dealerCode || cleanDealerCode(row.dealerCode) === cleanDealerCode(dealerCode))) renderDashboardEntrySources(sources.value);
-    else setText('dashboardEntrySourceDistribution', 'Entry-source totals unavailable for this account or audit.');
+    else {
+      refreshFailed = true;
+      if (!options.preserveOnFailure) setText('dashboardEntrySourceDistribution', 'Entry-source totals unavailable for this account or audit.');
+    }
+    return !refreshFailed;
   }
 
   function resetDashboardStageOneLoading() {
@@ -4953,8 +5026,11 @@
 
   async function loadDashboard(options = {}) {
     const force = options.force === true;
-    if (state.dashboardLoadPromise && !force) return state.dashboardLoadPromise;
-    if (!force && state.dashboardLoaded && Date.now() - state.dashboardLastLoadedAt < 1500) return null;
+    const scopeBaseKey = dashboardViewScopeBaseKey();
+    const scopeKey = dashboardViewScopeKey();
+    const preserveOnFailure = state.dashboardLoaded && state.dashboardLoadedScopeKey === scopeKey;
+    if (state.dashboardLoadPromise && !force && state.dashboardLoadScopeKey === scopeKey) return state.dashboardLoadPromise;
+    if (!force && preserveOnFailure && Date.now() - state.dashboardLastLoadedAt < 300000) return null;
     clearTimeout(state.dashboardRefreshTimer);
     state.dashboardRefreshTimer = null;
     if (state.dashboardAbortController) state.dashboardAbortController.abort();
@@ -4965,11 +5041,15 @@
     const topBinsController = new AbortController();
     state.dashboardAbortController = controller;
     state.dashboardTopBinsAbortController = topBinsController;
+    state.dashboardLoadScopeKey = scopeKey;
     let dashboardSucceeded = false;
     setDashboardRefreshState(true);
     updateDashboardScopeSummary();
-    if (typeof resetDashboardStageOneLoading === 'function') resetDashboardStageOneLoading();
-    if (!state.dashboardLoaded) setDashboardLoading(true);
+    if (!preserveOnFailure) {
+      state.dashboardStats = {};
+      if (typeof resetDashboardStageOneLoading === 'function') resetDashboardStageOneLoading();
+      setDashboardLoading(true);
+    }
     state.dashboardLoadPromise = (async () => {
       try {
         const query = dashboardQueryString({ forceRefresh: force });
@@ -5001,8 +5081,10 @@
             return null;
           });
         const data = await api(`/api/scans/dashboard${query ? `?${query}` : ''}`, { signal: controller.signal });
-        if (state.dashboardLoadRequestId !== requestId) return null;
-        if (data.success === false || !data.stats || typeof data.stats !== 'object') {
+        if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
+        const hasCoreStats = data.stats && ['totalUniqueScannedParts', 'totalScanRecords', 'totalScannedQuantity', 'systemStockValue', 'actualStockValueDLC']
+          .some((key) => Object.prototype.hasOwnProperty.call(data.stats, key));
+        if (data.success !== true || !data.stats || typeof data.stats !== 'object' || !hasCoreStats) {
           throw new Error(data.message || 'Dashboard response is missing summary data.');
         }
         if (data.activeAudit && data.activeAudit.dealerCode) {
@@ -5010,7 +5092,7 @@
           updateActiveAuditUi();
         }
         updateDashboardScopeSummary();
-        const stats = data.stats || {};
+        const stats = { ...(preserveOnFailure ? state.dashboardStats || {} : {}), ...data.stats };
         state.dashboardStats = stats;
         updateDashboardCards(stats);
         try {
@@ -5031,9 +5113,12 @@
               }
             }
           }
-          if (state.dashboardLoadRequestId !== requestId) return null;
-          const rows = renderScanStream(Array.isArray(recent) ? recent : [], { skipActiveAuditFilter: true });
-          renderDashboardTopBins(rows);
+          if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
+          const hasFreshRecent = Array.isArray(recent) && (recent.length > 0 || !preserveOnFailure || Number(stats.totalScanRecords || 0) === 0);
+          const rows = hasFreshRecent
+            ? renderScanStream(recent, { skipActiveAuditFilter: true })
+            : state.scanStreamRecords || [];
+          if (hasFreshRecent) renderDashboardTopBins(rows);
           topBinsPromise.then((liveData) => {
             if (state.dashboardLoadRequestId !== requestId || topBinsController.signal.aborted) return;
             const liveRows = liveData && (liveData.records || liveData.scans);
@@ -5063,16 +5148,27 @@
             renderScanStream([]);
           }
         }
-        if (state.dashboardLoadRequestId !== requestId) return null;
-        if (typeof loadDashboardStageOneDetails === 'function') await loadDashboardStageOneDetails(requestId, controller);
-        if (state.dashboardLoadRequestId !== requestId) return null;
+        if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
+        let detailsSucceeded = true;
+        if (typeof loadDashboardStageOneDetails === 'function') {
+          detailsSucceeded = await loadDashboardStageOneDetails(requestId, controller, { preserveOnFailure });
+        }
+        if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
         state.dashboardLoaded = true;
+        state.dashboardLoadedScopeKey = dashboardViewScopeKey();
         state.dashboardLastLoadedAt = Date.now();
         dashboardSucceeded = true;
+        updateDashboardRefreshMeta(detailsSucceeded ? '' : (preserveOnFailure ? 'Some details did not refresh; showing saved values.' : 'Some dashboard details could not be refreshed.'));
         return data;
       } catch (error) {
         if (controller.signal.aborted || state.dashboardLoadRequestId !== requestId) return null;
         if (error && error.name === 'AbortError') return null;
+        if (preserveOnFailure) {
+          updateDashboardRefreshMeta('Refresh failed; showing last successful data.');
+          console.warn('[DASHBOARD] refresh failed; retaining last successful data', error.message);
+          return null;
+        }
+        updateDashboardRefreshMeta('Dashboard refresh failed.');
         throw error;
       }
     })();
@@ -5084,6 +5180,7 @@
       if (state.dashboardLoadRequestId === requestId) {
         state.dashboardLoadPromise = null;
         state.dashboardAbortController = null;
+        state.dashboardLoadScopeKey = '';
         if (!dashboardSucceeded && state.dashboardTopBinsAbortController === topBinsController) {
           state.dashboardTopBinsAbortController = null;
         }
@@ -7516,14 +7613,13 @@
     state.dashboardRefreshTimer = setTimeout(() => {
       state.dashboardRefreshTimer = null;
       if (!$('#dashboard')?.classList.contains('active')) {
-        state.dashboardLoaded = false;
         return;
       }
       const remaining = 300000 - (Date.now() - state.dashboardLastLoadedAt);
       if (state.dashboardLoaded && remaining > 0) {
         state.dashboardRefreshTimer = setTimeout(() => {
           state.dashboardRefreshTimer = null;
-          if ($('#dashboard')?.classList.contains('active')) loadDashboard().catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
+          if (!document.hidden && $('#dashboard')?.classList.contains('active')) loadDashboard().catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
         }, remaining);
         return;
       }
@@ -13294,9 +13390,22 @@
 
   function startDashboardFallbackRefresh() {
     if (state.dashboardFallbackTimer) clearInterval(state.dashboardFallbackTimer);
+    if (!state.dashboardVisibilityListenerAttached) {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !$('#dashboard')?.classList.contains('active')) return;
+        const stale = !state.dashboardLoaded
+          || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()
+          || Date.now() - state.dashboardLastLoadedAt >= 300000;
+        if (stale) loadDashboard().catch((error) => console.warn('[DASHBOARD] visibility refresh failed', error.message));
+      });
+      state.dashboardVisibilityListenerAttached = true;
+    }
     state.dashboardFallbackTimer = setInterval(() => {
       if (!document.hidden && $('#dashboard')?.classList.contains('active')) {
-        loadDashboard().catch((error) => console.warn('[DASHBOARD] scheduled refresh failed', error));
+        const stale = !state.dashboardLoaded
+          || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()
+          || Date.now() - state.dashboardLastLoadedAt >= 300000;
+        if (stale) loadDashboard().catch((error) => console.warn('[DASHBOARD] scheduled refresh failed', error));
       }
     }, 300000);
   }
@@ -14854,7 +14963,9 @@
     $('#viewTitle').textContent = viewTitle;
     document.title = `DAKSH INVENTORY SYSTEM - ${viewTitle}`;
     updateSystemSubline();
-    if (viewId === 'dashboard' && !state.dashboardLoaded) {
+    if (viewId === 'dashboard' && (!state.dashboardLoaded
+      || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()
+      || Date.now() - state.dashboardLastLoadedAt >= 300000)) {
       loadDashboard().catch((error) => toast(error.message, 'error'));
     } else if (viewId !== 'dashboard') {
       document.body.classList.remove('app-booting');
@@ -15045,7 +15156,7 @@
     window.DAKSH_NAV?.registerPending?.($('#barcodeScanForm'), () => state.barcodeAutoSaving || state.barcodeCaptureQueue.length > 0);
     window.DAKSH_NAV?.registerSave('binTransferForm', () => submitUnifiedBinTransfer());
     window.DAKSH_NAV?.registerSave('binTransferPartsRows', () => submitUnifiedBinTransfer());
-    $('#clearCacheReloadBtn')?.addEventListener('click', () => clearCacheAndReload().catch((error) => toast(error.message, 'error')));
+    $('#clearCacheReloadBtn')?.addEventListener('click', () => clearDashboardCacheAndReload().catch((error) => toast(error.message, 'error')));
     $('#userMenuButton')?.addEventListener('click', (event) => {
       event.stopPropagation();
       setUserMenuOpen($('#userDropdown')?.hidden !== false);
@@ -15814,6 +15925,8 @@
     });
     $('#dashboardDateRange')?.addEventListener('change', () => {
       updateDashboardScopeSummary();
+      invalidateDashboardScope();
+      if ($('#dashboard')?.classList.contains('active')) loadDashboard().catch((error) => toast(error.message, 'error'));
     });
     $('#dashboardViewBins')?.addEventListener('click', () => openView('reports'));
     $('#dashboardAnalysisQuantity')?.addEventListener('click', () => { dashboardAnalysisMode = 'quantity'; renderDashboardAnalysis(); });
@@ -15852,6 +15965,7 @@
           state.dealerSwitching = true;
           const switchVersion = dealerContextVersion;
           state.dashboardDealerCode = cleanDealerCode(select.value || '');
+          invalidateDashboardScope();
           ['#dashboardDealerSelect', '#dashboardAuditDealerSelect'].forEach((selector) => {
             const dashboardSelect = $(selector);
             if (dashboardSelect && dashboardSelect !== select && state.dashboardDealerCode) {
@@ -15867,8 +15981,9 @@
           if (state.dashboardDealerCode) jobs.push(loadActiveAudit({ dealerCode: state.dashboardDealerCode, silent: true, allowMissing: true }));
           if ($('#reports')?.classList.contains('active') && isProductGroupSummaryReport()) jobs.push(loadReport({ forceRefresh: true }));
           if ($('#scan')?.classList.contains('active')) jobs.push(loadScanHistory());
-          Promise.all(jobs).then(() => {
+          Promise.all(jobs).then(async () => {
             if (switchVersion === dealerContextVersion) state.dealerSwitching = false;
+            if ($('#dashboard')?.classList.contains('active')) await loadDashboard().catch((error) => toast(error.message, 'error'));
           }).catch((error) => {
             toast(error.message, 'error');
           });

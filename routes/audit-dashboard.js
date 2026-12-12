@@ -5,6 +5,7 @@
  */
 
 const express = require('express');
+const { createHash } = require('crypto');
 const auth = require('./auth');
 const UnifiedCalculationEngine = require('../services/UnifiedCalculationEngine');
 const Inventory = require('../models/Inventory');
@@ -26,7 +27,19 @@ const router = express.Router();
  */
 router.get('/audit-dashboard/unified', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedDashboard(res, req.query, async (filters) => {
+    const user = req.user || {};
+    const viewer = {
+      userId: String(user.id || user._id || user.username || ''),
+      role: auth.normalizeRole(user.role, ''),
+      dealerAccess: Array.isArray(user.dealerAccess) ? user.dealerAccess.map((code) => String(code).toUpperCase()).sort() : [],
+      permissions: user.permissions || user.effectiveAccess || {}
+    };
+    const cacheQuery = {
+      ...req.query,
+      _viewer: createHash('sha256').update(JSON.stringify(viewer)).digest('hex'),
+      _cacheUserTag: `dashboard-user:${viewer.userId}`
+    };
+    return await sendCachedDashboard(res, cacheQuery, async (filters) => {
       const limit = Math.min(Number(filters.limit || 20), 100);
 
       // Get all stats in parallel
@@ -250,7 +263,8 @@ router.get('/audit-dashboard/alerts/:type', auth.requireAuth, async (req, res) =
  */
 async function sendCachedDashboard(res, query, builder) {
   const result = await getCachedResponse('audit-dashboard', query, builder, {
-    ttl: 30 // Cache for 30 seconds
+    ttlMs: 300_000,
+    tags: query?._cacheUserTag ? [query._cacheUserTag] : []
   });
   applyCacheHeaders(res, result);
   return res.json(result.data);

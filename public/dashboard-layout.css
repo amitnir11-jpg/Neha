@@ -93,6 +93,9 @@ body:has(#dashboard.daksh-dashboard-v2.view.active) #dashboard.daksh-dashboard-v
 #dashboard.daksh-dashboard-v2 .dashboard-refresh-button { gap: 8px !important; border-color: #1778e6 !important; background: linear-gradient(180deg, #2688f6, #086de1) !important; color: #fff !important; cursor: pointer !important; box-shadow: 0 4px 9px rgba(17,121,236,.2) !important; }
 #dashboard.daksh-dashboard-v2 .dashboard-refresh-button:disabled { cursor: wait !important; opacity: .7 !important; }
 #dashboard.daksh-dashboard-v2 .dashboard-refresh-button.is-refreshing svg { animation: dashboard-spin .75s linear infinite; }
+#dashboard.daksh-dashboard-v2 .dashboard-refresh-meta { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 116px; color: #53647e; font-size: 10px; line-height: 1.2; white-space: nowrap; }
+#dashboard.daksh-dashboard-v2 #dashboardRefreshMessage { color: #b42318; font-size: 10px; white-space: normal; }
+#dashboard.daksh-dashboard-v2 #dashboardRefreshMessage:empty { display: none; }
 @keyframes dashboard-spin { to { transform: rotate(360deg); } }
 #dashboard.daksh-dashboard-v2 .dashboard-page-status { display: grid !important; grid-template-columns: 10px auto !important; column-gap: 8px !important; min-width: 192px !important; padding-top: 3px !important; padding-bottom: 3px !important; border-color: #bce9cd !important; background: #effcf4 !important; color: #07833e !important; }
 #dashboard.daksh-dashboard-v2 .dashboard-page-status > i { grid-row: 1 / 3 !important; align-self: start !important; width: 10px !important; height: 10px !important; margin-top: 3px !important; border-radius: 50% !important; background: var(--dash-green) !important; box-shadow: 0 0 0 3px rgba(24,174,100,.1) !important; }

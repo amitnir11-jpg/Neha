@@ -20,6 +20,8 @@ function dashboardHarness(stalledPath) {
     setTimeout: (callback, delay) => { timers.set(++nextTimer, { callback, delay }); return nextTimer; },
     clearTimeout: id => timers.delete(id),
     dashboardQueryString: () => 'dealerCode=11688&range=audit',
+    updateDashboardRefreshMeta: message => { context.refreshMessage = message; },
+    loadDashboardStageOneDetails: async () => true,
     setDashboardRefreshState: value => { context.refreshing = value; },
     setDashboardLoading: value => { context.loading = value; },
     updateDashboardScopeSummary: () => {}, updateActiveAuditUi: () => {},
@@ -39,6 +41,9 @@ function dashboardHarness(stalledPath) {
       return { ok: true, json: async () => ({ success: true, stats: { totalScannedQuantity: 7 }, recent: [{ qty: 7 }] }) };
     }
   };
+  context.window = { DAKSH_NAV: null, location: { origin: 'https://dashboard.test' } };
+  context.dashboardViewScopeBaseKey = () => context.dashboardQueryString();
+  context.dashboardViewScopeKey = () => context.dashboardQueryString();
   vm.createContext(context);
   const apiStart = source.indexOf('  const pendingStatusRequests = new Map();');
   vm.runInContext(source.slice(apiStart, source.indexOf('  function sanitizeDownloadFileName', apiStart)), context);
@@ -51,13 +56,14 @@ test('a stalled dashboard summary times out, releases Refreshing and preserves e
   const { context, timers, rendered } = dashboardHarness('/api/scans/dashboard');
   const previous = { totalScannedQuantity: 12 };
   context.state.dashboardStats = previous;
+  context.state.dashboardLoaded = true;
+  context.state.dashboardLoadedScopeKey = context.dashboardViewScopeKey();
   const request = context.loadDashboard();
-  const rejected = assert.rejects(request, /Server response delayed/);
   await new Promise(setImmediate);
   assert.equal(context.refreshing, true);
   assert.ok(timers.size > 0, 'dashboard summary must have a timeout');
   for (const { callback } of [...timers.values()]) callback();
-  await rejected;
+  await request;
   assert.equal(context.refreshing, false);
   assert.equal(context.loading, false);
   assert.equal(context.state.dashboardStats, previous);

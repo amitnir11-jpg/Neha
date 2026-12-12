@@ -27,7 +27,7 @@
   <link rel="stylesheet" href="/css/select-system.css?v=20261002-bin-select-all-v1">
   <link rel="stylesheet" href="/horizontal-shell.css?v=20261102-compact-dashboard-v1">
   <link rel="stylesheet" href="/css/app-controls.css?v=20260908-enterprise-controls-v2">
-  <link rel="stylesheet" href="/dashboard-layout.css?v=20261121-reference-layout-v2">
+  <link rel="stylesheet" href="/dashboard-layout.css?v=2.0.140-dashboard-cache-v1">
   <link rel="stylesheet" href="/compact-layout.css?v=20260921-global-density-v2">
   <link rel="stylesheet" href="/barcode-workspace.css?v=20261109-part-field-width-v2">
   <link rel="stylesheet" href="/excel-stock-upload.css?v=20261019-review-v1">
@@ -189,6 +189,7 @@
             </label>
             <span id="dashboardScopeSummary" class="dashboard-scope-summary" role="status">Select a dealer</span>
             <button id="dashboardRefreshButton" class="dashboard-refresh-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg><span id="dashboardRefreshLabel">Refresh</span></button>
+            <span class="dashboard-refresh-meta"><span>Auto refresh: 5 min</span><span id="dashboardLastRefreshed">Last refreshed: —</span><small id="dashboardRefreshMessage" role="status" aria-live="polite"></small></span>
             <span id="dashboardPageStatus" class="dashboard-page-status is-checking"><i aria-hidden="true"></i><span id="dashboardPageStatusText">Checking system</span><small>Last Sync: <b id="homeLastSync">Not synced</b></small></span>
           </div>
         </header>
@@ -1797,7 +1798,7 @@
 
   <script src="/config.js"></script>
   <script src="/js/scan-parser.js?v=20261104-paste-autosave-validator-v2"></script>
-  <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
+  <script src="/js/runtime.js?v=2.0.140-dashboard-cache-v1"></script>
   <script src="/socket.io/socket.io.js"></script>
   <link rel="stylesheet" href="/sku-bin-picker.css?v=20261008-sku-v10">
   <script src="/js/sku-bin-picker.js?v=20261008-sku-v10"></script>
@@ -1808,7 +1809,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=2.0.129-session-scope"></script>
+  <script src="/ui.js?v=2.0.140-dashboard-cache-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

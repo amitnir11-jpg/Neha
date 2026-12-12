@@ -1,6 +1,6 @@
 const express = require('express');
 const ExcelJS = require('exceljs');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash } = require('crypto');
 const Inventory = require('../models/Inventory');
 const DealerStock = require('../models/DealerStock');
 const Bin = require('../models/Bin');
@@ -52,7 +52,7 @@ const {
   remainingQtyValue,
   upiCodeValue
 } = require('../utils/inventoryMovementState');
-const { applyCacheHeaders, getCachedResponse, invalidateCache } = require('../utils/safeCache');
+const { applyCacheHeaders, clearCache, getCachedResponse, invalidateCache } = require('../utils/safeCache');
 const {
   MASTER_PRICE_SOURCE,
   MISSING_PART_MASTER_PRICE_MESSAGE,
@@ -5373,14 +5373,65 @@ router.get('/dashboard/product-group-summary/export', auth.requireAuth, async (r
   }
 });
 
+function dashboardCacheViewer(req = {}) {
+  const user = req.user || {};
+  const permissionScope = {
+    userId: clean(user.id || user._id || user.username || ''),
+    role: auth.normalizeRole(user.role, ''),
+    dealerAccess: Array.isArray(user.dealerAccess) ? user.dealerAccess.map(upper).sort() : [],
+    permissions: user.permissions || user.effectiveAccess || {}
+  };
+  return createHash('sha256').update(JSON.stringify(permissionScope)).digest('hex');
+}
+
+function dashboardCacheUserTag(req = {}) {
+  const user = req.user || {};
+  return `dashboard-user:${clean(user.id || user._id || user.username || 'unknown')}`;
+}
+
+function dashboardCacheQuery(req = {}, view = 'dashboard', resolved = {}) {
+  const filter = resolved.filter || {};
+  return {
+    ...req.query,
+    view,
+    dealerCode: filter.dealerCode || req.query?.dealerCode || '',
+    auditId: filter.auditId || req.query?.auditId || '',
+    range: resolved.range || req.query?.range || 'audit',
+    _viewer: dashboardCacheViewer(req)
+  };
+}
+
+router.post('/cache/clear', auth.requireAuth, async (req, res) => {
+  try {
+    const { filter } = await activeDashboardScope({ ...req.query, ...req.body });
+    const scope = {
+      dealerCode: filter.dealerCode === '__NO_DEALER_SELECTED__' ? '' : filter.dealerCode
+    };
+    clearCache({
+      namespaces: [
+        'dashboard', 'audit-dashboard', 'report-data', 'partwise-inventory-audit',
+        'category-wise-variance-summary', 'stock-summary', 'parts-inventory-refresh',
+        'report-download', 'reconciliation-report', 'movement-analysis-report',
+        'reconciliation-download', 'movement-analysis-download'
+      ],
+      scope,
+      clearInFlight: true
+    });
+    return res.json({ success: true, cleared: ['dashboard', 'reports'], scope });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
 router.get('/dashboard/product-group-summary', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'product-group-summary' }, async (normalizedQuery) => {
-      const { filter } = await activeDashboardScope(normalizedQuery);
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'product-group-summary', resolved), async (normalizedQuery) => {
+      const { filter } = resolved;
       const rows = await dashboardProductGroupSummary({ limit: 100, q: normalizedQuery.q || '', filter });
       const reconciliation = filter.dealerCode && filter.dealerCode !== '__NO_DEALER_SELECTED__' ? await require('./report').validateValuationReports(filter) : null;
       return { success: true, rows, reconciliation };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     return res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
   }
@@ -5434,8 +5485,9 @@ router.get('/dashboard/product-group-summary/details', auth.requireAuth, async (
 
 router.get('/dashboard', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'dashboard' }, async (normalizedQuery) => {
-      const { filter, reportQuery, range, activeAudit } = await activeDashboardScope(normalizedQuery);
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'dashboard', resolved), async () => {
+      const { filter, range, activeAudit } = resolved;
       const [stats, recent] = await Promise.all([
       dashboardStats(filter),
       dashboardRecentRows(filter, 20)
@@ -5453,7 +5505,7 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
       reconciliation: null,
       recent
     };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
   }
@@ -5461,12 +5513,13 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
 
 router.get('/recent', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'recent' }, async (normalizedQuery) => {
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'recent', resolved), async (normalizedQuery) => {
       const limit = Math.min(Number(normalizedQuery.limit || 10), 100);
-      const { filter } = await activeDashboardScope(normalizedQuery);
+      const { filter } = resolved;
       const scans = await dashboardRecentRows(filter, limit);
       return { success: true, records: scans, scans };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -5474,16 +5527,17 @@ router.get('/recent', auth.requireAuth, async (req, res) => {
 
 router.get('/live', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'live' }, async (normalizedQuery) => {
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'live', resolved), async (normalizedQuery) => {
       const limit = Math.min(Number(normalizedQuery.limit || 50), 200);
-      const { filter } = await activeDashboardScope(normalizedQuery);
+      const { filter } = resolved;
       const records = await Inventory.find(applyTestScanMode({ ...filter }, normalizedQuery.testScanMode || 'real'))
         .sort({ timestamp: -1, createdAt: -1 })
         .limit(limit)
         .lean();
       const masterLookup = await masterLookupForScans(records);
       return { success: true, records: records.map((record) => publicScanWithMaster(record, masterLookup)) };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
