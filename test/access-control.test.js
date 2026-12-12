@@ -147,6 +147,10 @@ test('mobile bin selection uses scan access while bin creation requires its own 
     { resourceId: 'function:scan-manual-entry', action: 'view' });
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/set-bin', method: 'POST', query: {} }),
     { resourceId: 'function:scan-barcode', action: 'view' });
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/resolve-bin', method: 'POST', query: {}, body: { source: 'scanner' } }),
+    { resourceId: 'function:scan-barcode', action: 'view' });
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/resolve-bin', method: 'POST', query: {}, body: { source: 'manual' } }),
+    { resourceId: 'function:scan-manual-entry', action: 'view' });
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/create-bin', method: 'POST', query: {} }),
     { resourceId: 'function:scan-bin-create', action: 'create' });
   assert.equal(control.effectivePermissions(policy, user, 'function:scan-barcode').view, true);

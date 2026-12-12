@@ -47,6 +47,11 @@ function inDatabaseTransaction() {
   return Boolean(transactionContext.getStore());
 }
 
+function retryableTransactionError(error) {
+  return error?.code === 'P2034'
+    || /transaction failed due to a write conflict or a deadlock/i.test(String(error?.message || ''));
+}
+
 async function withDatabaseTransaction(work, options = {}) {
   if (inDatabaseTransaction()) return work(getPrismaClient());
   const attempts = options.attempts || 5;
@@ -64,8 +69,8 @@ async function withDatabaseTransaction(work, options = {}) {
     } catch (error) {
       // Retry the entire read/modify/write against a fresh serializable snapshot.
       // The callback must contain database work only, never external side effects.
-      if (error.code !== 'P2034' || attempt === attempts - 1) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+      if (!retryableTransactionError(error) || attempt === attempts - 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(250, 25 * (attempt + 1))));
     }
   }
 }
@@ -158,6 +163,7 @@ module.exports = {
   isDatabaseReady,
   databaseHealthDetails,
   databaseUrlSource,
+  retryableTransactionError,
   acceptedDatabaseEnvVars,
   maskDatabaseUrl
 };

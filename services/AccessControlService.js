@@ -119,7 +119,7 @@ function requestRequirement(req) {
     String(req.body?.captureMode || '').toUpperCase() === 'SNAPSHOT' ? 'scan-save-manual' : 'scan-barcode',
     'create'
    );
-   if (base === '/api/scans' && ['/validate-bin','/set-bin'].includes(path)) {
+   if (base === '/api/scans' && ['/validate-bin','/set-bin','/resolve-bin'].includes(path)) {
     const source = req.query?.source || req.body?.source;
     return requirement(source === 'manual' ? 'scan-manual-entry' : 'scan-barcode', 'view');
    }

@@ -78,6 +78,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   String _userName = '';
   String _role = '';
   String _activeAuditId = '';
+  String _validatedBin = '';
+  DateTime? _validatedBinAt;
+  Future<void>? _binResolveFuture;
+  String _binResolveTarget = '';
   String _currentlyVisibleCode = '';
   DateTime _lastHealthCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastDiscoveryAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -171,7 +175,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         _setStatus('Network changed - finding Daksh server...', Colors.blue);
         unawaited(_reconnectToServer());
       } else {
-        _setStatus('Offline mode - scans stay safely on this phone', Colors.orange);
+        _setStatus(
+            'Offline mode - scans stay safely on this phone', Colors.orange);
       }
     });
     _foregroundSyncTimer = Timer.periodic(_backgroundSyncInterval, (_) {
@@ -227,7 +232,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 
   Future<void> _sendAuthHeartbeat() async {
-    if (_authHeartbeatInFlight || !_online || !_serverConnected || !_appResumed) return;
+    if (_authHeartbeatInFlight || !_online || !_serverConnected || !_appResumed)
+      return;
     _authHeartbeatInFlight = true;
     try {
       final response = await ApiClient(_settings).authHeartbeat();
@@ -257,9 +263,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
   void _scheduleAuthHeartbeat() {
     _authHeartbeatTimer?.cancel();
-    _authHeartbeatTimer = Timer.periodic(
-        Duration(seconds: _authHeartbeatIntervalSeconds), (_) {
-      if (!_appResumed || !_online || !_serverConnected || !_authMonitoringEnabled) return;
+    _authHeartbeatTimer =
+        Timer.periodic(Duration(seconds: _authHeartbeatIntervalSeconds), (_) {
+      if (!_appResumed ||
+          !_online ||
+          !_serverConnected ||
+          !_authMonitoringEnabled) return;
       unawaited(_sendAuthHeartbeat());
     });
   }
@@ -724,6 +733,16 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     }
     if (_requiresBinBeforeScan && _upper(_defaultBinController.text).isEmpty) {
       _setStatus('Enter bin location before scanning', Colors.red);
+      return;
+    }
+    final binCacheValid = _validatedBin == _upper(_defaultBinController.text) &&
+        _validatedBinAt != null &&
+        (!_online ||
+            DateTime.now().difference(_validatedBinAt!) <
+                const Duration(minutes: 5));
+    if (_scanType == 'INWARD' && !binCacheValid) {
+      _setStatus(
+          'Press Enter to validate and activate this bin', Colors.orange);
       return;
     }
     final decoded = capture.barcodes
@@ -1297,6 +1316,58 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     );
   }
 
+  Future<void> _resolveInwardBin(String value) {
+    final bin = _upper(value);
+    if (bin.isEmpty || _dealerCode.isEmpty) {
+      _setStatus('Enter a bin location and select a dealer', Colors.red);
+      return Future<void>.value();
+    }
+    if (_validatedBin == bin &&
+        _validatedBinAt != null &&
+        DateTime.now().difference(_validatedBinAt!) <
+            const Duration(minutes: 5)) {
+      return Future<void>.value();
+    }
+    if (_binResolveFuture != null && _binResolveTarget == bin)
+      return _binResolveFuture!;
+    _binResolveTarget = bin;
+    final future = _resolveInwardBinRequest(bin);
+    _binResolveFuture = future;
+    return future.whenComplete(() {
+      if (identical(_binResolveFuture, future)) {
+        _binResolveFuture = null;
+        _binResolveTarget = '';
+      }
+    });
+  }
+
+  Future<void> _resolveInwardBinRequest(String bin) async {
+    if (!_online || _dealerCode.isEmpty) {
+      _setStatus('Connect to the server to validate this bin', Colors.red);
+      return;
+    }
+    final dealer = _dealerCode;
+    final audit = _activeAuditId;
+    _setStatus('Validating bin location...', Colors.blue);
+    try {
+      final result = await ApiClient(_settings).resolveInwardBin(
+          dealerCode: dealer, auditId: audit, binLocation: bin);
+      if (!mounted ||
+          dealer != _dealerCode ||
+          audit != _activeAuditId ||
+          bin != _upper(_defaultBinController.text)) return;
+      _validatedBin = bin;
+      _validatedBinAt = DateTime.now();
+      _setStatus('${result['message'] ?? 'Bin $bin Active – Ready for Scan'}',
+          Colors.green);
+    } catch (error) {
+      if (!mounted || bin != _upper(_defaultBinController.text)) return;
+      _validatedBin = '';
+      _validatedBinAt = null;
+      _setStatus('$error', Colors.red);
+    }
+  }
+
   void _setStatus(String text, Color color) {
     if (!mounted) return;
     setState(() {
@@ -1404,7 +1475,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     try {
       await ApiClient(_settings).logout();
     } catch (error) {
-      debugPrint('Server logout could not be recorded; inactivity recovery remains enabled: $error');
+      debugPrint(
+          'Server logout could not be recorded; inactivity recovery remains enabled: $error');
     }
     await _settings.clearSession();
     if (mounted) widget.onLogout();
@@ -1541,23 +1613,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                               TextSelection.collapsed(offset: upper.length));
                     }
                     _binCreateTimer?.cancel();
-                    if (_scanType == 'INWARD' && upper.trim().isNotEmpty) {
-                      _binCreateTimer =
-                          Timer(const Duration(milliseconds: 450), () async {
-                        if (!_online || _dealerCode.isEmpty) return;
-                        try {
-                          await ApiClient(_settings).createInwardBin(
-                            dealerCode: _dealerCode,
-                            auditId: _activeAuditId,
-                            binLocation: upper,
-                          );
-                          if (mounted) {
-                            _setStatus('Bin $upper ready', Colors.green);
-                          }
-                        } catch (_) {}
-                      });
+                    if (_validatedBin != upper.trim()) {
+                      _validatedBin = '';
+                      _validatedBinAt = null;
                     }
                   },
+                  onSubmitted: (value) => _resolveInwardBin(value),
                 ),
               ),
               Container(

@@ -149,8 +149,8 @@ const PORT = Number(process.env.PORT || process.env.APP_PORT || 3000);
 const HOST = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 const RELEASE_BUILD = require('./utils/buildInfo').readBuildInfo();
 const APP_VERSION = RELEASE_BUILD.appVersion || RELEASE_BUILD.version;
-const WEB_SCANNER_BUILD = '20261212-scan-fast-v1';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.37';
+const WEB_SCANNER_BUILD = '20261212-bin-resolve-v1';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.38';
 const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const DEFAULT_ADMIN_PIN = String(process.env.DEFAULT_ADMIN_PIN ?? '1234').trim();
@@ -751,6 +751,17 @@ app.use('/api/auth', (error, req, res, next) => {
   applicationInitializationState.status = 'failed';
   databaseStartupState.status = 'retrying';
   console.error('Authentication database connection failed:', error.message);
+  scheduleDatabaseInitialization(DATABASE_INIT_RETRY_MS);
+  res.setHeader('Retry-After', '15');
+  return res.status(503).json({ success: false, message: DATABASE_UNAVAILABLE_MESSAGE });
+});
+
+app.use('/api', (error, req, res, next) => {
+  if (!isDatabaseConnectionError(error)) return next(error);
+  markDatabaseUnavailable(error);
+  applicationInitializationState.status = 'failed';
+  databaseStartupState.status = 'retrying';
+  console.error('API database connection failed:', error.message);
   scheduleDatabaseInitialization(DATABASE_INIT_RETRY_MS);
   res.setHeader('Retry-After', '15');
   return res.status(503).json({ success: false, message: DATABASE_UNAVAILABLE_MESSAGE });

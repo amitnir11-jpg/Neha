@@ -153,12 +153,16 @@
     scanRefreshInFlight: false,
     scanRefreshQueued: false,
     scanBinValidationRequests: new Map(),
+    barcodeBinValidationError: '',
+    barcodeBinValidationPending: false,
+    barcodeBinValidationPendingKey: '',
     deviceRefreshTimer: null,
     lastRealtimeAt: 0,
     dashboardFallbackBusy: false,
     recentRealtimeScanIds: new Set(),
     dealerStockUploadId: '',
     dashboardProductGroupRows: [],
+    dashboardProductGroupCache: new Map(),
     dashboardProductGroupLoadPromise: null,
     dashboardProductGroupLoadRequestId: 0,
     dashboardProductGroupAbortController: null,
@@ -913,6 +917,7 @@
     await api('/api/scans/cache/clear', { method: 'POST', body: { dealerCode, auditId } });
     invalidateDashboardScope();
     state.reportCache.clear();
+    state.dashboardProductGroupCache.clear();
     await clearCacheAndReload();
   }
 
@@ -1065,9 +1070,8 @@
       && /^\/api\/(?:health|devices|scans\/history|sync\/status)(?:\?|$)/.test(path);
     const dashboardRead = (options.method || 'GET').toUpperCase() === 'GET'
       && /^\/api\/scans\/(?:dashboard(?:\/product-group-summary(?:\/details)?)?|live|recent)(?:\?|$)/.test(path);
-    const binValidationRead = (options.method || 'GET').toUpperCase() === 'GET'
-      && /^\/api\/scans\/validate-bin(?:\?|$)/.test(path);
-    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : binValidationRead ? 12000 : 0, ...fetchOptions } = options;
+    const binValidationRequest = /^\/api\/scans\/(?:validate-bin|resolve-bin)(?:\?|$)/.test(path);
+    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : binValidationRequest ? 8000 : 0, ...fetchOptions } = options;
     const headers = fetchOptions.headers ? { ...fetchOptions.headers } : {};
     const requestBody = fetchOptions.body ? withActiveDealerBody(fetchOptions.body, path) : fetchOptions.body;
     const requestPath = apiUrl(withActiveDealerQuery(path, requestBody));
@@ -1744,6 +1748,10 @@
     state.dashboardLastLoadedAt = 0;
     state.dashboardLoadPromise = null;
     state.dashboardAbortController = null;
+    state.dashboardProductGroupCache.clear();
+    state.dashboardProductGroupRows = [];
+    state.dashboardProductGroupLoadedAt = 0;
+    state.dashboardProductGroupScopeKey = '';
     if (clearReportCache) state.reportCache.clear();
   }
 
@@ -3270,6 +3278,8 @@
   function markReportsStale(reason = 'scan update', options = {}) {
     localStorage.removeItem('dakshReportPreviewCache');
     state.reportCache.clear();
+    state.dashboardProductGroupCache.clear();
+    state.dashboardProductGroupLoadedAt = 0;
     if (!state.reportHasRun || !activeReportType()) return;
     clearTimeout(state.reportRealtimeTimer);
     const message = $('#reportMessage');
@@ -4660,11 +4670,20 @@
 
   async function loadDashboardProductGroupSummary(options = {}) {
     const force = options.force === true;
-    if (state.dashboardProductGroupLoadPromise && !force) return state.dashboardProductGroupLoadPromise;
-    if (!force && state.dashboardProductGroupLoadedAt && Date.now() - state.dashboardProductGroupLoadedAt < 5000) return state.dashboardProductGroupRows;
+    const scopeKey = dashboardViewScopeKey();
+    const cached = state.dashboardProductGroupCache.get(scopeKey);
+    if (!force && cached && Date.now() - cached.savedAt < 300000) {
+      state.dashboardProductGroupRows = cached.rows;
+      state.dashboardProductGroupLoadedAt = cached.savedAt;
+      state.dashboardProductGroupScopeKey = scopeKey;
+      renderProductGroupSummary();
+      return cached.rows;
+    }
+    if (state.dashboardProductGroupLoadPromise && !force && state.dashboardProductGroupLoadScopeKey === scopeKey) return state.dashboardProductGroupLoadPromise;
     if (state.dashboardProductGroupAbortController) state.dashboardProductGroupAbortController.abort();
     const requestId = (state.dashboardProductGroupLoadRequestId || 0) + 1;
     state.dashboardProductGroupLoadRequestId = requestId;
+    state.dashboardProductGroupLoadScopeKey = scopeKey;
     const controller = new AbortController();
     state.dashboardProductGroupAbortController = controller;
     state.dashboardProductGroupLoadPromise = (async () => {
@@ -4672,9 +4691,12 @@
         const signal = options.signal || controller.signal;
         const query = dashboardQueryString({ forceRefresh: force });
         const data = await api(`/api/scans/dashboard/product-group-summary${query ? `?${query}` : ''}`, { signal });
-        if (state.dashboardProductGroupLoadRequestId !== requestId) return state.dashboardProductGroupRows;
+        if (state.dashboardProductGroupLoadRequestId !== requestId || dashboardViewScopeKey() !== scopeKey) return state.dashboardProductGroupRows;
         state.dashboardProductGroupRows = Array.isArray(data.rows) ? data.rows : [];
         state.dashboardProductGroupLoadedAt = Date.now();
+        state.dashboardProductGroupScopeKey = scopeKey;
+        state.dashboardProductGroupCache.set(scopeKey, { rows: state.dashboardProductGroupRows, savedAt: state.dashboardProductGroupLoadedAt });
+        while (state.dashboardProductGroupCache.size > 8) state.dashboardProductGroupCache.delete(state.dashboardProductGroupCache.keys().next().value);
         renderProductGroupSummary();
         return state.dashboardProductGroupRows;
       } catch (error) {
@@ -5145,7 +5167,7 @@
           if (state.dashboardLoadRequestId !== requestId) return null;
           if (error && error.name !== 'AbortError') {
             console.warn('[DASHBOARD] recent stream load failed', error.message);
-            renderScanStream([]);
+            if (!preserveOnFailure) renderScanStream([]);
           }
         }
         if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
@@ -5834,7 +5856,7 @@
     // the part first so we can offer only bins that actually hold that part.
     const manualBinFirst = form.id === 'manualScanForm' && scanType === 'INWARD';
     const manualBinValue = String(binInput?.value || '').trim();
-    const manualBinMissing = manualBinFirst && (!manualBinValue || (scanType === 'INWARD' && state.validatedManualBin !== `${form.elements.dealerCode.value}|${cleanDealerCode(manualBinValue)}`));
+    const manualBinMissing = manualBinFirst && (!manualBinValue || (scanType === 'INWARD' && state.validatedManualBin !== binValidationKey(form.elements.dealerCode.value, manualBinValue, 'manual')));
     const showPartLookupBin = !upiFirstBarcode;
     if (binInput) {
       binInput.required = (form.id === 'manualScanForm' && scanType !== 'VERIFICATION') || (!upiFirstBarcode && needsSourceBinFirst) || (form.id === 'barcodeScanForm' && ['INWARD', 'DAMAGE'].includes(scanType));
@@ -7394,7 +7416,17 @@
   }
 
   function reportCacheKey(url, reportType = activeReportType()) {
-    return `${reportType || ''}|${url}`;
+    const user = state.user || {};
+    const permissionContext = JSON.stringify({
+      userId: String(user.id || user._id || user.username || ''),
+      role: normalizeUiRole(user.role),
+      assignedDealers: (state.assignedDealers || []).map((dealer) => cleanDealerCode(dealer.dealerCode || dealer.code || dealer.id || dealer)).sort(),
+      effectiveAccess: state.effectiveAccess || {}
+    });
+    const parsed = new URL(url, window.location.origin);
+    parsed.searchParams.delete('refresh');
+    parsed.searchParams.delete('_');
+    return `${permissionContext}|${reportType || ''}|${parsed.pathname}?${parsed.searchParams.toString()}`;
   }
 
   function rememberReportCache(key, data) {
@@ -7412,6 +7444,10 @@
   function cachedReport(key) {
     const entry = state.reportCache.get(key);
     if (!entry) return null;
+    if (Date.now() - Number(entry.savedAt || 0) >= 300000) {
+      state.reportCache.delete(key);
+      return null;
+    }
     return entry.data || null;
   }
 
@@ -8847,7 +8883,7 @@
   }
 
   async function loadReport(options = {}) {
-    const useCache = options.useCache === true;
+    const useCache = options.useCache !== false;
     const forceRefresh = options.forceRefresh === true;
     const showLoading = options.showLoading !== false;
     cancelScheduledReportLoad();
@@ -8872,28 +8908,40 @@
       if (state.reportAbortController) state.reportAbortController.abort('new-report-load');
       const reportController = typeof AbortController !== 'undefined' ? new AbortController() : null;
       state.reportAbortController = reportController;
+      const summaryScopeKey = dashboardViewScopeKey();
+      const savedSummary = state.dashboardProductGroupCache.get(summaryScopeKey);
+      const hasSavedSummary = Boolean(savedSummary && (!forceRefresh && Date.now() - savedSummary.savedAt < 300000
+        || state.dashboardProductGroupScopeKey === summaryScopeKey && state.dashboardProductGroupLoadedAt));
+      if (savedSummary && !forceRefresh && Date.now() - savedSummary.savedAt < 300000) {
+        state.dashboardProductGroupRows = savedSummary.rows;
+        state.dashboardProductGroupLoadedAt = savedSummary.savedAt;
+        state.dashboardProductGroupScopeKey = summaryScopeKey;
+        renderProductGroupSummary();
+      }
       state.reportLoading = true;
       state.lastReportType = reportType;
       saveReportState(true);
       setReportProductGroupSummaryVisible(true);
-      state.reportTableRows = [];
-      state.reportTableColumns = [];
-      state.reportTableTotalRows = 0;
-      state.reportTableGrandTotal = null;
-      state.reportTableSummary = null;
-      state.reportTableSections = null;
-      setProductGroupSummaryLoading();
-      $('#reportHead').innerHTML = '';
-      $('#reportRows').innerHTML = '<tr><td class="muted" colspan="12">Loading product group summary...</td></tr>';
-      if ($('#reportTableSearch')) $('#reportTableSearch').value = '';
-      setText('reportCount', 'Loading...');
+      if (!hasSavedSummary) {
+        state.reportTableRows = [];
+        state.reportTableColumns = [];
+        state.reportTableTotalRows = 0;
+        state.reportTableGrandTotal = null;
+        state.reportTableSummary = null;
+        state.reportTableSections = null;
+        setProductGroupSummaryLoading();
+        $('#reportHead').innerHTML = '';
+        $('#reportRows').innerHTML = '<tr><td class="muted" colspan="12">Loading product group summary...</td></tr>';
+        if ($('#reportTableSearch')) $('#reportTableSearch').value = '';
+        setText('reportCount', 'Loading...');
+      }
       $('#reportShow').disabled = true;
       if (showLoading && message) {
         message.className = 'form-message loading';
         message.textContent = 'Loading product group summary...';
       }
       try {
-        const rows = await loadDashboardProductGroupSummary({ force: true, signal: reportController ? reportController.signal : undefined });
+        const rows = await loadDashboardProductGroupSummary({ force: forceRefresh, signal: reportController ? reportController.signal : undefined });
         if (state.reportLoadRequestId !== requestId) return;
         state.reportLoaded = true;
         state.reportHasRun = true;
@@ -8908,7 +8956,7 @@
         if (error.name === 'AbortError') return;
         state.reportLoaded = false;
         state.reportHasRun = false;
-        clearProductGroupSummaryState();
+        if (!hasSavedSummary) clearProductGroupSummaryState();
         if (message) {
           message.className = 'form-message error';
           message.textContent = error.message || 'Product group summary failed';
@@ -13908,18 +13956,17 @@
   }
 
   function ensureScanBinReady(dealerCode, binLocation, scanType = 'INWARD', source = 'barcode') {
-    const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}`;
+    const key = scanBinValidationScopeKey(dealerCode, binLocation, scanType, source);
     const cached = state.scanBinValidationRequests.get(key);
     if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.result);
     if (cached?.promise) return cached.promise;
     const normalizedBin = cleanDealerCode(binLocation);
-    // Bin selection is validation, not creation. Keep the common path on the
-    // lightweight indexed endpoint; users can create new bins from Bin Master.
     const entry = { result: null, expiresAt: 0, promise: null };
-    const request = api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`)
+    const request = api('/api/scans/resolve-bin', { method: 'POST', timeoutMs: 8000,
+      body: { dealerCode, auditId: activeAuditIdForDealer(dealerCode), binLocation: normalizedBin, scanType, source } })
       .then(result => {
         entry.result = result;
-        entry.expiresAt = Date.now() + 60000;
+        entry.expiresAt = Date.now() + 300000;
         return result;
       })
       .catch(error => {
@@ -13932,21 +13979,30 @@
     return request;
   }
 
-  function binValidationKey(dealerCode, binLocation) {
-    return `${cleanDealerCode(dealerCode)}|${cleanDealerCode(binLocation)}`;
+  function scanBinValidationScopeKey(dealerCode, binLocation, scanType = 'INWARD', source = 'barcode') {
+    const user = state.user || {};
+    const identity = clean(user.id || user.username || user.email || user.loginId || '').toLowerCase();
+    const role = normalizeUiRole(user.role);
+    const permission = state.effectiveAccess?.['function:scan-bin-create']?.create === true ? 'create' : 'scan';
+    return `${cleanDealerCode(dealerCode)}|${activeAuditIdForDealer(dealerCode)}|${identity}|${role}|${permission}|${cleanDealerCode(binLocation)}|${scanType}|${source}`;
+  }
+
+  function binValidationKey(dealerCode, binLocation, source = 'barcode') {
+    return scanBinValidationScopeKey(dealerCode, binLocation, 'INWARD', source);
   }
 
   function validateScanBinForForm(form, fieldName, stateName, update) {
     if (!form || form.elements.type.value !== 'INWARD') return Promise.resolve(false);
     const binLocation = cleanDealerCode(form.elements[fieldName].value);
     const dealerCode = cleanDealerCode(form.elements.dealerCode.value);
-    const key = binValidationKey(dealerCode, binLocation);
+    const source = fieldName === 'binLocation' ? 'barcode' : 'manual';
+    const key = binValidationKey(dealerCode, binLocation, source);
     if (!binLocation || !dealerCode) {
       state[stateName] = '';
       update(form);
       return Promise.resolve(false);
     }
-    const pendingKey = `${dealerCode}|${binLocation}|INWARD`;
+    const pendingKey = scanBinValidationScopeKey(dealerCode, binLocation, 'INWARD', source);
     if (state[stateName] === key) {
       update(form);
       return Promise.resolve(true);
@@ -13955,22 +14011,32 @@
       return state[`${stateName}Pending`];
     }
     state[stateName] = '';
+    if (fieldName === 'binLocation') {
+      state.barcodeBinValidationError = '';
+      state.barcodeBinValidationPending = true;
+      state.barcodeBinValidationPendingKey = key;
+    }
     update(form);
-    const request = ensureScanBinReady(dealerCode, binLocation, 'INWARD', fieldName === 'binLocation' ? 'barcode' : 'manual')
+    const request = ensureScanBinReady(dealerCode, binLocation, 'INWARD', source)
       .then(result => {
-        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value) !== key) return false;
+        if (fieldName === 'binLocation') state.barcodeBinValidationError = '';
+        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value, source) !== key) return false;
         state[stateName] = result.valid ? key : '';
         return Boolean(result.valid);
       })
       .catch(error => {
-        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value) === key) {
+        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value, source) === key) {
           state[stateName] = '';
-          if (fieldName === 'binLocation') $('#barcodeBinReady').textContent = error.message;
+          if (fieldName === 'binLocation') state.barcodeBinValidationError = error.message;
           else toast(error.message, 'error');
         }
         return false;
       })
       .finally(() => {
+        if (fieldName === 'binLocation' && state.barcodeBinValidationPendingKey === key) {
+          state.barcodeBinValidationPending = false;
+          state.barcodeBinValidationPendingKey = '';
+        }
         if (state[`${stateName}Pending`] === request) {
           state[`${stateName}Pending`] = null;
           state[`${stateName}PendingKey`] = '';
@@ -14006,7 +14072,7 @@
     form.elements.binLocation.required = !autoOutward;
     form.elements.binLocation.disabled = autoOutward;
     const inward = form.elements.type.value === 'INWARD';
-    const binReady = Boolean(bin) && state.validatedBarcodeBin === `${form.elements.dealerCode.value}|${bin}`;
+    const binReady = Boolean(bin) && state.validatedBarcodeBin === binValidationKey(form.elements.dealerCode.value, bin, 'barcode');
     form.elements.rawScan.disabled = inward && !binReady;
     form.elements.part.disabled = inward ? !binReady : !bin && !autoOutward;
     $$('button[type="submit"], #saveBarcodeManualScan', form).forEach(button => { button.disabled = inward && !binReady; });
@@ -14023,7 +14089,7 @@
     $('#barcodeBinStep')?.classList.toggle('missing', !bin && !autoOutward);
     const status = $('#barcodeBinReady');
     if (status) {
-      status.textContent = autoOutward ? 'Auto-detected from scanned QR / UPI' : bin && (!inward || binReady) ? `Bin ${bin} selected. Ready to scan or enter part.` : (inward && bin ? 'Validating bin location...' : 'Enter bin location first');
+      status.textContent = autoOutward ? 'Auto-detected from scanned QR / UPI' : bin && (!inward || binReady) ? `Bin ${bin} Active – Ready for Scan` : (inward && bin ? state.barcodeBinValidationError || (state.barcodeBinValidationPending ? 'Validating bin location...' : 'Press Enter to activate this bin') : 'Enter bin location first');
       status.classList.toggle('ready', autoOutward || (inward ? binReady : Boolean(bin)));
     }
     setText('barcodeCurrentBin', bin || '—');
@@ -14304,7 +14370,7 @@
       $('[name="binLocation"]', form).value = savedBin;
       const dealerCode = cleanDealerCode(form.elements.dealerCode.value);
       const validatedKey = binValidationKey(dealerCode, savedBin);
-      const cached = state.scanBinValidationRequests.get(`${dealerCode}|${cleanDealerCode(savedBin)}|INWARD`);
+      const cached = state.scanBinValidationRequests.get(scanBinValidationScopeKey(dealerCode, savedBin, 'INWARD', 'barcode'));
       if (cached?.result?.valid && cached.expiresAt > Date.now()) state.validatedBarcodeBin = validatedKey;
     }
     updateScanTypeFields(form);
@@ -15277,9 +15343,12 @@
       state.barcodeServerDuplicateChecks.clear();
       state.barcodeScanLocks.clear();
       state.barcodeDuplicateLocks.clear();
-      setLivePill('barcodeReadyStatus', event.target.value ? 'Ready for Scan' : 'Enter Bin Location', Boolean(event.target.value));
+      setLivePill('barcodeReadyStatus', event.target.value ? 'Confirming bin...' : 'Enter Bin Location', false);
       updateScanTypeFields(event.target.closest('form'));
-      if (!event.target.value) state.validatedBarcodeBin = '';
+      state.validatedBarcodeBin = '';
+      state.barcodeBinValidationError = '';
+      state.barcodeBinValidationPending = false;
+      state.barcodeBinValidationPendingKey = '';
       // Validate only after explicit confirmation (Enter/Tab/change/blur).
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {

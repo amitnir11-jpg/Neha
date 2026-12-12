@@ -2,9 +2,9 @@
 
 ## Current bin selection and creation permissions
 
-Set Bin only selects an existing active bin scoped to the authorized dealer. Mobile Web uses `GET /api/scans/validate-bin`; the legacy `POST /api/scans/set-bin` also validates an existing bin and never creates or reactivates one. Both use the Barcode / QR Scan view permission (manual-entry validation uses Manual Entry view). A missing or inactive bin is rejected without changing Bin Master.
+Confirmed INWARD bin selection uses `POST /api/scans/resolve-bin`. Active dealer bins return immediately; missing bins are created and inactive bins restored through the central transaction-locked bin service when the caller has `function:scan-bin-create` Create permission. The endpoint is idempotent and uses the existing unique normalized dealer/bin database index. `GET /api/scans/validate-bin` remains read-only for compatibility; it never creates or reactivates a bin.
 
-Creating a bin is a separate explicit Mobile Web action using `POST /api/scans/create-bin`. It requires the `function:scan-bin-create` Create permission, which is denied by default and configurable through the existing Access Control role or user overrides. Dealer/audit authorization remains enforced, and scan posting continues to require its own permission.
+The resolver requires the normal Barcode / QR Scan view permission (manual-entry confirmation uses Manual Entry view); mutations additionally require the existing `function:scan-bin-create` Create permission. Dealer and active-audit authorization remain enforced, and stock posting continues to revalidate its own permissions and bin identity. Desktop, Mobile Web and the Android scanner now resolve bins on explicit confirmation, coalesce duplicate requests and cache successful validation for five minutes per dealer, audit, user and permission scope.
 
 ## Mobile Web bin registration and decoder recovery — original behavior, superseded
 

@@ -7,14 +7,16 @@ const express = require('express');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
 
 test('connection failure classification preserves unrelated authentication errors', () => {
-  for (const error of [{ code: 'P1001' }, { errorCode: 'P1002' }, { code: 'P1017' },
+  for (const error of [{ code: 'P1001' }, { errorCode: 'P1002' }, { code: 'P1017' }, { code: 'P2024' },
+    { message: 'Timed out fetching a new connection from the connection pool.' },
     { code: 'P2010', message: "Invalid prisma.$queryRaw() invocation: Can't reach database server at postgres.railway.internal:5432" }]) {
     assert.equal(isDatabaseConnectionError(error), true);
   }
-  for (const error of [null, { code: 'P2002' }, { message: 'Invalid password' }]) {
+  for (const error of [null, { code: 'P2002' }, { code: 'P2034', message: 'Transaction failed due to a write conflict or a deadlock.' }, { message: 'Invalid password' }]) {
     assert.equal(isDatabaseConnectionError(error), false);
   }
 });
+
 
 test('database readiness becomes false after an outage and recovers after reconnecting', async () => {
   let failure;

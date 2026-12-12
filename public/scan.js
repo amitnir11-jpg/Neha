@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261212-scan-fast-v1';
+  const APP_VERSION = '20261212-bin-resolve-v1';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -119,6 +119,9 @@
     cameraRunId: 0,
     lastBinStartAt: 0,
     lastBinStartValue: '',
+    binValidationCache: new Map(),
+    binValidationStatus: '',
+    binValidationError: '',
     nativeDetector: null,
     nativeDetectorPromise: null,
     nativeDetectorTimer: null,
@@ -1543,33 +1546,56 @@
   }
 
   function inwardBinReady(bin = loadActiveBin()) {
-    return Boolean(bin) && state.validatedInwardBin === `${activeDealerCode()}|${upper(bin)}`;
+    return Boolean(bin) && state.validatedInwardBin === inwardBinScopeKey(bin);
+  }
+
+  function inwardBinScopeKey(bin, source = 'scanner') {
+    const session = state.session || {};
+    const user = session.user || {};
+    const permissionScope = JSON.stringify(session.permissions || session.effectiveAccess || {});
+    return `${sessionScopeKey()}|${clean(user.role || session.role).toLowerCase()}|${permissionScope}|${upper(bin)}|${source}`;
   }
 
   async function validateInwardBin(bin = loadActiveBin(), { createNew = false, source = 'scanner' } = {}) {
-    const key = `${activeDealerCode()}|${upper(bin)}`;
+    const key = inwardBinScopeKey(bin, source);
     if (state.validatedInwardBin === key && bin) return true;
     if (!bin || !activeDealerCode()) return false;
+    const cached = state.binValidationCache.get(key);
+    if (cached?.expiresAt > Date.now()) return true;
+    if (cached?.promise) return cached.promise;
     const requestId = state.binValidationRequestId = (state.binValidationRequestId || 0) + 1;
-    try {
-      const result = createNew
-        ? await api('/api/scans/create-bin', { method: 'POST', body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin) } })
-        : await api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode: activeDealerCode(), binLocation: upper(bin), source })}`);
-      if (key.split('|')[0] !== activeDealerCode() || requestId !== state.binValidationRequestId) return false;
-      state.validatedInwardBin = result.valid ? key : '';
-      renderModeFields();
-      renderBinPanel();
-      renderCameraControlState();
-      return Boolean(result.valid);
-    } catch (error) {
-      if (requestId !== state.binValidationRequestId) return false;
-      state.validatedInwardBin = '';
-      renderModeFields();
-      renderBinPanel();
-      renderCameraControlState();
-      toast(error.message || 'Bin validation failed', 'error');
-      return false;
-    }
+    state.binValidationStatus = 'validating';
+    state.binValidationError = '';
+    renderModeFields(); renderBinPanel(); renderCameraControlState();
+    const entry = { expiresAt: 0, promise: null };
+    const request = api('/api/scans/resolve-bin', { method: 'POST', timeoutMs: 8000,
+      body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin), scanType: 'INWARD', source } })
+      .then(result => {
+        if (key !== inwardBinScopeKey(loadActiveBin(), source) || requestId !== state.binValidationRequestId) return false;
+        state.validatedInwardBin = result.valid ? key : '';
+        if (result.valid) { entry.expiresAt = Date.now() + 300000; state.binValidationError = ''; }
+        return Boolean(result.valid);
+      })
+      .catch(error => {
+        if (key === inwardBinScopeKey(loadActiveBin(), source) && requestId === state.binValidationRequestId) {
+          state.validatedInwardBin = '';
+          state.binValidationError = error.message || 'Bin validation failed';
+          toast(state.binValidationError, 'error');
+        }
+        return false;
+      })
+      .finally(() => {
+        if (state.binValidationCache.get(key) === entry) state.binValidationCache.delete(key);
+        if (requestId === state.binValidationRequestId) {
+          state.binValidationStatus = '';
+          renderModeFields(); renderBinPanel(); renderCameraControlState();
+        }
+      });
+    entry.promise = request;
+    state.binValidationCache.set(key, entry);
+    const ok = await request;
+    if (ok) state.binValidationCache.set(key, { expiresAt: entry.expiresAt, promise: null });
+    return ok;
   }
 
   function renderPartStockSummary(summary) {
@@ -1602,7 +1628,7 @@
     // Health/session refreshes must not erase a bin while the operator is typing.
     if (document.activeElement !== input) input.value = state.mode === 'OUTWARD' ? '' : current;
     input.readOnly = state.mode === 'OUTWARD';
-    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter an existing source bin';
+    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter source bin and press Enter';
     if (['OUTWARD', 'FITTED'].includes(state.mode)) {
       panel.classList.remove('blocked');
       message.textContent = 'Auto-detected from scanned QR / UPI';
@@ -1618,12 +1644,14 @@
         : ready
         ? partFirstMode()
           ? `Part ${state.pendingSourcePart} is assigned to source bin ${current}. Scan the UPI / QR code next.`
-          : `Scanning will save to bin ${current}.`
+          : `Bin ${current} Active – Ready for Scan.`
         : partFirstMode()
           ? state.pendingSourcePart
             ? `No bin was selected for ${state.pendingSourcePart}. Choose an available bin or enter the source bin, then scan its UPI / QR code.`
             : 'Scan or enter the part number first. The system will find its source bin.'
-          : `Enter an existing source bin and tap Use Existing Bin before ${info.label.toLowerCase()} scans. To add a missing bin, tap Create Bin.`;
+        : state.binValidationStatus === 'validating'
+          ? 'Validating bin location...'
+          : state.binValidationError || 'Enter a bin location and press Enter to activate it for inward scans.';
     } else if (state.mode === 'VERIFICATION') {
       panel.classList.remove('blocked');
       panel.classList.remove('ready');
@@ -4302,6 +4330,10 @@
     });
     byId('activeBinLocation').addEventListener('input', (event) => {
       event.target.value = upper(event.target.value);
+      state.binValidationError = '';
+      state.binValidationStatus = '';
+      state.validatedInwardBin = '';
+      renderBinPanel();
     });
     byId('manualBinLocation').addEventListener('input', (event) => {
       event.target.value = upper(event.target.value);

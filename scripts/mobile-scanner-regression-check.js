@@ -40,13 +40,16 @@ assert.ok(!scanJs.includes("api('/api/mobile/sync-batch'"), 'Legacy mobile batch
 assert.ok(scanJs.includes("await saveRecord(record, { silent: true, deferSync: false })"), 'Scanner must queue decoded scans locally before sync');
 assert.ok(!scanJs.includes('pendingDecodeQueue'), 'Legacy pending decode queue should not be used');
 assert.ok(scanJs.includes('function saveBinAndStartCamera({ openCapture = true, createNew = false } = {})'), 'Saving or creating a bin must start the scanner from a user gesture');
-assert.ok(scanJs.includes("api('/api/scans/create-bin'"), 'New bins must use the separately authorized creation endpoint');
-assert.ok(scanJs.includes("api(`/api/scans/validate-bin?"), 'Set Bin must validate an existing bin');
+assert.ok(scanJs.includes("api('/api/scans/resolve-bin'"), 'Inward bin confirmation must atomically validate, create, or reactivate');
+assert.ok(scanJs.includes('Date.now() + 300000'), 'Validated bins must use a five-minute scoped cache');
+assert.ok(scanJs.includes('Validating bin location...'), 'Bin validation must expose and clear its loading status');
 assert.ok(scanJs.includes('function hasLiveCameraApi()'), 'Scanner must prefer live in-box camera when the browser exposes getUserMedia');
 assert.ok(/function shouldUseCaptureScanner\(\)\s*{\s*return false;\s*}/.test(scanJs), 'Visible scanner controls must not open the phone photo capture picker');
 assert.strictEqual((scanJs.match(/startCaptureScan\(/g) || []).length, 1, 'Capture picker helper must not be called by visible scanner controls');
 assert.ok(scanJs.includes('startCamera({ allowCaptureFallback: false })'), 'Automatic resume paths must not open the capture picker without a user tap');
-assert.ok(scanCss.includes('content: attr(data-message)'), 'Idle camera frame must show scanner state instead of a blank box');
+assert.ok(/\.camera-overlay\s*\{\s*position:\s*static;/s.test(scanCss), 'Scanner status must remain visible outside the camera video frame');
+assert.ok(nativeScannerHome.includes("ApiClient(_settings).resolveInwardBin("), 'Native scanner must resolve a bin before camera scans can save');
+assert.ok(nativeScannerHome.includes("if (_scanType == 'INWARD' && !binCacheValid)"), 'Native camera capture must wait for successful bin confirmation');
 
 const initStart = scanJs.indexOf('async function init()');
 const cameraStart = scanJs.indexOf('requestAutoCameraStart({ focusBin: false });', initStart);

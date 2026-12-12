@@ -18,7 +18,7 @@ publish_to: 'none'
 # of the product and file versions while build-number is used as the build suffix.
 # Keep the Android build number strictly higher than every distributed APK.
 # Android refuses an update with a lower number as a generic install failure.
-version: 1.2.37+44
+version: 1.2.38+45
 
 environment:
   sdk: '>=3.3.4 <4.0.0'

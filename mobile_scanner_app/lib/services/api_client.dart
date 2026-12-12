@@ -263,7 +263,8 @@ class ApiClient {
         SettingsStore.normalizeServerUrl(await settings.pairedLocalServerUrl);
     final fingerprint = await settings.pairedLocalTlsCertificateSha256;
     final pairedUri = Uri.tryParse(pairedUrl);
-    if (fingerprint.isEmpty || pairedUri == null ||
+    if (fingerprint.isEmpty ||
+        pairedUri == null ||
         pairedUri.host.toLowerCase() != uri.host.toLowerCase() ||
         pairedUri.port != uri.port ||
         !SettingsStore.isLocalNetworkServerUrl(pairedUrl)) {
@@ -273,7 +274,8 @@ class ApiClient {
     client.badCertificateCallback = (certificate, host, port) {
       final presented = sha256.convert(certificate.der).toString();
       return host.toLowerCase() == uri.host.toLowerCase() &&
-          port == uri.port && presented == fingerprint;
+          port == uri.port &&
+          presented == fingerprint;
     };
     return IOClient(client);
   }
@@ -324,20 +326,22 @@ class ApiClient {
     return _request('/api/mobile/status$query', auth: false);
   }
 
-  Future<void> createInwardBin({
+  Future<Map<String, dynamic>> resolveInwardBin({
     required String dealerCode,
     required String auditId,
     required String binLocation,
   }) async {
-    await _request('/api/scans/create-bin',
+    return _request('/api/scans/resolve-bin',
         method: 'POST',
         body: {
           'dealerCode': dealerCode.trim().toUpperCase(),
           'auditId': auditId.trim(),
+          'scanType': 'INWARD',
+          'source': 'scanner',
           'binLocation': binLocation.trim().toUpperCase(),
         },
         fast: true,
-        timeout: const Duration(seconds: 4));
+        timeout: const Duration(seconds: 8));
   }
 
   Future<Map<String, dynamic>> smartBinCheck({

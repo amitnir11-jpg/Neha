@@ -5173,7 +5173,7 @@ async function setScanBin(req, res, { create = false } = {}) {
     const scanType = upper(req.body.scanType || req.body.type || 'INWARD');
     const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
       createForInward: create && scanType === 'INWARD',
-      reactivateForInward: scanType === 'INWARD'
+      reactivateForInward: create && scanType === 'INWARD'
     });
     return res.json({ success: true, valid: true, binLocation, created: result.created,
       reactivated: result.reactivated,
@@ -5188,6 +5188,51 @@ async function setScanBin(req, res, { create = false } = {}) {
 router.post('/set-bin', auth.requireAuth, (req, res) => setScanBin(req, res));
 router.post('/create-bin', auth.requireAuth, (req, res) => setScanBin(req, res, { create: true }));
 
+// Scanner confirmation is the explicit operator action that may create or
+// restore an INWARD bin. Keep mutations on POST and reuse the central,
+// dealer-locked bin service so concurrent scanners cannot create duplicates.
+async function resolveScanBin(req, res) {
+  try {
+    const dealerCode = normalizeDealerCode(req.body.dealerCode);
+    const binLocation = upper(req.body.binLocation);
+    if (!dealerCode || dealerCode === 'ALL' || !binLocation || binLocation.length > 100 || /[\r\n\t]/.test(binLocation)
+      || ['NULL', 'UNDEFINED'].includes(binLocation)) {
+      return res.status(400).json({ success: false, valid: false, message: 'Enter a valid bin location.' });
+    }
+    const scanType = upper(req.body.scanType || req.body.type || 'INWARD');
+    if (scanType !== 'INWARD') return setScanBin(req, res);
+
+    const bins = require('../services/DealerBinService');
+    const existing = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+    if (existing && existing.active !== false && !existing.isArchived) {
+      res.set('Cache-Control', 'private, no-store');
+      return res.json({ success: true, valid: true, binLocation, created: false, reactivated: false,
+        message: `Bin ${binLocation} Active – Ready for Scan` });
+    }
+    const needsMutation = !existing || existing.active === false || existing.isArchived;
+    if (needsMutation && String(req.user?.role || '').toLowerCase() !== 'super_admin') {
+      const access = require('../services/AccessControlService');
+      const policy = await access.loadPolicy();
+      const permissions = access.effectivePermissions(policy, req.user, 'function:scan-bin-create');
+      if (!permissions.create) return res.status(403).json({ success: false, valid: false,
+        code: 'BIN_CREATE_NOT_PERMITTED', message: 'Your account is not permitted to create or reactivate bins.' });
+    }
+    const result = await bins.ensureActiveDealerBin(dealerCode, binLocation, {
+      createForInward: true,
+      reactivateForInward: true
+    });
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, valid: true, binLocation,
+      created: Boolean(result.created), reactivated: Boolean(result.reactivated),
+      message: result.created ? `Bin ${binLocation} created and ready for inward scan`
+        : result.reactivated ? `Bin ${binLocation} restored and ready for inward scan`
+          : `Bin ${binLocation} active – ready for scan` });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, valid: false, code: error.code, message: error.message || 'Could not resolve bin location.' });
+  }
+}
+router.post('/resolve-bin', auth.requireAuth, resolveScanBin);
+
 router.get('/validate-bin', auth.requireAuth, async (req, res) => {
   try {
     const dealerCode = normalizeDealerCode(req.query.dealerCode);
@@ -5195,23 +5240,17 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
     if (!dealerCode || !binLocation) return res.status(400).json({ success: false, valid: false,
       binLocation, message: 'Enter a dealer and bin location.' });
     const scanType = upper(req.query.scanType || req.query.type || 'INWARD');
-    // This endpoint runs as operators type. Keep the common active-bin path
-    // to one indexed lookup; the service transaction is only needed when an
-    // inward scan has to restore an inactive location.
+    // Read-only for compatibility. All scanner create/reactivate flows use
+    // POST /resolve-bin after explicit operator confirmation.
     const Bin = require('../models/Bin');
     const existing = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
     if (!existing) return res.status(422).json({ success: false, valid: false,
       message: `Bin ${binLocation} does not exist for dealer ${dealerCode}. Tap Create Bin if permitted, or add it in Bin Master / Sequence Creation.` });
-    let reactivated = false;
-    if (existing.active === false || existing.isArchived) {
-      if (scanType !== 'INWARD') return res.status(422).json({ success: false, valid: false,
-        message: `Bin ${binLocation} is inactive for dealer ${dealerCode}. Reactivate it in Bin Master before using it.` });
-      const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, { reactivateForInward: true });
-      reactivated = result.reactivated;
-    }
-    res.set('Cache-Control', 'private, max-age=60');
+    if (existing.active === false || existing.isArchived) return res.status(422).json({ success: false, valid: false,
+      message: `Bin ${binLocation} is inactive for dealer ${dealerCode}. Resolve it with an authorized INWARD scan or reactivate it in Bin Master.` });
+    res.set('Cache-Control', 'private, no-store');
     return res.json({ success: true, valid: true, binLocation,
-      created: false, reactivated,
+      created: false, reactivated: false,
       message: reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, valid: false, message: error.message });
@@ -5835,5 +5874,6 @@ module.exports.prepareFittedScan = prepareFittedScan;
 module.exports.availableInwardStock = availableInwardStock;
 module.exports.buildScanHistoryOutwardMovement = buildScanHistoryOutwardMovement;
 module.exports.verifyPartOnly = verifyPartOnly;
+module.exports.resolveScanBin = resolveScanBin;
 
 module.exports.scanInventorySummary = scanInventorySummary;
