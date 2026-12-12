@@ -13788,56 +13788,54 @@
     const pending = state.scanBinValidationRequests.get(key);
     if (pending) return pending;
     const normalizedBin = cleanDealerCode(binLocation);
-    // A bin typed for an INWARD is an explicit operator action. Reuse the
-    // existing dealer-scoped creation route so the scan screen is immediately
-    // ready for its manual part entry instead of rejecting a new location.
-    const request = (String(scanType).toUpperCase() === 'INWARD'
-      ? api('/api/scans/create-bin', { method: 'POST', body: { dealerCode, binLocation: normalizedBin, scanType, source } })
-      : api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`)).finally(() => {
+    // Bin selection is validation, not creation. Keep the common path on the
+    // lightweight indexed endpoint; users can create new bins from Bin Master.
+    const request = api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`).finally(() => {
       if (state.scanBinValidationRequests.get(key) === request) state.scanBinValidationRequests.delete(key);
     });
     state.scanBinValidationRequests.set(key, request);
     return request;
   }
 
-  async function validateManualSourceBin(form = $('#manualScanForm')) {
-    if (!form || form.elements.type.value !== 'INWARD') return;
-    const binLocation = cleanDealerCode(form.elements.bin.value);
-    const dealerCode = form.elements.dealerCode.value;
-    const key = `${dealerCode}|${binLocation}`;
-    if (state.validatedManualBin === key) return;
-    state.validatedManualBin = '';
-    updateScanTypeFields(form);
-    if (!binLocation || !dealerCode) return;
-    try {
-      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value, 'manual');
-      if (`${form.elements.dealerCode.value}|${cleanDealerCode(form.elements.bin.value)}` !== key) return;
-      state.validatedManualBin = result.valid ? key : '';
-      updateScanTypeFields(form);
-    } catch (error) {
-      toast(error.message, 'error');
+  function binValidationKey(dealerCode, binLocation) {
+    return `${cleanDealerCode(dealerCode)}|${cleanDealerCode(binLocation)}`;
+  }
+
+  function validateScanBinForForm(form, fieldName, stateName, update) {
+    if (!form || form.elements.type.value !== 'INWARD') return Promise.resolve(false);
+    const binLocation = cleanDealerCode(form.elements[fieldName].value);
+    const dealerCode = cleanDealerCode(form.elements.dealerCode.value);
+    const key = binValidationKey(dealerCode, binLocation);
+    if (!binLocation || !dealerCode) {
+      state[stateName] = '';
+      update(form);
+      return Promise.resolve(false);
     }
+    state[stateName] = '';
+    update(form);
+    return ensureScanBinReady(dealerCode, binLocation, 'INWARD', fieldName === 'binLocation' ? 'barcode' : 'manual')
+      .then(result => {
+        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value) !== key) return false;
+        state[stateName] = result.valid ? key : '';
+        return Boolean(result.valid);
+      })
+      .catch(error => {
+        if (binValidationKey(form.elements.dealerCode.value, form.elements[fieldName].value) === key) {
+          state[stateName] = '';
+          if (fieldName === 'binLocation') $('#barcodeBinReady').textContent = error.message;
+          else toast(error.message, 'error');
+        }
+        return false;
+      })
+      .finally(() => update(form));
+  }
+
+  async function validateManualSourceBin(form = $('#manualScanForm')) {
+    return validateScanBinForForm(form, 'bin', 'validatedManualBin', updateScanTypeFields);
   }
 
   async function validateBarcodeSourceBin(form = $('#barcodeScanForm')) {
-    if (!form || form.elements.type.value !== 'INWARD') return;
-    const binLocation = cleanDealerCode(form.elements.binLocation.value);
-    const dealerCode = form.elements.dealerCode.value;
-    const key = `${dealerCode}|${binLocation}`;
-    if (state.validatedBarcodeBin === key) return;
-    state.validatedBarcodeBin = '';
-    updateBarcodeWorkspace(form);
-    if (!binLocation || !dealerCode) return;
-    try {
-      const result = await ensureScanBinReady(dealerCode, binLocation, form.elements.type.value, 'barcode');
-      if (`${form.elements.dealerCode.value}|${cleanDealerCode(form.elements.binLocation.value)}` !== key) return;
-      state.validatedBarcodeBin = result.valid ? key : '';
-      updateBarcodeWorkspace(form);
-    } catch (error) {
-      if (`${form.elements.dealerCode.value}|${cleanDealerCode(form.elements.binLocation.value)}` === key) {
-        $('#barcodeBinReady').textContent = error.message;
-      }
-    }
+    return validateScanBinForForm(form, 'binLocation', 'validatedBarcodeBin', updateBarcodeWorkspace);
   }
 
   function updateBarcodeWorkspace(form = $('#barcodeScanForm')) {
@@ -15122,7 +15120,8 @@
       setLivePill('barcodeReadyStatus', event.target.value ? 'Ready for Scan' : 'Enter Bin Location', Boolean(event.target.value));
       updateScanTypeFields(event.target.closest('form'));
       clearTimeout(state.binValidationTimer);
-      state.binValidationTimer = setTimeout(() => validateBarcodeSourceBin().catch(console.warn), 250);
+      if (!event.target.value) state.validatedBarcodeBin = '';
+      else state.binValidationTimer = setTimeout(() => validateBarcodeSourceBin().catch(console.warn), 250);
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {
       const form = $('#barcodeScanForm');
@@ -15207,7 +15206,8 @@
       event.target.value = cleanDealerCode(event.target.value);
       updateScanTypeFields(event.target.closest('form'));
       clearTimeout(state.manualBinValidationTimer);
-      state.manualBinValidationTimer = setTimeout(() => validateManualSourceBin().catch(console.warn), 250);
+      if (!event.target.value) state.validatedManualBin = '';
+      else state.manualBinValidationTimer = setTimeout(() => validateManualSourceBin().catch(console.warn), 250);
     });
     $('#manualScanForm [name="bin"]')?.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;

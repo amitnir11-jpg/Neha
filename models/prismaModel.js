@@ -1042,6 +1042,27 @@ function createModel(config) {
     }
 
     static async __findRows(filter = {}, options = {}) {
+      // Bin validation is invoked on every completed location entry. The Bin
+      // Master's canonical identity lives in JSON data, so keep this exact
+      // dealer/code lookup inside PostgreSQL instead of reading the whole
+      // master table and filtering rows in JavaScript.
+      const binKeyFields = Object.keys(filter || {}).filter((field) => field !== 'active');
+      if (config.name === 'Bin'
+        && typeof filter.dealerCode === 'string'
+        && typeof filter.binCode === 'string'
+        && binKeyFields.length === 2
+        && (!Object.prototype.hasOwnProperty.call(filter, 'active')
+          || (isPlainObject(filter.active) && filter.active.$ne === false))) {
+        const limit = options.single ? Prisma.sql` LIMIT 1` : Prisma.empty;
+        const records = await getPrismaClient().$queryRaw(Prisma.sql`
+          SELECT * FROM ${Prisma.raw(quoteIdent(tableName))}
+          WHERE upper(btrim("dealerCode")) = upper(btrim(${filter.dealerCode}))
+            AND upper(btrim("data"->>'binCode')) = upper(btrim(${filter.binCode}))
+            ${Object.prototype.hasOwnProperty.call(filter, 'active') ? Prisma.sql`AND COALESCE("data"->>'active', 'true') <> 'false'` : Prisma.empty}
+          ${limit}
+        `);
+        return records.map((record) => publicRow(record, resolvedMirrorFields));
+      }
       const where = predicateSql(filter, resolvedMirrorFields);
       const limit = Number(options.limit || 0);
       const skip = Number(options.skip || 0);
