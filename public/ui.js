@@ -13797,15 +13797,26 @@
 
   function ensureScanBinReady(dealerCode, binLocation, scanType = 'INWARD', source = 'barcode') {
     const key = `${dealerCode}|${cleanDealerCode(binLocation)}|${scanType}`;
-    const pending = state.scanBinValidationRequests.get(key);
-    if (pending) return pending;
+    const cached = state.scanBinValidationRequests.get(key);
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.result);
+    if (cached?.promise) return cached.promise;
     const normalizedBin = cleanDealerCode(binLocation);
     // Bin selection is validation, not creation. Keep the common path on the
     // lightweight indexed endpoint; users can create new bins from Bin Master.
-    const request = api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`).finally(() => {
-      if (state.scanBinValidationRequests.get(key) === request) state.scanBinValidationRequests.delete(key);
-    });
-    state.scanBinValidationRequests.set(key, request);
+    const entry = { result: null, expiresAt: 0, promise: null };
+    const request = api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode, binLocation: normalizedBin, scanType, source })}`)
+      .then(result => {
+        entry.result = result;
+        entry.expiresAt = Date.now() + 60000;
+        return result;
+      })
+      .catch(error => {
+        if (state.scanBinValidationRequests.get(key) === entry) state.scanBinValidationRequests.delete(key);
+        throw error;
+      })
+      .finally(() => { entry.promise = null; });
+    entry.promise = request;
+    state.scanBinValidationRequests.set(key, entry);
     return request;
   }
 
@@ -15148,9 +15159,8 @@
       state.barcodeDuplicateLocks.clear();
       setLivePill('barcodeReadyStatus', event.target.value ? 'Ready for Scan' : 'Enter Bin Location', Boolean(event.target.value));
       updateScanTypeFields(event.target.closest('form'));
-      clearTimeout(state.binValidationTimer);
       if (!event.target.value) state.validatedBarcodeBin = '';
-      else state.binValidationTimer = setTimeout(() => validateBarcodeSourceBin().catch(console.warn), 250);
+      // Validate only after explicit confirmation (Enter/Tab/change/blur).
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {
       const form = $('#barcodeScanForm');

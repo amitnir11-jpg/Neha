@@ -5157,12 +5157,24 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
     if (!dealerCode || !binLocation) return res.status(400).json({ success: false, valid: false,
       binLocation, message: 'Enter a dealer and bin location.' });
     const scanType = upper(req.query.scanType || req.query.type || 'INWARD');
-    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
-      reactivateForInward: scanType === 'INWARD'
-    });
+    // This endpoint runs as operators type. Keep the common active-bin path
+    // to one indexed lookup; the service transaction is only needed when an
+    // inward scan has to restore an inactive location.
+    const Bin = require('../models/Bin');
+    const existing = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+    if (!existing) return res.status(422).json({ success: false, valid: false,
+      message: `Bin ${binLocation} does not exist for dealer ${dealerCode}. Tap Create Bin if permitted, or add it in Bin Master / Sequence Creation.` });
+    let reactivated = false;
+    if (existing.active === false || existing.isArchived) {
+      if (scanType !== 'INWARD') return res.status(422).json({ success: false, valid: false,
+        message: `Bin ${binLocation} is inactive for dealer ${dealerCode}. Reactivate it in Bin Master before using it.` });
+      const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, { reactivateForInward: true });
+      reactivated = result.reactivated;
+    }
+    res.set('Cache-Control', 'private, max-age=60');
     return res.json({ success: true, valid: true, binLocation,
-      created: false, reactivated: result.reactivated,
-      message: result.reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
+      created: false, reactivated,
+      message: reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, valid: false, message: error.message });
   }
