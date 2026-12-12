@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261112-moq-v1';
+  const APP_VERSION = '20261212-scan-fast-v1';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -132,6 +132,7 @@
     liveRecentRows: null,
     liveRecentRefreshPromise: null,
     liveRecentRefreshToken: 0,
+    recentLocalScanIds: new Map(),
     lastDecodeAtByKey: new Map(),
     duplicateNoticeLocks: new Map(),
     smartBinSettingsLoaded: false,
@@ -2500,6 +2501,8 @@
       ? window.DakshScanParser.resolveDecodedQuantity(parsedRaw, qty, scanType === 'VERIFICATION')
       : (scanType === 'VERIFICATION' ? 1 : (Number(qty) > 0 ? Number(qty) : 1));
     const scanId = `SCAN-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`.toUpperCase();
+    state.recentLocalScanIds.set(scanId, Date.now());
+    while (state.recentLocalScanIds.size > 100) state.recentLocalScanIds.delete(state.recentLocalScanIds.keys().next().value);
     const uniqueLocalId = scanId;
     const sourceType = manual ? 'manual' : 'mobile';
     const record = {
@@ -3016,6 +3019,7 @@
       rawParsedValue: row.rawParsedValue || row.rawScanString || row.rawScan || row.rawUpi || '',
       parsedRawScan: row.parsedRawScan || row.rawScanString || row.rawScan || row.rawUpi || '',
       parsedPartNumber: row.parsedPartNumber || row.partNumber || row.part || '',
+      useMasterDefaultQuantity: row.useMasterDefaultQuantity === true,
       upiCode: row.upiCode || row.upiNo || row.upiId || extractUpiIdFromText(row) || '',
       partNumber: row.partNumber || row.part || '',
       normalizedPartNumber: row.normalizedPartNumber || row.partNumber || row.part || '',
@@ -3139,6 +3143,11 @@
       serverAck: serverScan
     });
     await removeStoredQueueRecord(record);
+    const savedId = clean(saved.uniqueScanId || saved.scanId || record.uniqueScanId || record.scanId);
+    if (savedId) {
+      state.recentLocalScanIds.set(savedId, Date.now());
+      state.liveRecentRows = [saved, ...(state.liveRecentRows || []).filter(row => clean(row.uniqueScanId || row.scanId) !== savedId)].slice(0, 20);
+    }
     applyRecordToUi(saved);
     void enrichStoredRecord(saved).catch(() => undefined);
     if (window.SCAN_PERF_LOGS === true) {
@@ -3602,11 +3611,10 @@
     // A UPI/QR quantity is authoritative. A plain SKU barcode has no encoded
     // quantity, so it gets the same editable Part Master MOQ default as
     // manual entry. Offline capture remains responsive with the safe default.
-    if (mode !== 'AUDIT_COUNT' && decoded?.quantityProvided !== true
-      && decoded?.identityKind !== 'UNIQUE_UPI' && partNumber) {
-      const master = await lookupMasterFields(partNumber, activeDealerCode()).catch(() => null);
-      defaultQuantity = manualMoqValue(master?.defaultQuantity || master?.moq);
-    }
+    const useMasterDefaultQuantity = mode !== 'AUDIT_COUNT'
+      && decoded?.quantityProvided !== true
+      && decoded?.identityKind !== 'UNIQUE_UPI'
+      && Boolean(partNumber);
     let record = createScanRecord({
       rawText: raw,
       manual: false,
@@ -3615,6 +3623,10 @@
       qty: defaultQuantity,
       binLocation: requiresBin() ? loadActiveBin() : ''
     });
+    // Let the authoritative save request apply the Part Master MOQ. Waiting
+    // for a separate lookup here forced every first-time SKU scan to make two
+    // serial server round trips before it could be saved.
+    record.useMasterDefaultQuantity = useMasterDefaultQuantity;
     try {
       if (mode === 'AUDIT_COUNT') {
         const result = await saveAuditCountRecord(record);
@@ -3811,7 +3823,6 @@
       sendHeartbeat().catch(() => undefined);
     } finally {
       state.syncRunning = false;
-      refreshLiveRecentScans({ force: true }).catch(() => undefined);
       renderQueueBadgeCounts();
       renderHistoryRows();
       if (state.syncAgain && state.session?.token && navigator.onLine) {
@@ -4501,6 +4512,8 @@
     const refresh = (payload = {}) => {
       if (payload.dealerCode && upper(payload.dealerCode) !== activeDealerCode()) return;
       if (payload.auditId && clean(payload.auditId) !== activeAuditId()) return;
+      const scanId = clean(payload.uniqueScanId || payload.scanId || payload.clientScanId || '');
+      if (scanId && state.recentLocalScanIds.has(scanId)) return;
       clearTimeout(state.inventoryRefreshTimer);
       state.inventoryRefreshTimer = setTimeout(() => refreshLiveRecentScans({ force: true }).catch(() => undefined), 80);
     };
@@ -4520,7 +4533,7 @@
       syncQueue({ silent: true }).catch(() => undefined);
     }, SYNC_INTERVAL_MS);
     state.recentRefreshTimer = setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || state.inventorySocket?.connected) return;
       refreshLiveRecentScans({ force: true, reason: 'poll' }).catch(() => undefined);
     }, RECENT_REFRESH_INTERVAL_MS);
     state.heartbeatTimer = setInterval(() => {

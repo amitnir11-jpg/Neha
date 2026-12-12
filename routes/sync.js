@@ -42,6 +42,7 @@ const {
 const { getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
 const { invalidateCache } = require('../utils/safeCache');
 const scanModification = require('../services/ScanModificationService');
+const { defaultQuantityFromMoq } = require('../utils/partMoq');
 
 const pendingUpiStateRefreshes = new Map();
 let activeUpiStateRefreshes = 0;
@@ -1826,6 +1827,18 @@ async function findLegacyHeroBarcodeDuplicate(scan = {}) {
     : null;
 }
 
+function applyMasterDefaultScanQuantity(scan = {}, validation = {}) {
+  if (scan.source?.useMasterDefaultQuantity !== true
+    || scan.barcodeIdentityKind !== 'SKU'
+    || scan.parsed?.quantityProvided === true) return scan.quantity;
+  const master = validation.master || {};
+  const price = validation.price || {};
+  scan.quantity = defaultQuantityFromMoq(
+    master.moq ?? price.moq ?? price.masterRecord?.moq ?? price.sourceRecord?.moq
+  );
+  return scan.quantity;
+}
+
 async function saveNormalizedScan(scan, req, options = {}) {
   // The server and authenticated session own transaction identity and time.
   // Preserve client time separately for offline diagnostics.
@@ -1972,6 +1985,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
     resolveScanUserContext(req, scan),
     validationPromise
   ]);
+  applyMasterDefaultScanQuantity(scan, validation);
   applyUserContext(scan, userContext);
   markPerf('userContextAndPartMaster');
   const trustedUser = req.user || {};
@@ -3725,6 +3739,7 @@ router.post('/retry', auth.requireAuth, async (req, res) => {
 router.pushHandler = pushHandler;
 router.syncSummary = syncSummary;
 router.normalizeScan = normalizeScan;
+router.applyMasterDefaultScanQuantity = applyMasterDefaultScanQuantity;
 router.saveNormalizedScan = saveNormalizedScan;
 router.emitEnterpriseRealtime = emitEnterpriseRealtime;
 

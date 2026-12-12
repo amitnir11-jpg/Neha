@@ -33,6 +33,23 @@ test('mobile web protects manual quantity and stale Part Master responses', () =
   assert.match(scan, /qty: defaultQuantity/);
 });
 
+test('mobile SKU barcode saves without a separate Part Master lookup and server applies MOQ', () => {
+  const scan = fs.readFileSync('public/scan.js', 'utf8');
+  const decodedScanFlow = scan.slice(scan.indexOf('async function processDecodedText('), scan.indexOf('async function syncQueue('));
+  assert.doesNotMatch(decodedScanFlow, /await lookupMasterFields\(/);
+  assert.match(decodedScanFlow, /record\.useMasterDefaultQuantity = useMasterDefaultQuantity/);
+  assert.match(scan, /useMasterDefaultQuantity: row\.useMasterDefaultQuantity === true/);
+
+  const sync = require('../routes/sync');
+  const apply = sync.applyMasterDefaultScanQuantity;
+  const skuScan = { source: { useMasterDefaultQuantity: true }, barcodeIdentityKind: 'SKU', parsed: {}, quantity: 1 };
+  assert.equal(apply(skuScan, { master: { moq: 5 } }), 5);
+  assert.equal(skuScan.quantity, 5);
+  assert.equal(apply({ ...skuScan, parsed: { quantityProvided: true }, quantity: 4 }, { master: { moq: 5 } }), 4);
+  assert.equal(apply({ ...skuScan, barcodeIdentityKind: 'UNIQUE_UPI', quantity: 1 }, { master: { moq: 5 } }), 1);
+  assert.equal(apply({ ...skuScan, source: {}, quantity: 2 }, { master: { moq: 5 } }), 2);
+});
+
 test('Android uses the canonical lookup default and retains barcode quantities', () => {
   const api = fs.readFileSync('mobile_scanner_app/lib/services/api_client.dart', 'utf8');
   const screen = fs.readFileSync('mobile_scanner_app/lib/screens/scanner_home_screen.dart', 'utf8');
