@@ -11031,13 +11031,15 @@
     }
     setBinTransferLoading('Loading bin locations...');
     const data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
-    const fromOptions = sourceBinOptionList(data.bins || data.sourceBins || []);
-    const firstSource = binOptionValue((data.bins || data.sourceBins || [])[0]);
+    const bins = Array.isArray(data?.bins) ? data.bins : Array.isArray(data?.sourceBins) ? data.sourceBins : [];
+    const destinationBins = Array.isArray(data?.destinationBins) ? data.destinationBins : [];
+    const fromOptions = sourceBinOptionList(bins);
+    const firstSource = binOptionValue(bins[0]);
     $$('.bin-transfer-from').forEach((select) => {
       select.innerHTML = fromOptions.replace('<option value="ALL">All</option>', '<option value="ALL">All bins</option>');
       setSourceBins(select, firstSource ? [firstSource] : []);
     });
-    applyDestinationBinOptions({ bins: (data.destinationBins || []).filter((bin) => binOptionKey(binOptionValue(bin)) !== binOptionKey(firstSource)) }, '');
+    applyDestinationBinOptions({ bins: destinationBins.filter((bin) => binOptionKey(binOptionValue(bin)) !== binOptionKey(firstSource)) }, '');
     renderBinTransferParts([], firstSource ? 'Click Show Parts to load stock from the selected source bin.' : 'No active source bins have stock for this dealer.');
   }
 

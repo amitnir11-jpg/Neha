@@ -130,6 +130,9 @@ function requestRequirement(req) {
   if (/^\/labels\/logs(?:\/|$)/.test(path)) return requirement('bin-label-print',format?'export':'view');
   if (/^\/labels\/log(?:\/|$)/.test(path)) return requirement('bin-label-print','print');
   if (/^\/labels\/preview(?:\/|$)/.test(path)||/^\/(?:label-parts|source-bins)(?:\/|$)/.test(path)) return requirement('bin-label-print','view');
+  if (method === 'GET' && /^\/(?:bins|source-bins|destination-bins|to-bins)(?:\/|$)/.test(path)) return requirement('bin-source','view');
+  if (method === 'GET' && /^\/parts(?:\/|$)/.test(path)) return requirement('bin-transfer-operation','view');
+  if (method === 'GET' && /^\/history(?:\/|$)/.test(path)) return requirement('bin-transfer-history','view');
   return requirement(/history/.test(path)?'bin-transfer-history':/label/.test(path)?'bin-label-print':'bin-transfer-operation',/export/.test(path)?'export':/print/.test(path)?'print':methodAction(method));
  }
  if (base === '/api/reconciliation'||base === '/api/dealer-stock') {
