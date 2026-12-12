@@ -14595,7 +14595,7 @@
   }
   function permittedReportTypes() {
     if (!state.effectiveAccessLoaded) return [];
-    return Object.keys(REPORT_TITLES).filter((type) => {
+    return [...new Set(Object.keys(REPORT_TITLES).map(type => type === 'wrong-not-found-master' ? 'invalid-scan-report' : type))].filter((type) => {
       const permission = state.effectiveAccess[`report:${type}`];
       return permission?.show === true && permission?.view === true;
     });
@@ -14622,12 +14622,14 @@
     const permitted = new Set(permittedReportTypes());
     Array.from(select.options).forEach((option) => {
       if (!option.value) return;
-      const allowed = permitted.has(option.value);
+      const normalizedType = option.value === 'wrong-not-found-master' ? 'invalid-scan-report' : option.value;
+      const allowed = permitted.has(normalizedType);
       option.hidden = !allowed;
       option.disabled = !allowed;
     });
     $$('.report-tab').forEach((button) => {
-      const allowed = permitted.has(button.dataset.reportType);
+      const reportType = button.dataset.reportType === 'wrong-not-found-master' ? 'invalid-scan-report' : button.dataset.reportType;
+      const allowed = permitted.has(reportType);
       button.hidden = !allowed;
       button.disabled = !allowed;
       button.setAttribute('aria-hidden', String(!allowed));
@@ -14656,6 +14658,9 @@
     const data = await api('/api/auth/effective-access'); const effective = data.effective || {};
     state.effectiveAccess = effective;
     state.effectiveAccessLoaded = true;
+    // A report is listed as one permission resource; its Show and View grants
+    // determine availability for all supported roles (including Admin).
+    applyReportPermissionVisibility();
     Object.entries(effective).forEach(([resource, permissions]) => {
       if (!resource.startsWith('tab:')) return;
       const view = resource.slice(4); const link = $(`.side-link[data-view="${CSS.escape(view)}"]`);

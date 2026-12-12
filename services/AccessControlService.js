@@ -71,7 +71,12 @@ function effectivePermissions(policy, user, resourceId) {
  const roleOverride = rolePolicy[canonicalId] || rolePolicy[resourceId] || {};
  const userPolicy = policy?.users?.[String(user?.id || user?._id || '')] || {};
  const userOverride = userPolicy[canonicalId] || userPolicy[resourceId] || {};
- const reportAllowlist = current === 'audit_user' && Object.keys(rolePolicy).some(key => key.startsWith('report:'));
+ const roleHasReportPolicy = Object.keys(rolePolicy).some(key => key.startsWith('report:'));
+ const userHasReportPolicy = Object.keys(userPolicy).some(key => key.startsWith('report:'));
+ const reportAllowlist = resource.kind === 'report' && (roleHasReportPolicy || userHasReportPolicy);
+ // Admin, Audit User, and Mobile User report access is configured through
+ // the Report Permissions matrix. Do not expose every report by role default.
+ if (resource.kind === 'report' && ['admin', 'audit_user', 'mobile_user'].includes(current)) Object.assign(result, blank(resource));
  // Admin may find parts by default. Changes require an explicit grant.
  if (current === 'admin' && canonicalId === 'function:part-master') Object.assign(result, permitted(resource, ['show','view']));
  if (current === 'admin' && canonicalId === 'function:scan-history') Object.assign(result, permitted(resource, ['show','view']));
@@ -82,8 +87,17 @@ function effectivePermissions(policy, user, resourceId) {
  // Explicit role actions govern every user tagged with that role. Individual
  // overrides apply only where the role leaves an action unspecified.
  resource.actions.forEach(action => {
+   const roleReportOverride = resource.kind === 'report' && resource.id === 'report:invalid-scan-report'
+     ? (rolePolicy['report:wrong-not-found-master'] || {})[action]
+     : undefined;
+   const userReportOverride = resource.kind === 'report' && resource.id === 'report:invalid-scan-report'
+     ? (userPolicy['report:wrong-not-found-master'] || {})[action]
+     : undefined;
    if (typeof roleOverride[action] === 'boolean') result[action] = roleOverride[action];
-   else if (typeof userOverride[action] === 'boolean' && !(resource.kind === 'report' && reportAllowlist)) result[action] = userOverride[action];
+   else if (typeof roleReportOverride === 'boolean') result[action] = roleReportOverride;
+   else if (typeof userOverride[action] === 'boolean' && !(resource.kind === 'report' && roleHasReportPolicy)) result[action] = userOverride[action];
+   else if (typeof userReportOverride === 'boolean' && !(resource.kind === 'report' && roleHasReportPolicy)) result[action] = userReportOverride;
+   if (resource.kind === 'report' && reportAllowlist && !Object.hasOwn(roleOverride, action) && !Object.hasOwn(userOverride, action) && !Object.hasOwn(rolePolicy['report:wrong-not-found-master'] || {}, action) && !Object.hasOwn(userPolicy['report:wrong-not-found-master'] || {}, action)) result[action] = false;
  });
  // Import is the grant for the whole dealer-stock upload workflow, including
  // opening its panel, downloading its template and reviewing uploaded stock.
