@@ -359,7 +359,10 @@ function matrixAccessError(user, req) {
   if (['/api/admin', '/api/admin-delete', '/api/users', '/api/system', '/api/backup', '/api/audit-backup', '/api/scan-audit', '/api/master-catalogue', '/api/bin-master'].includes(base)) return adminOnly;
   if (base === '/api/dealers') return adminOnly;
   if (base === '/api/audit' && !(method === 'GET' && path === '/active')) return adminOnly;
-  if (base === '/api/reconciliation' || base === '/api/dealer-stock') return adminOnly;
+  // Reconciliation endpoints are individually permission-gated by the
+  // access-control matrix. Keep the legacy Admin-only boundary only for
+  // dealer-stock mutations outside an explicit upload grant.
+  if (base === '/api/dealer-stock') return adminOnly;
   if (base === '/api/devices' || base === '/api/scanner-network' || base === '/api/settings') return adminOnly;
 
   if (base === '/api/master' || base === '/api/master-parts') {

@@ -2119,8 +2119,8 @@ async function deleteDealerStockHandler(req, res) {
   }
 }
 
-router.get('/dealer-stock-template', auth.requireAuth, auth.requireAdmin, sendDealerStockTemplate);
-router.post(['/upload-stock', '/upload'], auth.requireAuth, auth.requireAdmin, upload.single('file'), uploadDealerStockHandler);
+router.get('/dealer-stock-template', auth.requireAuth, sendDealerStockTemplate);
+router.post(['/upload-stock', '/upload'], auth.requireAuth, upload.single('file'), uploadDealerStockHandler);
 router.get(['/stock-preview', '/preview/:dealerCode/:auditId'], auth.requireAuth, previewDealerStockHandler);
 router.patch('/stock/:id', auth.requireAuth, auth.requireAdmin, correctDealerStockPartHandler);
 router.post('/stock-review-exceptions', auth.requireAuth, auth.requireAdmin, exportDealerStockReviewExceptions);
