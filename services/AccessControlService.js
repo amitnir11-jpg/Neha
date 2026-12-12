@@ -44,7 +44,9 @@ function roleDefaultPermissions(resource, current) {
   if (resource.id === 'tab:reports') return permitted(resource, ['show', 'view']);
   // Keep backward-compatible role baseline for existing audit accounts;
   // explicit role/user false grants still override it per action below.
-  if (resource.kind === 'report') return current === 'audit_user' ? permitted(resource, ['show', 'view', 'export', 'print']) : permitted(resource, ['show', 'view']);
+  // Reports are available only when explicitly granted in the role or user
+  // policy. An Audit User role grant therefore acts as a report allowlist.
+  if (resource.kind === 'report') return current === 'audit_user' ? blank(resource) : permitted(resource, ['show', 'view']);
   if (resource.kind === 'module') return OPERATOR_TABS.has(resource.id) ? permitted(resource, ['show', 'view']) : blank(resource);
   if (resource.id === 'function:scan-bin-create' && current === 'mobile_user') return blank(resource);
   if (current === 'audit_user' && resource.id === 'function:scan-history') return permitted(resource, ['show', 'view']);

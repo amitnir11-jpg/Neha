@@ -14617,6 +14617,12 @@
       option.hidden = !allowed;
       option.disabled = !allowed;
     });
+    $$('.report-tab').forEach((button) => {
+      const allowed = permitted.has(button.dataset.reportType);
+      button.hidden = !allowed;
+      button.disabled = !allowed;
+      button.setAttribute('aria-hidden', String(!allowed));
+    });
     const fallback = permittedReportTypes()[0] || '';
     if (!permitted.has(select.value)) {
       if (fallback) setReportTab(fallback, { persist: false });
@@ -14763,11 +14769,6 @@
         toast('This tab is not permitted for your account.', 'error');
         viewId = fallback;
       }
-    }
-    if (['audit_user', 'mobile_user'].includes(role)
-      && !['dashboard', 'scan', 'binTransfer', 'reports', 'master'].includes(viewId)) {
-      toast('This section is not available for your role.', 'error');
-      return;
     }
     if (viewId === 'reports' && state.user?.permissions?.canViewReports === false) {
       toast('Report access is disabled for this account.', 'error');
