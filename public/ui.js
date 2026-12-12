@@ -7507,8 +7507,8 @@
   }
 
   function queueDashboardRefresh(delay = 450) {
-    // Batch rapid APK scans into one dashboard request while keeping every
-    // open browser screen current without an operator clicking Refresh.
+    // Coalesce realtime notifications, then respect the five-minute refresh
+    // window. Operators can always bypass it with the Refresh button.
     clearTimeout(state.dashboardRefreshTimer);
     state.dashboardRefreshTimer = setTimeout(() => {
       state.dashboardRefreshTimer = null;
@@ -7516,7 +7516,15 @@
         state.dashboardLoaded = false;
         return;
       }
-      loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
+      const remaining = 300000 - (Date.now() - state.dashboardLastLoadedAt);
+      if (state.dashboardLoaded && remaining > 0) {
+        state.dashboardRefreshTimer = setTimeout(() => {
+          state.dashboardRefreshTimer = null;
+          if ($('#dashboard')?.classList.contains('active')) loadDashboard().catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
+        }, remaining);
+        return;
+      }
+      loadDashboard().catch((error) => console.warn('[DASHBOARD] realtime refresh failed', error));
     }, Math.max(100, Number(delay) || 450));
   }
 
@@ -13283,7 +13291,11 @@
 
   function startDashboardFallbackRefresh() {
     if (state.dashboardFallbackTimer) clearInterval(state.dashboardFallbackTimer);
-    state.dashboardFallbackTimer = null;
+    state.dashboardFallbackTimer = setInterval(() => {
+      if (!document.hidden && $('#dashboard')?.classList.contains('active')) {
+        loadDashboard().catch((error) => console.warn('[DASHBOARD] scheduled refresh failed', error));
+      }
+    }, 300000);
   }
 
   function expandCodeRange(startValue, endValue) {
