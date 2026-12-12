@@ -46,6 +46,7 @@ const scanModification = require('../services/ScanModificationService');
 const pendingUpiStateRefreshes = new Map();
 let activeUpiStateRefreshes = 0;
 const MAX_PARALLEL_UPI_REFRESHES = 2;
+let pendingEnterpriseRealtimeRefresh = null;
 
 function scheduleUpiStateRefreshAfterResponse(scan, req) {
   const upiCode = upiCodeValue(scan);
@@ -1622,7 +1623,60 @@ async function logDuplicateScan(scan = {}, existing = {}, reason = 'Duplicate sc
   }
 }
 
-async function emitEnterpriseRealtime(io, scans = []) {
+function queueEnterpriseRealtimeRefresh(io, scans = []) {
+  if (!pendingEnterpriseRealtimeRefresh) {
+    pendingEnterpriseRealtimeRefresh = { io, scans: [], count: 0, timer: null };
+  }
+  const pending = pendingEnterpriseRealtimeRefresh;
+  pending.io = io;
+  pending.count += scans.length;
+  pending.scans.push(...scans);
+  // Preserve the newest rows while bounding memory during a burst of scanner
+  // traffic. The count still reflects every committed scan in the burst.
+  if (pending.scans.length > 200) pending.scans.splice(0, pending.scans.length - 200);
+  if (pending.timer) return;
+  const delay = Math.max(250, Number(process.env.SCAN_REALTIME_AGGREGATE_DELAY_MS) || 1000);
+  pending.timer = setTimeout(async () => {
+    const batch = pendingEnterpriseRealtimeRefresh;
+    pendingEnterpriseRealtimeRefresh = null;
+    if (!batch || !batch.io) return;
+    const targetIo = batch.io;
+    let stats = null;
+    let recent = [];
+    try {
+      [stats, recent] = await Promise.all([
+        inventory.dashboardStats ? inventory.dashboardStats({}) : null,
+        Inventory.find(inventory.applyTransactionScanFilter ? inventory.applyTransactionScanFilter({}) : {})
+          .sort({ timestamp: -1, createdAt: -1 })
+          .limit(10)
+          .lean()
+      ]);
+    } catch (error) {
+      logSync('realtime aggregate refresh failed', { message: error.message });
+    }
+    const publicScans = batch.scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
+    const recentPublic = recent.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
+    const realtimePayload = {
+      source: 'sync-api',
+      count: batch.count,
+      scans: publicScans,
+      stats,
+      recent: recentPublic,
+      at: new Date()
+    };
+    targetIo.emit('reports:update', realtimePayload);
+    targetIo.emit('warehouse:feed', realtimePayload);
+    targetIo.emit('inventory:update', realtimePayload);
+    targetIo.emit('stats:update', stats || realtimePayload);
+    targetIo.emit('dashboard:update', realtimePayload);
+    targetIo.emit('scan:last10:update', recentPublic);
+    targetIo.emit('syncData', realtimePayload);
+    logSync('socket broadcast success', { count: Math.min(batch.count, 20), events: ['scan:saved', 'inventory:update', 'stats:update', 'dashboard:update', 'reports:update', 'warehouse:feed', 'syncData'] });
+  }, delay);
+  if (typeof pending.timer.unref === 'function') pending.timer.unref();
+}
+
+function emitEnterpriseRealtime(io, scans = []) {
   if (!io) return;
   const publicScans = scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
   publicScans.slice(-20).forEach((scan) => {
@@ -1630,38 +1684,9 @@ async function emitEnterpriseRealtime(io, scans = []) {
     io.emit('scan:new', scan);
     io.emit('scanData', scan);
   });
-  let stats = null;
-  let recent = [];
-  try {
-    [stats, recent] = await Promise.all([
-      inventory.dashboardStats ? inventory.dashboardStats({}) : null,
-      Inventory.find(inventory.applyTransactionScanFilter ? inventory.applyTransactionScanFilter({}) : {})
-        .sort({ timestamp: -1, createdAt: -1 })
-        .limit(10)
-        .lean()
-    ]);
-  } catch (error) {
-    logSync('realtime aggregate refresh failed', { message: error.message });
-  }
-  const recentPublic = recent.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
-  const realtimePayload = {
-    source: 'sync-api',
-    count: publicScans.length,
-    scans: publicScans,
-    stats,
-    recent: recentPublic,
-    at: new Date()
-  };
-  io.emit('reports:update', realtimePayload);
-  io.emit('warehouse:feed', realtimePayload);
-  // Mobile/APK scans need the same aggregate notifications as browser scans.
-  // The individual event updates history; these refresh stock-dependent views.
-  io.emit('inventory:update', { ...realtimePayload, scans: publicScans });
-  io.emit('stats:update', stats || realtimePayload);
-  io.emit('dashboard:update', realtimePayload);
-  io.emit('scan:last10:update', recentPublic);
-  io.emit('syncData', realtimePayload);
-  logSync('socket broadcast success', { count: Math.min(publicScans.length, 20), events: ['scan:saved', 'inventory:update', 'stats:update', 'dashboard:update', 'reports:update', 'warehouse:feed', 'syncData'] });
+  // Scan acknowledgement must not wait for global dashboard aggregation. The
+  // saved row is already committed; send aggregate refreshes in a short batch.
+  queueEnterpriseRealtimeRefresh(io, scans);
 }
 
 async function findManualPartBinDuplicate(scan = {}) {
@@ -2485,7 +2510,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
       if (retryExisting) {
         await refreshInventoryUpiState(retryExisting).catch(() => undefined);
         await recordPartBinLocationFromScan(retryExisting).catch(() => undefined);
-        await emitEnterpriseRealtime(req.io || req.app.get('io'), [retryExisting]).catch(() => undefined);
+        emitEnterpriseRealtime(req.io || req.app.get('io'), [retryExisting]);
         return {
           status: 'synced',
           scan: retryExisting,
