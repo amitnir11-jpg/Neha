@@ -1337,20 +1337,9 @@
                     <option value="60">60 seconds</option>
                   </select>
                 </label>
-                <label>Session Expiry Timeout
-                  <select id="sessionExpiryTimeout">
-                    <option value="60">60 seconds</option>
-                    <option value="90">90 seconds</option>
-                    <option value="120">120 seconds</option>
-                    <option value="180">180 seconds</option>
-                    <option value="300">5 minutes</option>
-                    <option value="600">10 minutes</option>
-                    <option value="1800">30 minutes</option>
-                    <option value="3600">60 minutes</option>
-                  </select>
-                </label>
+                <span>Session remains active until the user logs out or an administrator revokes it.</span>
                 <label class="toggle"><input id="sessionActivityMonitoring" type="checkbox" checked disabled>Session Activity Monitoring</label>
-                <span id="sessionSettingsStatus" class="muted" role="status" aria-live="polite">Automatic recovery enabled · 15 second heartbeat · 60 second timeout</span>
+                <span id="sessionSettingsStatus" class="muted" role="status" aria-live="polite">Automatic recovery enabled · 15 second heartbeat · session stays active until logout</span>
               </div>
               <p class="muted smart-bin-settings-note super-admin-only">Sessions expire after inactivity. Browser-close notices are best-effort; page refresh does not end a session.</p>
             </section>

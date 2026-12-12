@@ -6839,7 +6839,7 @@
     if (timeout) timeout.value = String(settings.sessionExpiryTimeoutSeconds);
     if (monitoring) monitoring.checked = settings.activityMonitoringEnabled;
     if (status) {
-      status.textContent = `${settings.automaticRecoveryEnabled ? 'Automatic recovery enabled' : 'Automatic recovery disabled'} · ${settings.heartbeatIntervalSeconds} second heartbeat · ${settings.sessionExpiryTimeoutSeconds} second timeout`;
+      status.textContent = `${settings.automaticRecoveryEnabled ? 'Automatic recovery enabled' : 'Automatic recovery disabled'} · ${settings.heartbeatIntervalSeconds} second heartbeat · session stays active until logout`;
     }
   }
 
@@ -17207,7 +17207,6 @@
     $('#smartBinMaxLocationsInput')?.addEventListener('change', () => saveSmartBinSuggestionSettings().catch((error) => toast(error.message, 'error')));
     $('#sessionRecoveryEnabled')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#sessionHeartbeatInterval')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
-    $('#sessionExpiryTimeout')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#sessionActivityMonitoring')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#smartBinExistingBinSelect')?.addEventListener('change', () => refreshSmartBinActionLabels(smartBinPromptPayload || {}));
     $('#smartBinUseExistingBtn')?.addEventListener('click', () => resolveSmartBinSuggestionAction('USE_EXISTING_BIN', smartBinPromptPayload || {}).catch((error) => toast(error.message, 'error')));

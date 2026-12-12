@@ -20,7 +20,9 @@ const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'adm
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const MOBILE_TOKEN_TTL = String(process.env.MOBILE_JWT_EXPIRES_IN || '30d').trim() || '30d';
 const AUTH_COOKIE_NAME = 'daksh_auth';
-const AUTH_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
+// Keep browser sessions alive until explicit logout. Server side session state
+// remains authoritative and can still be ended by logout or an administrator.
+const AUTH_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const ROLES = ['super_admin', 'admin', 'audit_user', 'mobile_user'];
 const LEGACY_ROLE_MAP = {
   super_admin: 'super_admin',
@@ -86,7 +88,7 @@ function publicUser(user) {
   };
 }
 
-function signToken(user, sessionId, expiresIn = '12h') {
+function signToken(user, sessionId, expiresIn = '3650d') {
   return jwt.sign({ ...publicUser(user), sid: sessionId }, JWT_SECRET, { expiresIn });
 }
 
@@ -297,13 +299,18 @@ async function requireAuth(req, res, next) {
     }
     return accessControl.enforceRequestAccess(req, res, next);
   } catch (error) {
-    console.error('Auth database check failed', {
+    const databaseUnavailable = isDatabaseConnectionError(error);
+    console.error('Auth access check failed', {
       url: safeRequestUrl(req),
+      databaseUnavailable,
+      name: error.name,
       message: error.message
     });
-    return res.status(503).json({
+    return res.status(databaseUnavailable ? 503 : 500).json({
       success: false,
-      message: 'Database connection is temporarily unavailable. Please retry.'
+      message: databaseUnavailable
+        ? 'Database connection is temporarily unavailable. Please retry.'
+        : 'Access could not be verified right now. Please retry.'
     });
   }
 }

@@ -8,7 +8,10 @@ const SESSION_SETTINGS_KEY = 'auth-session-management';
 const DEFAULT_SESSION_SETTINGS = {
   automaticRecoveryEnabled: true,
   heartbeatIntervalSeconds: 15,
-  sessionExpiryTimeoutSeconds: 60,
+  // Retain authenticated sessions until explicit logout or administrative
+  // revocation. This value remains in settings for compatibility with older
+  // clients, but is no longer an automatic logout timer.
+  sessionExpiryTimeoutSeconds: 315360000,
   activityMonitoringEnabled: true
 };
 const SETTINGS_CACHE_TTL_MS = 5000;
@@ -87,7 +90,7 @@ async function saveSettings(input = {}, updatedBy = '') {
 }
 
 function timeoutMs(settings = DEFAULT_SESSION_SETTINGS) {
-  return settings.sessionExpiryTimeoutSeconds * 1000;
+  return Number.MAX_SAFE_INTEGER;
 }
 
 function deviceType(req = {}) {
