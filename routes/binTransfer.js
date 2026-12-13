@@ -546,6 +546,10 @@ async function dealerBins(dealerCode, auditId = '') {
 
 async function destinationBinsForDealer(dealerCode, sourceBins = [], auditId = '') {
   const { toBins } = await dealerBins(dealerCode, auditId);
+  return destinationBinsFromList(toBins, sourceBins);
+}
+
+function destinationBinsFromList(toBins = [], sourceBins = []) {
   const activeCodes = toBins.map((bin) => upper(bin.binCode));
   const requested = arrayInput(sourceBins).map(upper).filter(Boolean);
   const excluded = new Set(requested.includes('ALL') ? activeCodes : requested.filter((bin) => bin !== 'ALL'));
@@ -640,7 +644,10 @@ router.get('/bins', auth.requireAuth, async (req, res) => {
     // locations.
     const allBins = binData.toBins;
     const sourceBins = arrayInput(req.query.sourceBins || req.query.sourceBin || req.query.fromBins || req.query.fromBin);
-    const destinationData = await destinationBinsForDealer(dealerCode, sourceBins, auditId);
+    // dealerBins already computed the live ledger for the source list. Reuse
+    // that exact result for destinations instead of running the full stock
+    // ledger query a second time on every Bin Transfer page load.
+    const destinationData = destinationBinsFromList(binData.toBins, sourceBins);
     const destinationBins = destinationData.bins;
     const message = destinationBins.length ? '' : 'No eligible existing destination bin. Create a new destination bin or change the selected source bins.';
     return res.json({

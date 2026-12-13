@@ -140,6 +140,7 @@ test('Bin Transfer only exposes live positive-stock bins and scopes multi-bin se
     await routeHandler('/bins')({ query: { dealerCode: '11646', auditId: 'AUD1' } }, bins);
     assert.deepEqual(bins.payload.bins.map((bin) => bin.binCode), ['1', '6']);
     assert.deepEqual(bins.payload.allBins.map((bin) => bin.binCode), ['1', '6']);
+    assert.equal(seenFilters.length, 1, 'the page load should calculate the stock ledger once and reuse it for destinations');
     assert.equal(seenFilters[0].dealerCode, '11646');
     assert.equal(seenFilters[0].auditId, 'AUD1');
 
@@ -154,6 +155,13 @@ test('Bin Transfer only exposes live positive-stock bins and scopes multi-bin se
     Inventory.find = inventoryFind;
     Bin.find = binFind;
   }
+});
+
+test('Bin Transfer retries transient database startup errors and clears the loading state on final failure', () => {
+  const ui = fs.readFileSync('public/ui.js', 'utf8');
+  assert.match(ui, /Number\(error\.status\) !== 503 \|\| attempt >= 2/);
+  assert.match(ui, /setBinTransferLoadError\(error\.message\)/);
+  assert.match(ui, /setText\('binTransferSourceCount', 'Unavailable'\)/);
 });
 
 test('destination options use stocked bins plus explicitly created active empty destinations', async () => {
@@ -184,5 +192,5 @@ test('Create New Bin sits before Select All and initial source excludes itself',
   const ui = fs.readFileSync('public/ui.js', 'utf8');
   assert.ok(html.indexOf('id="binTransferCreateDestinationBtn"') < html.indexOf('id="binTransferSelectAllBtn"'));
   assert.match(ui, /setSourceBins\(select, firstSource \? \[firstSource\] : \[\]\)/);
-  assert.match(ui, /data\.destinationBins \|\| \[\]\)\.filter\(\(bin\) => binOptionKey\(binOptionValue\(bin\)\) !== binOptionKey\(firstSource\)\)/);
+  assert.match(ui, /destinationBins\.filter\(\(bin\) => binOptionKey\(binOptionValue\(bin\)\) !== binOptionKey\(firstSource\)\)/);
 });

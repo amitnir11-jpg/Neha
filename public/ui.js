@@ -11153,7 +11153,26 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('binTransferPartsCount', 'Loading...');
   }
 
+  function setBinTransferLoadError(message = 'Could not load bins. Click Refresh to try again.') {
+    const option = '<option value="">Bins unavailable — retry</option>';
+    $$('.bin-transfer-from').forEach((select) => { select.innerHTML = option; select.value = ''; });
+    $$('.bin-transfer-to').forEach((select) => { select.innerHTML = option; select.value = ''; });
+    state.binTransferDestinationBins = [];
+    setText('binTransferSourceCount', 'Unavailable');
+    setText('binTransferDestinationCount', 'Unavailable');
+    setBinTransferSubmitDisabled(true);
+    setText('binTransferPartsCount', 'Unavailable');
+    const text = `${message || 'Could not load bins.'} Click Refresh to try again.`;
+    if ($('#binTransferPartsRows')) $('#binTransferPartsRows').innerHTML = `<tr><td colspan="10" class="muted">${escapeHtml(text)}</td></tr>`;
+    const messageNode = $('#binTransferMessage');
+    if (messageNode) {
+      messageNode.className = 'form-message error';
+      messageNode.textContent = text;
+    }
+  }
+
   let binTransferStockRefreshTimer = null;
+  let binTransferBinsPending = null;
   function queueBinTransferStockRefresh() {
     clearTimeout(binTransferStockRefreshTimer);
     binTransferStockRefreshTimer = setTimeout(async () => {
@@ -11171,7 +11190,17 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }, 100);
   }
 
-  async function loadBinTransferBins(dealerCode) {
+  function loadBinTransferBins(dealerCode) {
+    const normalizedDealer = cleanDealerCode(dealerCode || '');
+    if (binTransferBinsPending?.dealerCode === normalizedDealer) return binTransferBinsPending.promise;
+    const promise = loadBinTransferBinsRequest(normalizedDealer).finally(() => {
+      if (binTransferBinsPending?.promise === promise) binTransferBinsPending = null;
+    });
+    binTransferBinsPending = { dealerCode: normalizedDealer, promise };
+    return promise;
+  }
+
+  async function loadBinTransferBinsRequest(dealerCode) {
     state.binTransferLoadedParts = [];
     state.binTransferExplicitDestinationBin = '';
     if (!dealerCode) {
@@ -11185,7 +11214,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       return;
     }
     setBinTransferLoading('Loading bin locations...');
-    const data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
+    let data;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
+        break;
+      } catch (error) {
+        // Railway can briefly return 503 while PostgreSQL reconnects or the
+        // service is starting. Retry this read with backoff so the page does
+        // not remain stuck in its loading state after the database recovers.
+        if (Number(error.status) !== 503 || attempt >= 2) {
+          setBinTransferLoadError(error.message);
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 1800 : 3500));
+      }
+    }
     const bins = Array.isArray(data?.bins) ? data.bins : Array.isArray(data?.sourceBins) ? data.sourceBins : [];
     const destinationBins = Array.isArray(data?.destinationBins) ? data.destinationBins : [];
     const fromOptions = sourceBinOptionList(bins);
