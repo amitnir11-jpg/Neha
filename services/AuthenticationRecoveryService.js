@@ -14,6 +14,7 @@ const GRANT_TTL_MS = 10 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const MAX_USERNAME_CHALLENGES_PER_IP = 3;
+const USERNAME_RECOVERY_EMAIL_SENTINEL = 'username-recovery@invalid.local';
 const GENERIC_START = 'If the account can be recovered with the details provided, a verification code has been sent to its registered email address.';
 const INVALID = 'The verification could not be completed. Check the details or request a new code.';
 const QUESTIONS = Object.freeze([
@@ -152,7 +153,7 @@ async function startUsername(req) {
   }
   const rawChallenge = crypto.randomBytes(32).toString('base64url');
   await RecoveryChallenge.create({
-    challengeHash: digest(rawChallenge), email: '', purpose: 'username', username: null,
+    challengeHash: digest(rawChallenge), email: USERNAME_RECOVERY_EMAIL_SENTINEL, purpose: 'username', username: null,
     codeHash: digest(crypto.randomBytes(32)), codeExpiresAt: new Date(now.getTime() + CODE_TTL_MS),
     attemptCount: 0, expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS), requestIp: ip, createdAt: now
   });
@@ -196,7 +197,7 @@ async function verifyEmail(body, req) {
 async function verifyAnswer(body, req) {
   const raw = clean(body.challengeId, 100);
   const challenge = await loadChallenge(raw, '', true);
-  const usernameWithoutEmail = challenge?.purpose === 'username' && !challenge.email;
+  const usernameWithoutEmail = challenge?.purpose === 'username' && challenge.email === USERNAME_RECOVERY_EMAIL_SENTINEL;
   if (!challenge || (!usernameWithoutEmail && !challenge.emailVerifiedAt) || challenge.grantHash || !findQuestion(body.questionKey)) return { status: 400, success: false, message: INVALID };
   if (challenge.lockedUntil && new Date(challenge.lockedUntil).getTime() > Date.now()) {
     return { status: 429, success: false, message: 'Too many incorrect security answers. Please wait 15 minutes before trying again.' };
@@ -292,4 +293,4 @@ async function setSecurityQuestion(user, questionKey, answer, req) {
   return { status: 200, success: true, message: 'Your recovery security question has been saved.' };
 }
 
-module.exports = { GENERIC_START, INVALID, QUESTIONS, complete, findQuestion, passwordProblem, setSecurityQuestion, start, startUsername, verifyAnswer, verifyEmail };
+module.exports = { GENERIC_START, INVALID, QUESTIONS, USERNAME_RECOVERY_EMAIL_SENTINEL, complete, findQuestion, passwordProblem, setSecurityQuestion, start, startUsername, verifyAnswer, verifyEmail };

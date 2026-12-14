@@ -81,7 +81,7 @@ test('username recovery starts without email and returns only the supported ques
     assert.ok(result.challengeId);
     assert.ok(result.questions.some(item => item.key === 'first_school'));
     assert.equal(Object.hasOwn(result, 'accounts'), false);
-    assert.equal(saved.email, '');
+    assert.equal(saved.email, recovery.USERNAME_RECOVERY_EMAIL_SENTINEL);
     assert.equal(saved.purpose, 'username');
     assert.equal(Object.hasOwn(saved, 'username'), true);
     assert.equal(saved.username, null);
@@ -107,7 +107,7 @@ test('email-free username recovery verifies Argon2id answers before revealing ma
   };
   const rawChallenge = 'email-free-username-challenge';
   const challenge = {
-    _id: 'challenge-no-email', email: '', purpose: 'username', username: null,
+    _id: 'challenge-no-email', email: recovery.USERNAME_RECOVERY_EMAIL_SENTINEL, purpose: 'username', username: null,
     challengeHash: crypto.createHash('sha256').update(rawChallenge).digest('hex'),
     expiresAt: new Date(Date.now() + 60_000), attemptCount: 0, emailVerifiedAt: null,
     usedAt: null, grantHash: null, verifiedUserIds: []
@@ -145,7 +145,7 @@ test('email-free username recovery locks after five incorrect answers', async ()
   };
   const rawChallenge = 'username-lockout-challenge';
   const challenge = {
-    _id: 'challenge-lockout', email: '', purpose: 'username',
+    _id: 'challenge-lockout', email: recovery.USERNAME_RECOVERY_EMAIL_SENTINEL, purpose: 'username',
     challengeHash: crypto.createHash('sha256').update(rawChallenge).digest('hex'),
     expiresAt: new Date(Date.now() + 60_000), attemptCount: 0, emailVerifiedAt: null,
     usedAt: null, grantHash: null
@@ -326,7 +326,7 @@ test('public recovery start API keeps account existence private', async t => {
     assert.ok(body.challengeId);
     assert.doesNotMatch(JSON.stringify(body), /missing@example\.com|username|role/i);
     assert.equal(created.length, 2);
-    assert.equal(created[0].email, '');
+    assert.equal(created[0].email, recovery.USERNAME_RECOVERY_EMAIL_SENTINEL);
     assert.equal(created[0].purpose, 'username');
     assert.match(created[1].codeHash, /^[a-f0-9]{64}$/);
     assert.equal(Object.hasOwn(created[1], 'code'), false);
