@@ -1428,6 +1428,7 @@ model PasswordResetToken {
   userAgent String?
   appEnv    String    @default("production")
   adminTriggered Boolean @default(false)
+  updatedAt DateTime  @updatedAt
 
   @@index([userId])
   @@index([expiresAt])
@@ -1455,6 +1456,7 @@ model AuthenticationRecoveryChallenge {
   usedAt          DateTime?
   requestIp       String?
   createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   @@index([email, createdAt])
   @@index([requestIp, createdAt])
