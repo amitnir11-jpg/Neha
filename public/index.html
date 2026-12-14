@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=20260902-login-shell-v1" onerror="console.error('[DAKSH_LOGIN_ASSET] style.css failed', this.href)">
   <link rel="stylesheet" href="/professional-theme.css?v=20260908-enterprise-theme-v3">
   <link rel="stylesheet" href="/css/select-system.css?v=20260908-enterprise-select-v3">
-  <link rel="stylesheet" href="/css/login.css?v=20261214-username-recovery-v4" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
+  <link rel="stylesheet" href="/css/login.css?v=20261214-username-recovery-v5" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
   <script>
     (function () {
       var startedAt = Date.now();
@@ -143,7 +143,10 @@
           </label>
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
-            <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            <span class="login-recovery-links">
+              <button class="text-link" type="button" data-login-tab="reset" data-recovery-purpose="username">Forgot Username?</button>
+              <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            </span>
           </div>
           <button class="primary-button login-submit" type="submit">
             <span>Log in</span>
@@ -176,7 +179,10 @@
           </label>
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
-            <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            <span class="login-recovery-links">
+              <button class="text-link" type="button" data-login-tab="reset" data-recovery-purpose="username">Forgot Username?</button>
+              <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            </span>
           </div>
           <button class="primary-button login-submit" type="submit">
             <span>PIN Login</span>
@@ -349,7 +355,7 @@
 
   <script src="/config.js"></script>
   <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
-  <script src="/js/app.js?v=20261214-username-recovery-v4" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
+  <script src="/js/app.js?v=20261214-username-recovery-v5" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
 </body>
 </html>

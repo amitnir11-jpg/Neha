@@ -318,6 +318,14 @@ body[data-page="login"].login-body .remember-option input {
   accent-color: var(--login-primary);
 }
 
+body[data-page="login"].login-body .login-recovery-links {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
 body[data-page="login"].login-body .text-link {
   min-height: 24px;
   padding: 0;
