@@ -154,6 +154,17 @@ body[data-page="login"].login-body .reset-flow > form.active {
   display: grid;
 }
 
+body[data-page="login"].login-body .recovery-screen { display: none; gap: 12px; }
+body[data-page="login"].login-body .reset-flow > .recovery-screen.active { display: grid; }
+body[data-page="login"].login-body .recovery-account-list { display: grid; gap: 8px; }
+body[data-page="login"].login-body .recovery-account-option { display: flex; align-items: center; gap: 12px; padding: 11px 13px; border: 1px solid var(--login-border); border-radius: 9px; cursor: pointer; }
+body[data-page="login"].login-body .recovery-account-option:has(input:checked) { border-color: var(--login-primary); background: #eff6ff; }
+body[data-page="login"].login-body .recovery-account-option input { width: 18px; height: 18px; accent-color: var(--login-primary); }
+body[data-page="login"].login-body .recovery-account-option span { display: grid; gap: 3px; }
+body[data-page="login"].login-body .recovery-account-option small { color: var(--login-muted); font-size: 12px; }
+body[data-page="login"].login-body .recovery-account-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+body[data-page="login"].login-body .recovery-screen select { width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--login-border); border-radius: var(--ds-radius, 8px); background: #fff; color: var(--login-text); font: inherit; }
+
 body[data-page="login"].login-body .reset-flow h2 {
   margin: 0;
   color: #172b49;

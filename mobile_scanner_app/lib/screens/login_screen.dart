@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/api_client.dart';
 import '../services/server_discovery.dart';
@@ -170,34 +171,58 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _forgotPassword() async {
-    final identifierController =
-        TextEditingController(text: _userController.text.trim());
-    final identifier = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Forgot password?'),
-        content: TextField(
-          controller: identifierController,
-          autofocus: true,
-          textInputAction: TextInputAction.done,
-          decoration:
-              const InputDecoration(labelText: 'User ID or registered email'),
-          onSubmitted: (value) => Navigator.of(dialogContext).pop(value.trim()),
+  Future<String?> _recoveryPrompt(String title, String label,
+      {String initial = '',
+      bool secret = false,
+      TextInputType? keyboard}) async {
+    final controller = TextEditingController(text: initial);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            obscureText: secret,
+            keyboardType: keyboard,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(labelText: label),
+            onSubmitted: (value) =>
+                Navigator.of(dialogContext).pop(value.trim()),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(controller.text.trim()),
+                child: const Text('Continue')),
+          ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.of(dialogContext)
-                  .pop(identifierController.text.trim()),
-              child: const Text('Send link')),
-        ],
-      ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<void> _forgotPassword() => _recover('password');
+  Future<void> _forgotUsername() => _recover('username');
+
+  Future<void> _recover(String purpose) async {
+    if (_busy) return;
+    final email = await _recoveryPrompt(
+      purpose == 'username' ? 'Forgot username' : 'Forgot password',
+      'Registered email address',
+      keyboard: TextInputType.emailAddress,
     );
-    identifierController.dispose();
-    if (!mounted || identifier == null || identifier.isEmpty) return;
+    if (!mounted || email == null || email.trim().isEmpty) return;
+    final username = purpose == 'password'
+        ? (_userController.text.trim().isEmpty
+            ? ''
+            : _userController.text.trim())
+        : '';
     setState(() {
       _busy = true;
       _message = '';
@@ -205,11 +230,129 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await _settings.saveServerUrl(_serverController.text);
       _serverController.text = await _settings.serverUrl;
-      final message =
-          await ApiClient(_settings).requestPasswordReset(identifier);
-      if (mounted) setState(() => _message = message);
+      final api = ApiClient(_settings);
+      final started = await api.startRecovery(
+          purpose: purpose, email: email, username: username);
+      final challengeId = (started['challengeId'] ?? '').toString();
+      if (challengeId.isEmpty) {
+        throw ApiException(
+            'Recovery could not be started. Check the registered email and try again.');
+      }
+      if (mounted) {
+        setState(() => _message =
+            'If the account can be recovered, a verification code has been sent to its registered email.');
+      }
+      final code = await _recoveryPrompt('Verify your email', '6-digit code',
+          keyboard: TextInputType.number);
+      if (!mounted || !context.mounted || code == null || code.isEmpty) return;
+      final verification =
+          await api.verifyRecoveryEmail(challengeId: challengeId, code: code);
+      final questions = (verification['questions'] as List<dynamic>? ?? [])
+          .cast<Map<String, dynamic>>();
+      if (questions.isEmpty) {
+        throw ApiException(
+            'No recovery question is configured for this account. Contact your Daksh administrator.');
+      }
+      if (!mounted) return;
+      final selectedQuestion = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('Security question'),
+          children: questions
+              .map((question) => SimpleDialogOption(
+                    onPressed: () => Navigator.of(dialogContext).pop(question),
+                    child: Text((question['question'] ?? '').toString()),
+                  ))
+              .toList(),
+        ),
+      );
+      if (!mounted || !context.mounted || selectedQuestion == null) return;
+      final answer = await _recoveryPrompt(
+          'Security question verification', 'Your answer');
+      if (!mounted || answer == null || answer.isEmpty) return;
+      final checked = await api.verifyRecoveryAnswer(
+        challengeId: challengeId,
+        questionKey: (selectedQuestion['key'] ?? '').toString(),
+        answer: answer,
+      );
+      final accounts = (checked['accounts'] as List<dynamic>? ?? [])
+          .cast<Map<String, dynamic>>();
+      if (accounts.isEmpty) {
+        throw ApiException(
+            'No account matched the verification details. Contact your administrator.');
+      }
+      if (!mounted) return;
+      Map<String, dynamic>? selected = accounts.first;
+      if (accounts.length > 1 || purpose == 'username') {
+        selected = await showDialog<Map<String, dynamic>>(
+          context: context,
+          builder: (dialogContext) {
+            var chosen = accounts.first;
+            return StatefulBuilder(
+                builder: (context, setDialogState) => AlertDialog(
+                      title: const Text('Select your username'),
+                      content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: accounts
+                              .map((account) =>
+                                  RadioListTile<Map<String, dynamic>>(
+                                    value: account,
+                                    groupValue: chosen,
+                                    title: Text(
+                                        (account['username'] ?? '').toString()),
+                                    subtitle: Text(
+                                        'Role: ${(account['role'] ?? '').toString()}'),
+                                    onChanged: (value) => setDialogState(
+                                        () => chosen = value ?? chosen),
+                                  ))
+                              .toList()),
+                      actions: [
+                        TextButton.icon(
+                            onPressed: () => Clipboard.setData(ClipboardData(
+                                text: (chosen['username'] ?? '').toString())),
+                            icon: const Icon(Icons.copy),
+                            label: const Text('Copy Username')),
+                        FilledButton(
+                            onPressed: () =>
+                                Navigator.of(dialogContext).pop(chosen),
+                            child: const Text('Continue')),
+                      ],
+                    ));
+          },
+        );
+        if (!mounted || selected == null) return;
+      }
+      final selectedAccount = selected;
+      if (purpose == 'username') {
+        if (mounted) {
+          setState(() => _message =
+              'Username: ${selectedAccount['username'] ?? ''} · Role: ${selectedAccount['role'] ?? ''}');
+        }
+        return;
+      }
+      final password =
+          await _recoveryPrompt('Reset password', 'New password', secret: true);
+      if (!mounted || password == null) return;
+      final confirm = await _recoveryPrompt(
+          'Confirm password', 'Re-enter new password',
+          secret: true);
+      if (!mounted || confirm == null) return;
+      final completed = await api.completeRecovery(
+        grant: (checked['grant'] ?? '').toString(),
+        userId: (selectedAccount['userId'] ?? '').toString(),
+        newPassword: password,
+        confirmPassword: confirm,
+      );
+      if (mounted) {
+        setState(() => _message =
+            (completed['message'] ?? 'Password reset. Please log in again.')
+                .toString());
+      }
     } catch (error) {
-      if (mounted) setState(() => _message = error.toString());
+      final message = error is ApiException && error.retryable
+          ? 'Recovery requires an internet connection to reach the Daksh server. Offline scanning remains available.'
+          : error.toString();
+      if (mounted) setState(() => _message = message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -336,13 +479,14 @@ class _LoginScreenState extends State<LoginScreen> {
                       : const Icon(Icons.login),
                   label: const Text('Login and Start Scanning'),
                 ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: _busy ? null : _forgotPassword,
-                    child: const Text('Forgot Password?'),
-                  ),
-                ),
+                Wrap(alignment: WrapAlignment.end, children: [
+                  TextButton(
+                      onPressed: _busy ? null : _forgotUsername,
+                      child: const Text('Forgot Username?')),
+                  TextButton(
+                      onPressed: _busy ? null : _forgotPassword,
+                      child: const Text('Forgot Password?')),
+                ]),
                 if (_message.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(_message,

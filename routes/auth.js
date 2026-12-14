@@ -8,7 +8,9 @@ const UserDealerMapping = require('../models/UserDealerMapping');
 const Audit = require('../models/Audit');
 const AuditLog = require('../models/AuditLog');
 const Device = require('../models/Device');
+const PasswordResetToken = require('../models/PasswordResetToken');
 const passwordReset = require('../services/PasswordResetService');
+const authenticationRecovery = require('../services/AuthenticationRecoveryService');
 const accessControl = require('../services/AccessControlService');
 const authSessions = require('../services/AuthSessionService');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
@@ -1146,9 +1148,12 @@ router.post('/register', async (req, res) => {
 
 async function requestPasswordReset(req, res) {
   try {
-    const identifier = req.body.identifier || req.body.usernameOrEmail || req.body.username || req.body.email || '';
-    const result = await passwordReset.requestReset(identifier, req);
-    return res.json({ success: true, message: result.message });
+    const result = await authenticationRecovery.start({
+      email: req.body.email || req.body.identifier || req.body.usernameOrEmail || '',
+      username: req.body.username || '',
+      purpose: req.body.purpose || 'password'
+    }, req);
+    return res.status(result.status || 200).json(result);
   } catch (error) {
     console.error('Password reset request failed:', error.message);
     return res.status(503).json({ success: false, message: 'Unable to process the password reset request at this time. Please try again.' });
@@ -1170,6 +1175,79 @@ router.post('/reset-password', async (req, res) => {
   } catch (error) {
     console.error('Password reset completion failed:', error.message);
     return res.status(503).json({ success: false, message: 'Unable to reset the password at this time. Please try again.' });
+  }
+});
+
+router.get('/recovery/questions', requireAuth, (_req, res) => {
+  return res.json({ success: true, questions: authenticationRecovery.QUESTIONS });
+});
+
+router.get('/recovery/security-question', requireAuth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id).lean();
+    return res.json({ success: true, configured: Boolean(user?.securityQuestionKey && user?.securityAnswerHash), questionKey: user?.securityQuestionKey || '' });
+  } catch (_) {
+    return res.status(503).json({ success: false, message: 'Unable to load recovery settings right now.' });
+  }
+});
+
+router.put('/recovery/security-question', requireAuth, async (req, res) => {
+  try {
+    const result = await authenticationRecovery.setSecurityQuestion(req.user, req.body.questionKey, req.body.answer, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Security question update failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Unable to save the recovery question right now. Please try again.' });
+  }
+});
+
+router.post('/recovery/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.start(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/username/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.startUsername(req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Username recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Username recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/verify-email', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.verifyEmail(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery email verification failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/verify-answer', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.verifyAnswer(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery answer verification failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/complete', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.complete(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery completion failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Unable to reset the password right now. Please try again.' });
   }
 });
 
@@ -1324,6 +1402,13 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
       const passwordHash = await bcrypt.hash(password, 10);
       user.passwordHash = passwordHash;
       user.password = passwordHash;
+      user.passwordChangedAt = new Date();
+      user.activeSessionId = '';
+      user.activeSessionStartedAt = null;
+      user.activeSessionLastActivityAt = null;
+      user.activeSessionDeviceId = '';
+      user.activeSessionDeviceType = '';
+      user.activeSessionDealerCode = '';
     }
     if (pin) {
       const pinHash = await bcrypt.hash(pin, 10);
@@ -1336,13 +1421,17 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
     user.resetExpiresAt = undefined;
     user.resetRequestedAt = undefined;
     await user.save();
+    if (password) {
+      await PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } });
+      await authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' });
+    }
     res.json({
       success: true,
       user: cleanPublicUser(user),
       message: password && pin ? 'Password and PIN reset by admin' : password ? 'Password reset by admin' : 'PIN reset by admin'
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1350,11 +1439,12 @@ router.post('/users/:id/send-reset', requireAuth, requireAdmin, async (req, res)
   try {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await protectSuperAdminMutation(req.user, req.params.id, {});
     const result = await passwordReset.requestReset(user.username, req, { admin: true });
     res.status(result.limited ? 429 : 200).json({ success: !result.limited && result.sent, message: result.message });
   } catch (error) {
     console.error('Admin password reset request failed:', error.message);
-    res.status(503).json({ success: false, message: passwordReset.MAIL_ERROR });
+    res.status(error.status || 503).json({ success: false, message: error.status ? error.message : passwordReset.MAIL_ERROR });
   }
 });
 

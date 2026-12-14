@@ -120,6 +120,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _configureRecoveryQuestion() async {
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
+    final answerController = TextEditingController();
+    try {
+      await _settings.saveServerUrl(_serverController.text);
+      final api = ApiClient(_settings);
+      final questionsData = await api.recoveryQuestions();
+      final current = await api.recoverySecurityQuestion();
+      final questions = (questionsData['questions'] as List<dynamic>? ?? [])
+          .cast<Map<String, dynamic>>();
+      var selectedKey = (current['questionKey'] ?? '').toString();
+      if (!questions.any((item) => item['key'] == selectedKey) &&
+          questions.isNotEmpty) {
+        selectedKey = (questions.first['key'] ?? '').toString();
+      }
+      if (!mounted || questions.isEmpty) return;
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+                  title: const Text('Recovery security question'),
+                  content: Column(mainAxisSize: MainAxisSize.min, children: [
+                    DropdownButtonFormField<String>(
+                      value: selectedKey,
+                      decoration:
+                          const InputDecoration(labelText: 'Security question'),
+                      items: questions
+                          .map((item) => DropdownMenuItem<String>(
+                                value: (item['key'] ?? '').toString(),
+                                child: Text((item['label'] ?? '').toString(),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis),
+                              ))
+                          .toList(),
+                      onChanged: (value) => setDialogState(
+                          () => selectedKey = value ?? selectedKey),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                        controller: answerController,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                            labelText: 'Answer (3–200 characters)')),
+                    const SizedBox(height: 8),
+                    Text(
+                        current['configured'] == true
+                            ? 'Saving replaces your current recovery question.'
+                            : 'Set this up to recover your account later.',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ]),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () async {
+                          try {
+                            await api.saveRecoverySecurityQuestion(
+                                questionKey: selectedKey,
+                                answer: answerController.text);
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop(true);
+                            }
+                          } catch (error) {
+                            if (mounted) {
+                              setState(() => _message = error.toString());
+                            }
+                          }
+                        },
+                        child: const Text('Save')),
+                  ],
+                )),
+      );
+      if (mounted && saved == true) {
+        setState(() => _message = 'Recovery question saved.');
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = error.toString());
+    } finally {
+      answerController.dispose();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -161,6 +248,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: const Icon(Icons.network_check),
               label: const Text('Test Server')),
           const SizedBox(height: 16),
+          OutlinedButton.icon(
+              onPressed: _busy ? null : _configureRecoveryQuestion,
+              icon: const Icon(Icons.verified_user_outlined),
+              label: const Text('Set / Update Recovery Question')),
+          const SizedBox(height: 10),
           OutlinedButton.icon(
               onPressed: _busy ? null : _loadDealers,
               icon: const Icon(Icons.store),

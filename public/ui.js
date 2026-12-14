@@ -15255,6 +15255,35 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (state.eventsBound) return;
     state.eventsBound = true;
     $('#logoutBtn')?.addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(logout) : logout());
+    $('#recoverySecurityBtn')?.addEventListener('click', async () => {
+      const dialog = $('#recoverySecurityDialog');
+      const select = $('#recoverySecurityQuestion');
+      const status = $('#recoverySecurityStatus');
+      try {
+        const [questionData, currentData] = await Promise.all([
+          api('/api/auth/recovery/questions'),
+          api('/api/auth/recovery/security-question')
+        ]);
+        select.replaceChildren(...(questionData.questions || []).map(item => {
+          const option = document.createElement('option'); option.value = item.key; option.textContent = item.label; return option;
+        }));
+        if (currentData.questionKey) select.value = currentData.questionKey;
+        status.textContent = currentData.configured ? 'A recovery question is already configured. Saving replaces it.' : 'No recovery question is configured yet.';
+        $('#recoverySecurityForm').elements.answer.value = '';
+        dialog.showModal();
+      } catch (error) { toast(error.message, 'error'); }
+    });
+    $('#recoverySecurityCancel')?.addEventListener('click', () => $('#recoverySecurityDialog')?.close());
+    $('#recoverySecurityForm')?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const values = Object.fromEntries(new FormData(form).entries());
+      try {
+        const data = await api('/api/auth/recovery/security-question', { method: 'PUT', body: values });
+        $('#recoverySecurityDialog')?.close();
+        toast(data.message || 'Recovery security question saved.', 'success');
+      } catch (error) { $('#recoverySecurityStatus').textContent = error.message; }
+    });
     window.DAKSH_NAV?.registerSave('barcodeScanForm', async form => {
       if (String(form.elements.rawScan?.value || '').trim()) {
         clearTimeout(form.elements.rawScan.autoSaveTimer);

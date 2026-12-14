@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
+const PasswordResetToken = require('../models/PasswordResetToken');
 const auth = require('./auth');
 const authSessions = require('../services/AuthSessionService');
 
@@ -96,6 +97,13 @@ async function resetUserSecret(req, res) {
       const passwordHash = await bcrypt.hash(password, 10);
       user.passwordHash = passwordHash;
       user.password = passwordHash;
+      user.passwordChangedAt = new Date();
+      user.activeSessionId = '';
+      user.activeSessionStartedAt = null;
+      user.activeSessionLastActivityAt = null;
+      user.activeSessionDeviceId = '';
+      user.activeSessionDeviceType = '';
+      user.activeSessionDealerCode = '';
     }
     if (pin) {
       const pinHash = await bcrypt.hash(pin, 10);
@@ -108,6 +116,10 @@ async function resetUserSecret(req, res) {
     user.resetExpiresAt = undefined;
     user.resetRequestedAt = undefined;
     await user.save();
+    if (password) {
+      await PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } });
+      await authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' });
+    }
 
     const dealerAccess = await auth.userDealerAccessCodes(user);
     return res.json({
@@ -116,7 +128,7 @@ async function resetUserSecret(req, res) {
       message: password && pin ? 'Password and PIN reset' : password ? 'Password reset' : 'PIN reset'
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 }
 

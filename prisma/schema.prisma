@@ -1417,6 +1417,7 @@ model User {
 }
 
 model PasswordResetToken {
+  data      Json      @default("{}")
   id        String    @id @default(cuid())
   userId    String
   tokenHash String    @unique
@@ -1426,11 +1427,39 @@ model PasswordResetToken {
   requestIp String?
   userAgent String?
   appEnv    String    @default("production")
+  adminTriggered Boolean @default(false)
 
   @@index([userId])
   @@index([expiresAt])
   @@index([appEnv, userId, usedAt, expiresAt])
   @@map("password_reset_tokens")
+}
+
+model AuthenticationRecoveryChallenge {
+  data            Json      @default("{}")
+  id              String    @id @default(cuid())
+  challengeHash   String    @unique
+  email           String
+  purpose         String
+  username        String?
+  codeHash        String
+  codeExpiresAt   DateTime
+  attemptCount    Int       @default(0)
+  lockedUntil     DateTime?
+  expiresAt       DateTime
+  emailVerifiedAt DateTime?
+  questionKey     String?
+  grantHash       String?   @unique
+  grantExpiresAt  DateTime?
+  verifiedUserIds Json      @default("[]")
+  usedAt          DateTime?
+  requestIp       String?
+  createdAt       DateTime  @default(now())
+
+  @@index([email, createdAt])
+  @@index([requestIp, createdAt])
+  @@index([expiresAt])
+  @@map("authentication_recovery_challenges")
 }
 
 model UserDealerMapping {

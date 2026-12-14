@@ -331,6 +331,7 @@ module.exports = {
   Audit: model('Audit', 'audit', 'audits', { prepare: prepareAudit }),
   AuditCountEvent: model('AuditCountEvent', 'auditCountEvent', 'audit_count_events', { prepare: prepareAuditCountEvent }),
   AuditLog: model('AuditLog', 'auditLog', 'auditlogs', { prepare: prepareCommonLog }),
+  AuthenticationRecoveryChallenge: model('AuthenticationRecoveryChallenge', 'authenticationRecoveryChallenge', 'authentication_recovery_challenges'),
   AuditRestoreLog: model('AuditRestoreLog', 'auditRestoreLog', 'auditrestorelogs', { prepare: prepareCommonLog }),
   Bin: model('Bin', 'bin', 'bins', { prepare: prepareBin, indexes: [[{ binCode: 1, dealerCode: 1 }, { unique: true }]] }),
   BinLabelPrintLog: model('BinLabelPrintLog', 'binLabelPrintLog', 'binlabelprintlogs', { prepare: prepareCommonLog }),

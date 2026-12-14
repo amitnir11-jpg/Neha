@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/professional-theme.css?v=20261009-source-bin-multiselect-v2">
   <link rel="stylesheet" href="/css/select-system.css?v=20261002-bin-select-all-v1">
   <link rel="stylesheet" href="/horizontal-shell.css?v=20261102-compact-dashboard-v1">
-  <link rel="stylesheet" href="/css/app-controls.css?v=20260908-enterprise-controls-v2">
+  <link rel="stylesheet" href="/css/app-controls.css?v=20261214-auth-recovery-v1">
   <link rel="stylesheet" href="/dashboard-layout.css?v=2.0.140-dashboard-cache-v1">
   <link rel="stylesheet" href="/compact-layout.css?v=20260921-global-density-v2">
   <link rel="stylesheet" href="/barcode-workspace.css?v=20261109-part-field-width-v2">
@@ -164,6 +164,7 @@
               <strong id="userBadge">admin</strong>
             </div>
             <button id="clearCacheReloadBtn" class="btn light topbar-logout-btn admin-only" type="button"><span>Clear Cache</span></button>
+            <button id="recoverySecurityBtn" class="btn light topbar-logout-btn" type="button"><span>Recovery Question</span></button>
             <button id="logoutBtn" class="btn light topbar-logout-btn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logout"></use></svg><span>Logout</span></button>
           </div>
         </div>
@@ -1625,6 +1626,17 @@
         <section id="quoteTemplate" class="quotation-panel"><form id="quoteTemplateForm" class="card grid-form"><h3 class="span-all">Company Profile &amp; PDF Template Settings</h3><label>Company Name<input name="companyName" required></label><label>Authorized Signatory<input name="signatoryName" required></label><label>Signatory Title<input name="signatoryTitle" required></label><label class="span-all">Registered Address<textarea name="companyAddress" rows="3" required></textarea></label><p class="span-all muted">The master two-page quotation template uses the approved company seal and stores this profile with every new quotation.</p><button class="btn primary" type="submit">Save Company Profile</button></form></section>
       </section>
     </main>
+
+  <dialog id="recoverySecurityDialog" class="recovery-security-dialog">
+    <form id="recoverySecurityForm" class="recovery-security-form">
+      <h2>Recovery Security Question</h2>
+      <p class="muted">Choose a question and save an answer. The answer is stored as an Argon2id hash.</p>
+      <label>Security question<select id="recoverySecurityQuestion" name="questionKey" required></select></label>
+      <label>Answer<input name="answer" type="password" minlength="3" maxlength="200" autocomplete="new-password" required></label>
+      <div class="recovery-security-actions"><button class="btn light" type="button" id="recoverySecurityCancel">Cancel</button><button class="btn primary" type="submit">Save Question</button></div>
+      <small id="recoverySecurityStatus" role="status" aria-live="polite"></small>
+    </form>
+  </dialog>
   </div>
 
   <div id="scanPopup" class="scan-popup" aria-live="polite"></div>
@@ -1809,7 +1821,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=20261213-bin-transfer-retry-v1"></script>
+  <script src="/ui.js?v=20261214-auth-recovery-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

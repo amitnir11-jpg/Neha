@@ -21,11 +21,12 @@ router.post('/users/:userId/send-password-reset', auth.requireAuth, auth.require
   try {
     const user = await User.findById(req.params.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await auth.protectSuperAdminMutation(req.user, req.params.userId, {});
     const result = await passwordReset.requestReset(user.username, req, { admin: true });
     return res.status(result.limited ? 429 : 200).json({ success: Boolean(result.sent), message: result.message });
   } catch (error) {
     console.error('Admin password reset request failed:', error.message);
-    return res.status(503).json({ success: false, message: passwordReset.MAIL_ERROR });
+    return res.status(error.status || 503).json({ success: false, message: error.status ? error.message : passwordReset.MAIL_ERROR });
   }
 });
 
