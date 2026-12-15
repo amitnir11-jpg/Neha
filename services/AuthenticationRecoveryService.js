@@ -230,7 +230,7 @@ async function verifyAnswer(body, req) {
   const users = questionOnly
     ? await User.find(settings?.questionKey ? {} : { securityQuestionKey: body.questionKey }).lean()
     : await matchingUsers(challenge.email, challenge.purpose, challenge.username);
-  const eligible = users.filter(user => active(user) && (!questionOnly || !settings || user.securityQuestionKey === body.questionKey)
+  const eligible = users.filter(user => active(user)
     && (!questionOnly || !settings || settings.questionKey === body.questionKey)
     && (questionOnly ? (settings?.answerHash || user.securityAnswerHash) : user.securityAnswerHash));
   const normalized = answerValue(body.answer);
