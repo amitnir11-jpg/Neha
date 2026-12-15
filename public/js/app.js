@@ -977,11 +977,12 @@
     });
     $('#recoveryResetScreen').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const values = formValues(event.currentTarget);
+      const form = event.currentTarget;
+      const values = formValues(form);
       if (values.newPassword !== values.confirmPassword) return recoveryMessage('New password and confirmation must match.', true);
       try {
         const data = await api('/api/auth/recovery/complete', { method: 'POST', body: { ...values, userId: recoveryState.selectedUserId, grant: recoveryState.grant } });
-        event.currentTarget.reset();
+        form.reset();
         $('#recoverySuccessMessage').textContent = data.message || 'Password reset. Please log in with your new password.';
         showRecoveryScreen('recoverySuccessScreen');
         recoveryMessage('Password reset completed.');
