@@ -15268,7 +15268,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           const option = document.createElement('option'); option.value = item.key; option.textContent = item.label; return option;
         }));
         if (currentData.questionKey) select.value = currentData.questionKey;
-        status.textContent = currentData.configured ? 'A recovery question is already configured. Saving replaces it.' : 'No recovery question is configured yet.';
+        status.textContent = currentData.configured ? 'This question and answer are shared by all active user accounts. Saving replaces the shared setting.' : 'No shared recovery question is configured yet.';
         $('#recoverySecurityForm').elements.answer.value = '';
         dialog.showModal();
       } catch (error) { toast(error.message, 'error'); }

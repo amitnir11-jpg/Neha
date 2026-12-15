@@ -883,6 +883,11 @@
     }
     $$('[data-recovery-purpose]').forEach((button) => button.addEventListener('click', async () => {
       recoveryState.purpose = button.dataset.recoveryPurpose;
+      if (recoveryState.purpose === 'choose') {
+        const choice = window.prompt('What do you need to recover? Enter 1 for User ID or 2 for Password.');
+        if (!choice) return;
+        recoveryState.purpose = ['1', 'user id', 'userid', 'username'].includes(String(choice).trim().toLowerCase()) ? 'username' : 'password';
+      }
       recoveryState.challengeId = '';
       recoveryState.grant = '';
       recoveryState.accounts = [];

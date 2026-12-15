@@ -1184,8 +1184,10 @@ router.get('/recovery/questions', requireAuth, (_req, res) => {
 
 router.get('/recovery/security-question', requireAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).lean();
-    return res.json({ success: true, configured: Boolean(user?.securityQuestionKey && user?.securityAnswerHash), questionKey: user?.securityQuestionKey || '' });
+    const setting = String(req.user.role).toLowerCase() === 'super_admin'
+      ? await require('../models/RecoverySettings').findOne({ settingKey: 'shared' }).lean()
+      : await User.findById(req.user.id).lean();
+    return res.json({ success: true, configured: Boolean(setting?.questionKey && setting?.answerHash), questionKey: setting?.questionKey || '' });
   } catch (_) {
     return res.status(503).json({ success: false, message: 'Unable to load recovery settings right now.' });
   }
@@ -1193,6 +1195,7 @@ router.get('/recovery/security-question', requireAuth, async (req, res) => {
 
 router.put('/recovery/security-question', requireAuth, async (req, res) => {
   try {
+    if (String(req.user.role).toLowerCase() !== 'super_admin') return res.status(403).json({ success: false, message: 'Only the Super Admin can manage the shared recovery question.' });
     const result = await authenticationRecovery.setSecurityQuestion(req.user, req.body.questionKey, req.body.answer, req);
     return res.status(result.status || 200).json(result);
   } catch (error) {

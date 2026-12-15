@@ -1464,6 +1464,17 @@ model AuthenticationRecoveryChallenge {
   @@map("authentication_recovery_challenges")
 }
 
+model RecoverySettings {
+  data       Json     @default("{}")
+  id         String   @id @default(cuid())
+  settingKey String   @unique
+  questionKey String
+  answerHash String
+  updatedAt  DateTime @updatedAt
+
+  @@map("recovery_settings")
+}
+
 model UserDealerMapping {
   id                   String    @id @default(cuid())
   data                 Json      @default("{}")

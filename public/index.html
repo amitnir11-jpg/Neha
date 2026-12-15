@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=20260902-login-shell-v1" onerror="console.error('[DAKSH_LOGIN_ASSET] style.css failed', this.href)">
   <link rel="stylesheet" href="/professional-theme.css?v=20260908-enterprise-theme-v3">
   <link rel="stylesheet" href="/css/select-system.css?v=20260908-enterprise-select-v3">
-  <link rel="stylesheet" href="/css/login.css?v=20261214-username-recovery-v5" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
+  <link rel="stylesheet" href="/css/login.css?v=20261215-shared-recovery-v6" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
   <script>
     (function () {
       var startedAt = Date.now();
@@ -144,7 +144,6 @@
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
             <span class="login-recovery-links">
-              <button class="text-link" type="button" data-login-tab="reset" data-recovery-purpose="username">Forgot Username?</button>
               <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
             </span>
           </div>
@@ -180,7 +179,6 @@
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
             <span class="login-recovery-links">
-              <button class="text-link" type="button" data-login-tab="reset" data-recovery-purpose="username">Forgot Username?</button>
               <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
             </span>
           </div>
@@ -253,8 +251,7 @@
           <section id="recoveryMenuScreen" class="recovery-screen active">
             <h2>Forgot Login Details?</h2>
             <p>Recover your username or reset your password with your saved security question.</p>
-            <button class="primary-button login-submit" type="button" data-recovery-purpose="username">Forgot Username</button>
-            <button class="primary-button login-submit" type="button" data-recovery-purpose="password">Forgot Password</button>
+            <button class="primary-button login-submit" type="button" data-recovery-purpose="choose">Continue</button>
           </section>
 
           <form id="recoveryStartScreen" class="recovery-screen">
@@ -355,7 +352,7 @@
 
   <script src="/config.js"></script>
   <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
-  <script src="/js/app.js?v=20261214-username-recovery-v5" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
+  <script src="/js/app.js?v=20261215-shared-recovery-v6" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
 </body>
 </html>

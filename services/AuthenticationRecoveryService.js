@@ -6,6 +6,7 @@ const User = require('../models/User');
 const PasswordResetToken = require('../models/PasswordResetToken');
 const RecoveryChallenge = require('../models/AuthenticationRecoveryChallenge');
 const AuditLog = require('../models/AuditLog');
+const RecoverySettings = require('../models/RecoverySettings');
 const { withDatabaseTransaction } = require('./prisma');
 
 const CHALLENGE_TTL_MS = 30 * 60 * 1000;
@@ -225,16 +226,18 @@ async function verifyAnswer(body, req) {
   if (challenge.lockedUntil && new Date(challenge.lockedUntil).getTime() > Date.now()) {
     return { status: 429, success: false, message: 'Too many incorrect security answers. Please wait 15 minutes before trying again.' };
   }
+  const settings = questionOnly ? await RecoverySettings.findOne({ settingKey: 'shared' }).lean().catch(() => null) : null;
   const users = questionOnly
-    ? await User.find({ securityQuestionKey: body.questionKey }).lean()
+    ? await User.find(settings?.questionKey ? {} : { securityQuestionKey: body.questionKey }).lean()
     : await matchingUsers(challenge.email, challenge.purpose, challenge.username);
-  const eligible = users.filter(user => active(user) && user.securityQuestionKey === body.questionKey
-    && findQuestion(user.securityQuestionKey) && user.securityAnswerHash);
+  const eligible = users.filter(user => active(user) && (!questionOnly || !settings || user.securityQuestionKey === body.questionKey)
+    && (!questionOnly || !settings || settings.questionKey === body.questionKey)
+    && (questionOnly ? (settings?.answerHash || user.securityAnswerHash) : user.securityAnswerHash));
   const normalized = answerValue(body.answer);
   let matched = [];
   if (normalized) {
     for (const user of eligible) {
-      try { if (await argon2.verify(user.securityAnswerHash, normalized)) matched.push(user); } catch (_) {}
+      try { if (await argon2.verify(questionOnly && settings?.answerHash ? settings.answerHash : user.securityAnswerHash, normalized)) matched.push(user); } catch (_) {}
     }
   }
   if (!matched.length) {
@@ -310,6 +313,13 @@ async function setSecurityQuestion(user, questionKey, answer, req) {
   }
   if (normalized.length < 3 || normalized.length > 200) return { status: 400, success: false, message: 'Enter an answer between 3 and 200 characters.' };
   const answerHash = await argon2.hash(normalized, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
+  if (String(user.role).toLowerCase() === 'super_admin') {
+    await RecoverySettings.findOneAndUpdate({ settingKey: 'shared' }, { $set: { questionKey: String(questionKey), answerHash, updatedAt: new Date() } }, { upsert: true, new: true });
+  } else {
+    await User.findByIdAndUpdate(user.id || user._id, { $set: { securityQuestionKey: String(questionKey), securityAnswerHash: answerHash, securityQuestionUpdatedAt: new Date() } }, { new: true });
+    await audit('auth.recovery.security_question_updated', req, 'SUCCESS', user);
+    return { status: 200, success: true, message: 'Your recovery security question has been saved.' };
+  }
   await User.findByIdAndUpdate(user.id || user._id, { $set: {
     securityQuestionKey: String(questionKey), securityAnswerHash: answerHash,
     securityQuestionUpdatedAt: new Date()
