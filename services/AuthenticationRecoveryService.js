@@ -161,6 +161,29 @@ async function startUsername(req) {
   return { status: 200, success: true, challengeId: rawChallenge,
     questions: QUESTIONS.map(({ key, label }) => ({ key, question: label })) };
 }
+async function startPassword(req) {
+  const now = new Date();
+  if (Date.now() >= nextPruneAt) {
+    nextPruneAt = Date.now() + 60 * 60 * 1000;
+    await RecoveryChallenge.deleteMany({ expiresAt: { $lt: now } });
+  }
+  const since = new Date(now.getTime() - 15 * 60 * 1000);
+  const ip = ipOf(req);
+  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, createdAt: { $gt: since } }) : 0;
+  if (ipCount >= MAX_USERNAME_CHALLENGES_PER_IP) {
+    await audit('auth.recovery.password_start', req, 'RATE_LIMITED');
+    return { status: 429, success: false, message: 'Too many recovery attempts. Please wait 15 minutes before trying again.' };
+  }
+  const rawChallenge = crypto.randomBytes(32).toString('base64url');
+  await RecoveryChallenge.create({
+    challengeHash: digest(rawChallenge), email: USERNAME_RECOVERY_EMAIL_SENTINEL, purpose: 'password', username: null,
+    codeHash: digest(crypto.randomBytes(32)), codeExpiresAt: new Date(now.getTime() + CODE_TTL_MS),
+    attemptCount: 0, expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS), requestIp: ip, createdAt: now
+  });
+  await audit('auth.recovery.password_start', req, 'STARTED');
+  return { status: 200, success: true, challengeId: rawChallenge,
+    questions: QUESTIONS.map(({ key, label }) => ({ key, question: label })) };
+}
 async function loadChallenge(raw, purpose = '', allowLocked = false) {
   const challenge = await RecoveryChallenge.findOne({ challengeHash: digest(raw || '') });
   if (!challenge || challenge.usedAt || new Date(challenge.expiresAt).getTime() <= Date.now()
@@ -197,12 +220,12 @@ async function verifyEmail(body, req) {
 async function verifyAnswer(body, req) {
   const raw = clean(body.challengeId, 100);
   const challenge = await loadChallenge(raw, '', true);
-  const usernameWithoutEmail = challenge?.purpose === 'username' && challenge.email === USERNAME_RECOVERY_EMAIL_SENTINEL;
-  if (!challenge || (!usernameWithoutEmail && !challenge.emailVerifiedAt) || challenge.grantHash || !findQuestion(body.questionKey)) return { status: 400, success: false, message: INVALID };
+  const questionOnly = ['username', 'password'].includes(challenge?.purpose) && challenge.email === USERNAME_RECOVERY_EMAIL_SENTINEL;
+  if (!challenge || (!questionOnly && !challenge.emailVerifiedAt) || challenge.grantHash || !findQuestion(body.questionKey)) return { status: 400, success: false, message: INVALID };
   if (challenge.lockedUntil && new Date(challenge.lockedUntil).getTime() > Date.now()) {
     return { status: 429, success: false, message: 'Too many incorrect security answers. Please wait 15 minutes before trying again.' };
   }
-  const users = usernameWithoutEmail
+  const users = questionOnly
     ? await User.find({ securityQuestionKey: body.questionKey }).lean()
     : await matchingUsers(challenge.email, challenge.purpose, challenge.username);
   const eligible = users.filter(user => active(user) && user.securityQuestionKey === body.questionKey
@@ -216,7 +239,7 @@ async function verifyAnswer(body, req) {
   }
   if (!matched.length) {
     await failAttempt(challenge, req, 'auth.recovery.answer_rejected');
-    return { status: 400, success: false, message: usernameWithoutEmail
+    return { status: 400, success: false, message: questionOnly
       ? 'Incorrect security answer. Please try again.' : INVALID };
   }
   const grant = crypto.randomBytes(32).toString('base64url');
@@ -234,7 +257,8 @@ async function complete(body, req) {
   const confirm = String(body.confirmPassword || '');
   if (!grant) return { status: 400, success: false, message: INVALID };
   const challenge = await RecoveryChallenge.findOne({ grantHash: digest(grant) });
-  if (!challenge || challenge.purpose !== 'password' || !challenge.emailVerifiedAt || challenge.usedAt
+  const questionOnly = challenge?.email === USERNAME_RECOVERY_EMAIL_SENTINEL;
+  if (!challenge || challenge.purpose !== 'password' || (!questionOnly && !challenge.emailVerifiedAt) || challenge.usedAt
     || new Date(challenge.grantExpiresAt || 0).getTime() <= Date.now()) return { status: 400, success: false, message: INVALID };
   if (password !== confirm) return { status: 400, success: false, message: 'New password and confirmation must match.' };
   const problem = passwordProblem(password);
@@ -249,7 +273,8 @@ async function complete(body, req) {
       const freshChallenge = await RecoveryChallenge.findOne({ _id: challenge._id });
       if (!freshChallenge || freshChallenge.usedAt || new Date(freshChallenge.grantExpiresAt || 0).getTime() <= Date.now()) return null;
       const target = await User.findById(userId);
-      if (!active(target) || String(target.email || '').toLowerCase() !== challenge.email) return null;
+      if (!active(target) || !verifiedIds.includes(String(target._id || target.id))
+        || (!questionOnly && String(target.email || '').toLowerCase() !== challenge.email)) return null;
       const hash = await bcrypt.hash(password, 12);
       const result = await RecoveryChallenge.updateOne({ _id: challenge._id, usedAt: null }, { $set: { usedAt: changedAt } });
       if (result.matchedCount !== 1) return null;
@@ -293,4 +318,4 @@ async function setSecurityQuestion(user, questionKey, answer, req) {
   return { status: 200, success: true, message: 'Your recovery security question has been saved.' };
 }
 
-module.exports = { GENERIC_START, INVALID, QUESTIONS, USERNAME_RECOVERY_EMAIL_SENTINEL, complete, findQuestion, passwordProblem, setSecurityQuestion, start, startUsername, verifyAnswer, verifyEmail };
+module.exports = { GENERIC_START, INVALID, QUESTIONS, USERNAME_RECOVERY_EMAIL_SENTINEL, complete, findQuestion, passwordProblem, setSecurityQuestion, start, startPassword, startUsername, verifyAnswer, verifyEmail };

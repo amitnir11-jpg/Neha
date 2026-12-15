@@ -887,21 +887,24 @@
       recoveryState.grant = '';
       recoveryState.accounts = [];
       recoveryState.selectedUserId = '';
-      if (recoveryState.purpose === 'username') {
+      if (recoveryState.purpose === 'username' || recoveryState.purpose === 'password') {
         if (!navigator.onLine) return recoveryMessage('Recovery requires an internet connection. Connect and try again.', true);
         recoveryMessage('Loading your recovery questions…');
         try {
-          const data = await api('/api/auth/recovery/username/start', { method: 'POST', body: {} });
+          const endpoint = recoveryState.purpose === 'username' ? '/api/auth/recovery/username/start' : '/api/auth/recovery/password/start';
+          const data = await api(endpoint, { method: 'POST', body: {} });
           recoveryState.challengeId = data.challengeId;
           $('#recoveryQuestionScreen').reset();
           populateRecoveryQuestions(data.questions);
-          $('#recoveryQuestionDescription').textContent = 'Select the security question you saved for your account, then enter its answer.';
+          $('#recoveryQuestionDescription').textContent = recoveryState.purpose === 'password'
+            ? 'Select the security question saved for your account and enter its answer to reset your password.'
+            : 'Select the security question you saved for your account, then enter its answer.';
           showRecoveryScreen('recoveryQuestionScreen');
-          recoveryMessage('Select your saved security question and enter the answer.');
+          recoveryMessage(recoveryState.purpose === 'password' ? 'Verify your saved security answer to continue to password reset.' : 'Select your saved security question and enter the answer.');
         } catch (error) { recoveryMessage(error.message, true); }
         return;
       }
-      $('#recoveryStartTitle').textContent = recoveryState.purpose === 'username' ? 'Forgot Username' : 'Forgot Password';
+      $('#recoveryStartTitle').textContent = 'Forgot Username';
       $('#recoveryStartDescription').textContent = 'Enter your registered email. You may add a username to narrow the account list.';
       $('#recoveryEmailField').classList.remove('hidden');
       $('#recoveryEmailField input').required = true;

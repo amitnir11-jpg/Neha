@@ -1221,6 +1221,16 @@ router.post('/recovery/username/start', async (req, res) => {
   }
 });
 
+router.post('/recovery/password/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.startPassword(req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Password recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Password recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
 router.post('/recovery/verify-email', async (req, res) => {
   try {
     const result = await authenticationRecovery.verifyEmail(req.body || {}, req);
