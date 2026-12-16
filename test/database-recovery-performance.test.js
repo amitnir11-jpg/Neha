@@ -1,5 +1,11 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
+
+test('Railway starts HTTP before database migrations so startup retries can handle sleeping Postgres', () => {
+  const packageJson = JSON.parse(fs.readFileSync(require.resolve('../package.json'), 'utf8'));
+  assert.equal(packageJson.scripts.start, 'node scripts/railway-start.js');
+});
 
 test('Prisma pool settings are bounded and preserve existing URL options', () => {
   const { configurePrismaPool } = require('../utils/postgresEnv');
