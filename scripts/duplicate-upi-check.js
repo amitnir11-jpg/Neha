@@ -77,7 +77,7 @@ assert(activeFilter, 'global UPI duplicate filter should exist for QR scans');
 assert.strictEqual(activeFilter.dealerCode, 'D001');
 assert.strictEqual(activeFilter.auditId, 'AUDIT-1');
 assert(activeFilter.$and.some((term) => term.$or?.some((typeTerm) => typeTerm.scanType === 'INWARD' || typeTerm.type === 'INWARD' || typeTerm.movementType === 'INWARD')));
-assert.strictEqual(Object.prototype.hasOwnProperty.call(activeFilter, 'activeInventory'), false);
+assert.strictEqual(activeFilter.activeInventory, true, 'only a currently active UPI item should block a repeated scan');
 assert(activeFilter.$or.some((term) => term.upiCode?.$regex || term.upiNo?.$regex || term.upiId?.$regex));
 const outwardFilter = duplicatePolicy.activeUpiDuplicateFilter(outwardSameQr);
 assert.strictEqual(outwardFilter.auditId, 'AUDIT-1');

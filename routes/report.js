@@ -33,7 +33,8 @@ const { summarizeAuditCounts, movementAfterCount, PRICE_POLICY } = require('../s
 const { applyMovementCountRules, reportTotals, signedScanQuantity } = require('../utils/reportTotals');
 const { fittedPhysicalMovement, fittedStatus, fittedWorkshopQuantity } = require('../utils/fittedStock');
 const { applyCacheHeaders, getCachedReport, getCachedResponse } = require('../utils/reportCache');
-const { Prisma, prisma } = require('../services/prisma');
+const { Prisma, prisma, markDatabaseUnavailable } = require('../services/prisma');
+const { isDatabaseConnectionError, DATABASE_UNAVAILABLE_MESSAGE } = require('../utils/databaseErrors');
 const stockValuationModule = require('../utils/stockValuation');
 const { reconcileDlcTotals, calculateStockValuation } = stockValuationModule;
 const stockValuationTotals = typeof stockValuationModule.stockValuationTotals === 'function'
@@ -137,10 +138,16 @@ const CATEGORY_ALLOCATION_SCAN_SELECT = [
 async function cachedReport(namespace, query, builder) {
   // Cache callbacks receive metadata as their second argument. Report builders
   // use that argument for optional preloaded rows, so pass only the filters.
+  const startedAt = Date.now();
   const result = await getCachedReport(namespace, query, (filters) => builder(filters), {
     ignoreKeys: ['page', 'limit', 'format', 'columns', 'fields'],
     tags: query?._cacheUserTag ? [`report-user:${query._cacheUserTag}`] : []
   });
+  if (typeof process !== 'undefined' && process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_CACHE_PERF]', JSON.stringify({
+    namespace,
+    cache: result.cacheHit ? 'hit' : 'miss',
+    durationMs: Date.now() - startedAt
+  }));
   return result.data;
 }
 
@@ -531,7 +538,15 @@ function requireDealerForConsolidated(kind, payload = {}) {
 }
 
 function reportErrorStatus(error) {
+  if (isDatabaseConnectionError(error)) {
+    markDatabaseUnavailable(error);
+    return 503;
+  }
   return error.statusCode || 500;
+}
+
+function reportErrorMessage(error) {
+  return isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message;
 }
 
 function splitBins(value) {
@@ -4475,7 +4490,7 @@ router.get('/movement_wise_stock_analysis', auth.requireAuth, async (req, res) =
       message: data.message
     });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error), reconciliation: error.reconciliation });
   }
 });
 
@@ -4519,7 +4534,7 @@ router.get('/stock-summary', auth.requireAuth, async (req, res) => {
       message: data.message
     });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error), reconciliation: error.reconciliation });
   }
 });
 
@@ -4572,7 +4587,7 @@ router.get('/category-wise-variance-summary', auth.requireAuth, async (req, res)
       message: data.rows.length ? '' : 'No report data found for selected filter'
     });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error), reconciliation: error.reconciliation });
   }
 });
 
@@ -4624,7 +4639,7 @@ router.get('/partwise-inventory-audit', auth.requireAuth, async (req, res) => {
       message: data.rows.length ? '' : 'No report data found for selected filter'
     });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error), reconciliation: error.reconciliation });
   }
 });
 
@@ -4666,7 +4681,7 @@ async function handlePartwiseVarianceReport(req, res, varianceType, title, type 
       message: data.rows.length ? '' : 'No report data found for selected filter'
     });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error), reconciliation: error.reconciliation });
   }
 }
 
@@ -4714,7 +4729,7 @@ router.post('/partwise-inventory-audit/email', auth.requireAuth, auth.requireAdm
     });
     return res.json({ success: true, message: 'Report email sent' });
   } catch (error) {
-    return res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4747,7 +4762,7 @@ router.get('/data', auth.requireAuth, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4759,7 +4774,7 @@ router.get('/parts-inventory-refresh-template.csv', auth.requireAuth, async (req
     res.setHeader('Content-Disposition', 'attachment; filename="Parts_Inventory_Refresh_Template.csv"');
     res.send(partsInventoryRefreshCsv(rows));
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4817,7 +4832,7 @@ router.get('/parts-inventory-refresh-template', auth.requireAuth, async (req, re
       message: previewRows.length ? '' : 'No scan data found for selected filter'
     });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4836,7 +4851,7 @@ router.get('/full', auth.requireAuth, async (req, res) => {
       contentDisposition: 'attachment; filename="Daksh_Inventory_Full_Report.xlsx"'
     });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4853,7 +4868,7 @@ router.get('/full.csv', auth.requireAuth, async (req, res) => {
       contentDisposition: 'attachment; filename="Daksh_Inventory_Full_Report.csv"'
     });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4904,7 +4919,7 @@ router.get('/pdf', auth.requireAuth, async (req, res) => {
       contentDisposition: 'attachment; filename="Daksh_Inventory_Report.pdf"'
     });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 
@@ -4946,7 +4961,7 @@ router.post('/email', auth.requireAuth, auth.requireAdmin, async (req, res) => {
 
     res.json({ success: true, message: 'Report email sent' });
   } catch (error) {
-    res.status(reportErrorStatus(error)).json({ success: false, message: error.message });
+    res.status(reportErrorStatus(error)).json({ success: false, message: reportErrorMessage(error) });
   }
 });
 

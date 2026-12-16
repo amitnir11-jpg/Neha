@@ -1295,13 +1295,18 @@ async function initializeDatabaseInBackground() {
       applicationInitializationState.lastError = '';
       return true;
     } catch (error) {
-      markDatabaseUnavailable(error);
-      databaseStartupState.status = 'retrying';
+      // Startup owns recovery here; avoid racing a second Prisma probe against
+      // migrations, schema verification, and seeding.
+      markDatabaseUnavailable(error, { reconnect: false });
+      const canRetry = isDatabaseConnectionError(error);
+      databaseStartupState.status = canRetry ? 'retrying' : 'failed';
       databaseStartupState.lastError = error.message || String(error);
       applicationInitializationState.status = 'failed';
       applicationInitializationState.lastError = error.message || String(error);
       console.error(`PostgreSQL startup attempt ${databaseStartupState.attempts} failed: ${databaseStartupState.lastError}`);
-      retryDelayMs = DATABASE_INIT_RETRY_MS;
+      retryDelayMs = canRetry
+        ? Math.min(60000, DATABASE_INIT_RETRY_MS * (2 ** Math.min(databaseStartupState.attempts - 1, 2)))
+        : 0;
       return false;
     } finally {
       databaseStartupState.initializing = false;

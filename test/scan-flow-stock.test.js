@@ -118,7 +118,9 @@ function workspaceHarness() {
   form.elements.dealerCode.value = 'D01';
   nodes.set('#barcodeScanForm', form);
   const state = {};
-  const context = vm.createContext({ state, $: node, $$: () => buttons, cleanDealerCode: value => String(value).trim().toUpperCase(), setText() {} });
+  const cleanDealerCode = value => String(value).trim().toUpperCase();
+  const context = vm.createContext({ state, $: node, $$: () => buttons, cleanDealerCode,
+    binValidationKey: (dealer, bin) => `${cleanDealerCode(dealer)}|${cleanDealerCode(bin)}`, setText() {} });
   vm.runInContext(extract('public/ui.js', 'function updateBarcodeWorkspace(', 'function acceptBarcodeBinQr('), context);
   return { context, form, state, node, buttons };
 }

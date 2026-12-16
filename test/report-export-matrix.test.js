@@ -102,7 +102,7 @@ test('product group summary downloads a readable Excel workbook', async () => {
   let handler;
   const context = {
     Buffer, ExcelJS, auth: { requireAuth() {} },
-    router: { get: (_path, _auth, callback) => { handler = callback; } },
+    router: { get: (_path, _auth, callback) => { handler = callback; }, post() {} },
     activeDashboardScope: async () => ({ filter: { dealerCode: '11688', auditId: 'AUD1' } }),
     require: () => ({ validateValuationReports: async () => ({ passed: true }) }),
     dashboardProductGroupSummary: async () => [{ productGroup: 'PARTS', partSubGroup: 'GENERAL', totalQuantity: 2, totalDlcValue: 20 }]

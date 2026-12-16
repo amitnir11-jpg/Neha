@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const argon2 = require('argon2');
+const bcrypt = require('bcryptjs');
 const express = require('express');
 
 process.env.JWT_SECRET = 'test-recovery-secret';
@@ -53,7 +54,7 @@ test('email verification plus Argon2id answer is required before account details
     const verified = await recovery.verifyAnswer({ challengeId: rawChallenge, questionKey: 'first_school', answer: '  NorthView ' }, req());
     assert.equal(verified.success, true);
     assert.equal(verified.accounts.length, 1);
-    assert.deepEqual(verified.accounts[0], { userId: 'user-a', username: 'operator-a', role: 'Audit User' });
+    assert.deepEqual(verified.accounts[0], { userId: 'user-a', username: 'operator-a', name: '', role: 'Audit User' });
     assert.ok(verified.grant);
   } finally {
     User.find = originals.find;
@@ -127,7 +128,7 @@ test('email-free username recovery verifies Argon2id answers before revealing ma
 
     const verified = await recovery.verifyAnswer({ challengeId: rawChallenge, questionKey: 'first_school', answer: '  NorthView ' }, req());
     assert.equal(verified.success, true);
-    assert.deepEqual(verified.accounts, [{ userId: 'user-no-email', username: 'operator-no-email', role: 'Audit User' }]);
+    assert.deepEqual(verified.accounts, [{ userId: 'user-no-email', username: 'operator-no-email', name: '', role: 'Audit User' }]);
     assert.equal(verified.accounts[0].email, undefined);
     assert.ok(verified.grant);
   } finally {
@@ -262,6 +263,7 @@ test('successful recovery consumes its grant and clears active sessions', async 
     assert.equal(result.success, true);
     assert.equal(user.saved, true);
     assert.notEqual(user.passwordHash, 'old-hash');
+    assert.equal(await bcrypt.compare('SecurePass9!', user.passwordHash), true, 'the committed password works immediately with the login verifier');
     assert.equal(user.password, user.passwordHash);
     assert.equal(user.activeSessionId, '');
     assert.ok(user.passwordChangedAt instanceof Date);

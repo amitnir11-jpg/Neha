@@ -14,9 +14,13 @@ const SyncLog = require('../models/SyncLog');
 const Audit = require('../models/Audit');
 const cleanup = require('../services/PermanentDealerCleanupService');
 const auth = require('../routes/auth');
+const authSessions = require('../services/AuthSessionService');
 const { matchesFilter } = require('../models/prismaModel');
 
 test('authenticated APIs isolate pending scans, mobile totals and bin modifications', async t => {
+  const originalSessionValidate = authSessions.validate;
+  authSessions.validate = async (user, sessionId) => Boolean(sessionId && user.activeSessionId === sessionId);
+  t.after(() => { authSessions.validate = originalSessionValidate; });
   const originals = [];
   const replace = (model, method, implementation) => {
     originals.push([model, method, model[method]]);
@@ -25,7 +29,7 @@ test('authenticated APIs isolate pending scans, mobile totals and bin modificati
   t.after(() => originals.forEach(([model, method, original]) => { model[method] = original; }));
   const rows = ['D-A', 'D-B'].map(dealerCode => ({ _id: dealerCode, dealerCode, partNumber: 'SAME-PART', binCode: 'SAME-BIN', syncStatus: 'pending', isSynced: false }));
   const query = value => ({ lean: async () => value, sort() { return this; }, limit() { return this; }, select() { return this; } });
-  replace(User, 'findOne', filter => query({ _id: filter._id, username: filter._id, role: filter._id === 'super' ? 'super_admin' : filter._id === 'admin' ? 'admin' : 'mobile_user', dealerAccess: filter._id === 'admin' ? ['D-A', 'D-B'] : ['D-A'], approved: true, isActive: true }));
+  replace(User, 'findOne', filter => query({ _id: filter._id, username: filter._id, role: filter._id === 'super' ? 'super_admin' : filter._id === 'admin' ? 'admin' : 'mobile_user', dealerAccess: filter._id === 'admin' ? ['D-A', 'D-B'] : ['D-A'], approved: true, isActive: true, activeSessionId: `session-${filter._id}`, activeSessionLastActivityAt: new Date() }));
   replace(Mapping, 'find', filter => query(filter.userId === 'admin' ? [{ dealerId: 'D-A' }, { dealerId: 'D-B' }] : [{ dealerId: 'D-A' }]));
   replace(Dealer, 'findOne', filter => query(['D-A', 'D-B'].includes(filter.dealerCode) ? { _id: `primary-${filter.dealerCode}`, dealerCode: filter.dealerCode, active: true } : null));
   replace(Inventory, 'find', filter => query(rows.filter(row => matchesFilter(row, filter))));
@@ -63,7 +67,7 @@ test('authenticated APIs isolate pending scans, mobile totals and bin modificati
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const request = (path, user = 'admin', method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
-    method, headers: { Authorization: `Bearer ${jwt.sign({ id: user }, process.env.JWT_SECRET || 'daksh_inventory_secret')}`, 'Content-Type': 'application/json' },
+    method, headers: { Authorization: `Bearer ${jwt.sign({ id: user, sid: `session-${user}` }, process.env.JWT_SECRET || 'daksh_inventory_secret')}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined
   });
   assert.equal((await request('/api/sync/pending')).status, 400);

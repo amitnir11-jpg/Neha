@@ -16,6 +16,7 @@ const authSessions = require('../services/AuthSessionService');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
 const { clearCache } = require('../utils/safeCache');
+const { getPrismaClient, withDatabaseTransaction } = require('../services/prisma');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
@@ -478,15 +479,27 @@ function dealerAccessIncludes(dealerAccess, dealerCode) {
 async function syncUserDealerMappings(userId, dealerAccess = []) {
   const normalized = normalizeDealerAccess(dealerAccess);
   if (!userId) return normalized;
-  await UserDealerMapping.updateMany({ userId }, { $set: { isActive: false } });
   const dealerCodes = normalized.filter((code) => code && code !== 'ALL');
-  if (dealerCodes.length) {
-    await Promise.all(dealerCodes.map((dealerCode) => UserDealerMapping.findOneAndUpdate(
-      { userId, dealerId: dealerCode, auditId: '' },
-      { userId, dealerId: dealerCode, auditId: '', isActive: true },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    )));
-  }
+  await withDatabaseTransaction(async () => {
+    const lockKey = `daksh-user-dealer-mappings:${String(userId)}`;
+    await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0)) IS NULL AS locked`;
+    const current = await UserDealerMapping.find({ userId, isActive: true }).select('dealerId').lean();
+    const currentCodes = new Set(current.map((row) => String(row.dealerId || '').trim().toUpperCase()));
+    const removeCodes = [...currentCodes].filter((code) => !dealerCodes.includes(code));
+    if (removeCodes.length) {
+      await UserDealerMapping.updateMany({ userId, isActive: true, dealerId: { $in: removeCodes } }, { $set: { isActive: false } });
+    }
+    // Upserts are deliberately sequential inside the per-user lock. Parallel
+    // writes to this JSON-backed table can conflict under PostgreSQL SERIALIZABLE.
+    for (const dealerCode of dealerCodes) {
+      if (currentCodes.has(dealerCode)) continue;
+      await UserDealerMapping.findOneAndUpdate(
+        { userId, dealerId: dealerCode, auditId: '' },
+        { userId, dealerId: dealerCode, auditId: '', isActive: true },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+    }
+  }, { isolationLevel: 'ReadCommitted' });
   return normalized;
 }
 
@@ -497,7 +510,8 @@ async function userDealerAccessCodes(user = {}) {
   const mappings = await UserDealerMapping.find({ userId, isActive: true }).select('dealerId').lean();
   const mappedAccess = normalizeDealerAccess(mappings.map((row) => row.dealerId));
   if (mappedAccess.length) return mappedAccess;
-  if (legacyAccess.length) await syncUserDealerMappings(userId, legacyAccess).catch(() => null);
+  // Reads are side-effect free. Legacy records continue to use their embedded
+  // access list until an administrator explicitly saves the mapping.
   return legacyAccess;
 }
 
@@ -1399,6 +1413,7 @@ router.post('/users/:id/email', requireAuth, requireAdmin, async (req, res) => {
 });
 
 router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, res) => {
+  const perfStartedAt = Date.now();
   try {
     const password = String(req.body.password || '').trim();
     const pin = String(req.body.pin || '').trim();
@@ -1411,8 +1426,11 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     await protectSuperAdminMutation(req.user, req.params.id, {});
+    const [passwordHash, pinHash] = await Promise.all([
+      password ? bcrypt.hash(password, 10) : Promise.resolve(null),
+      pin ? bcrypt.hash(pin, 10) : Promise.resolve(null)
+    ]);
     if (password) {
-      const passwordHash = await bcrypt.hash(password, 10);
       user.passwordHash = passwordHash;
       user.password = passwordHash;
       user.passwordChangedAt = new Date();
@@ -1424,7 +1442,6 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
       user.activeSessionDealerCode = '';
     }
     if (pin) {
-      const pinHash = await bcrypt.hash(pin, 10);
       user.pinHash = pinHash;
       user.pin = pinHash;
     }
@@ -1435,9 +1452,14 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
     user.resetRequestedAt = undefined;
     await user.save();
     if (password) {
-      await PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } });
-      await authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' });
+      await Promise.all([
+        PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } }),
+        authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' })
+      ]);
     }
+    if (password && process.env.AUTH_PERF_LOGS === 'true') console.info('[PASSWORD_UPDATE_PERF]', JSON.stringify({
+      durationMs: Date.now() - perfStartedAt, status: 'committed', method: 'administrator'
+    }));
     res.json({
       success: true,
       user: cleanPublicUser(user),

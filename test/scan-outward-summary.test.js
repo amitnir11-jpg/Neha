@@ -134,23 +134,27 @@ test('history loading preserves full server totals while rendering ten visible r
   assert.equal(rendered.summary.scanRows, 16);
 });
 
-test('committed outward triggers history refresh without refreshing dashboard', async () => {
+test('committed outward updates history and debounces dashboard refresh after the save event', async () => {
   const state = { recentRealtimeScanIds: new Set() };
   let refreshes = 0;
+  let dashboardRefreshes = 0;
   let inserted;
   const timers = [];
   const context = vm.createContext({ state, console, activeAuditMatchesScan: () => true,
     prependScanHistory: scan => { inserted = scan; }, showScanPopup() {},
-    loadScanHistory: async () => { refreshes += 1; }, refreshPartStockSummary: async () => {},
-    setTimeout: (fn, delay) => { if (delay === 80) timers.push(fn); return 1; }, clearTimeout() {}
+    loadScanHistory: async () => { refreshes += 1; }, loadDashboard: async options => { assert.equal(options.force, true); dashboardRefreshes += 1; },
+    $: selector => selector === '#dashboard' ? { classList: { contains: () => true } } : null,
+    setTimeout: (fn, delay) => { if (delay === 800) timers.push(fn); return 1; }, clearTimeout() {}
   });
-  vm.runInContext(extract('public/ui.js', 'async function handleNewScan(', 'function setDashboardLoading('), context);
+  vm.runInContext(extract('public/ui.js', 'let scanDashboardRefreshTimer = null;', 'function setDashboardLoading('), context);
   const outward = stockRow('out1', 'OUTWARD', 1);
   await context.handleNewScan(outward);
   assert.equal(inserted, outward);
-  assert.equal(timers.length, 1);
+  assert.equal(timers.length, 1, 'the dashboard refresh is scheduled without delaying this handler');
+  assert.equal(dashboardRefreshes, 0);
   await timers[0]();
-  assert.equal(refreshes, 1);
+  assert.equal(refreshes, 0);
+  assert.equal(dashboardRefreshes, 1);
 });
 test('mobile history orders a newly committed remote outward ahead of twenty old local scans', () => {
   const old = Array.from({ length: 20 }, (_, i) => stockRow(`in${i + 1}`, 'INWARD', 1));

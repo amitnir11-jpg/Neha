@@ -1146,7 +1146,7 @@
       }
       return data;
     } catch (error) {
-      if (timeoutTriggered && binValidationRead) throw new Error('Bin validation timed out. Please retry or check your connection.');
+      if (timeoutTriggered && binValidationRequest) throw new Error('Bin validation timed out. Please retry or check your connection.');
       if (timeoutTriggered) throw new Error(dashboardRead
         ? `Server response delayed — retry. (${path})`
         : 'Server response delayed — retry.');
@@ -4791,6 +4791,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     await downloadGet(`/api/scans/dashboard/product-group-summary/details?${query.toString()}`, `Daksh_${selected.productGroup.replace(/[^a-z0-9]+/gi, '_')}_Parts.xlsx`);
   }
 
+  let scanDashboardRefreshTimer = null;
+  function scheduleDashboardRefreshAfterScan() {
+    if (scanDashboardRefreshTimer) clearTimeout(scanDashboardRefreshTimer);
+    scanDashboardRefreshTimer = setTimeout(() => {
+      scanDashboardRefreshTimer = null;
+      if (!$('#dashboard')?.classList.contains('active')) return;
+      loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] scan refresh failed', error.message));
+    }, 800);
+  }
+
   async function handleNewScan(scan = {}, options = {}) {
     if (String(scan.scanType || scan.type || '').trim().toUpperCase() === 'VERIFICATION') return;
     if (!activeAuditMatchesScan(scan)) {
@@ -4805,8 +4815,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     state.lastRealtimeAt = Date.now();
     if (options.showSuccess === true) showScanPopup(scan);
     prependScanHistory(scan);
-    // The saved event already contains the committed row. Do not make every
-    // scanner reload history, part stock and dashboard aggregates per scan.
+    // The scan history gets the committed row immediately. Refresh dashboard
+    // totals after a short quiet period so aggregate queries never hold up save.
+    scheduleDashboardRefreshAfterScan();
   }
 
   function setDashboardLoading(loading) {

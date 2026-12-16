@@ -1,37 +1,98 @@
 const { PrismaClient, Prisma } = require('@prisma/client');
 const { AsyncLocalStorage } = require('async_hooks');
+const { isDatabaseConnectionError } = require('../utils/databaseErrors');
 const {
   acceptedDatabaseEnvVars,
   applyResolvedDatabaseUrl,
+  configurePrismaPool = (url) => url,
   maskDatabaseUrl
 } = require('../utils/postgresEnv');
 
 let resolvedDatabaseUrl = applyResolvedDatabaseUrl();
+if (resolvedDatabaseUrl.url) {
+  const pooledUrl = configurePrismaPool(resolvedDatabaseUrl.url);
+  process.env.DATABASE_URL = pooledUrl;
+  resolvedDatabaseUrl = { ...resolvedDatabaseUrl, url: pooledUrl };
+}
 
-const slowQueryThresholdMs = Number(process.env.PRISMA_SLOW_QUERY_MS || 0);
+const configuredSlowQueryMs = Number(process.env.DATABASE_SLOW_QUERY_MS || process.env.PRISMA_SLOW_QUERY_MS || 0);
+const slowQueryThresholdMs = Number.isFinite(configuredSlowQueryMs) && configuredSlowQueryMs > 0 ? configuredSlowQueryMs : 500;
 const prismaLogLevels = process.env.PRISMA_LOG_QUERIES === 'true'
   ? ['query', 'warn', 'error']
   : ['warn', 'error'];
-if (Number.isFinite(slowQueryThresholdMs) && slowQueryThresholdMs > 0) {
-  prismaLogLevels.push({ emit: 'event', level: 'query' });
-}
-
-const prisma = new PrismaClient({
+const basePrisma = new PrismaClient({
   log: prismaLogLevels
 });
+let prisma = basePrisma;
 
-if (Number.isFinite(slowQueryThresholdMs) && slowQueryThresholdMs > 0) {
-  prisma.$on('query', (event) => {
-    if (event.duration < slowQueryThresholdMs) return;
-    const query = String(event.query || '')
-      .replace(/'(?:''|[^'])*'/g, "'?'")
-      .slice(0, 1500);
-    console.warn('[SLOW QUERY]', JSON.stringify({
-      durationMs: event.duration,
-      thresholdMs: slowQueryThresholdMs,
-      target: event.target,
-      query
-    }));
+// Keep the single Prisma pool alive across PostgreSQL restarts. Prisma reconnects
+// on demand; this probe re-establishes readiness before the next user request.
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let reconnecting = false;
+function scheduleReconnect() {
+  if (reconnecting || reconnectTimer || process.env.NODE_ENV === 'test') return;
+  reconnecting = true;
+  const delay = Math.min(60000, 1000 * (2 ** Math.min(reconnectAttempt, 6)));
+  reconnectAttempt += 1;
+  console.warn(`PostgreSQL reconnect attempt ${reconnectAttempt} scheduled in ${delay}ms.`);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    try {
+      await prisma.$connect();
+      await prisma.$queryRaw`SELECT 1`;
+      ready = true;
+      connectedAt = new Date();
+      lastError = '';
+      reconnectAttempt = 0;
+      console.info('PostgreSQL reconnection succeeded.');
+    } catch (error) {
+      lastError = error.message || String(error);
+      console.error(`PostgreSQL reconnect attempt ${reconnectAttempt} failed: ${lastError}`);
+      reconnecting = false;
+      scheduleReconnect();
+      return;
+    }
+    reconnecting = false;
+  }, delay);
+  if (typeof reconnectTimer.unref === 'function') reconnectTimer.unref();
+}
+function reportDatabaseQueryFailure(model, operation, error) {
+  if (!isDatabaseConnectionError(error)) return;
+  ready = false;
+  lastError = error.message || String(error);
+  console.error(`PostgreSQL query failed (${model || 'raw'}.${operation || 'query'}): ${lastError}`);
+  scheduleReconnect();
+}
+
+if (typeof basePrisma.$extends === 'function') {
+  prisma = basePrisma.$extends({ query: { $allOperations: async ({ model, operation, args, query }) => {
+    const startedAt = Date.now();
+    let status = 'success';
+    let errorCode = '';
+    try {
+      return await query(args);
+    } catch (error) {
+      status = 'error';
+      errorCode = error.code || '';
+      reportDatabaseQueryFailure(model, operation, error);
+      throw error;
+    } finally {
+      const durationMs = Date.now() - startedAt;
+      if (durationMs >= slowQueryThresholdMs) console.warn('[SLOW QUERY]', JSON.stringify({ durationMs, thresholdMs: slowQueryThresholdMs, model: model || 'raw', operation }));
+      if (process.env.DATABASE_PERF_LOGS === 'true') console.info('[DATABASE_QUERY]', JSON.stringify({ durationMs, model: model || 'raw', operation, status, errorCode }));
+    }
+  } } });
+} else if (typeof basePrisma.$use === 'function') {
+  basePrisma.$use(async (params, next) => {
+    const startedAt = Date.now();
+    try { return await next(params); }
+    catch (error) { reportDatabaseQueryFailure(params.model, params.action, error); throw error; }
+    finally {
+      const durationMs = Date.now() - startedAt;
+      if (durationMs >= slowQueryThresholdMs) console.warn('[SLOW QUERY]', JSON.stringify({ durationMs, thresholdMs: slowQueryThresholdMs, model: params.model || 'raw', operation: params.action }));
+      if (process.env.DATABASE_PERF_LOGS === 'true') console.info('[DATABASE_QUERY]', JSON.stringify({ durationMs, model: params.model || 'raw', operation: params.action }));
+    }
   });
 }
 
@@ -60,7 +121,7 @@ async function withDatabaseTransaction(work, options = {}) {
     try {
       const result = await prisma.$transaction(
         (client) => transactionContext.run({ client, afterCommit }, () => work(client)),
-        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: options.timeout || 30000 }
+        { isolationLevel: options.isolationLevel || Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: options.timeout || 30000 }
       );
       for (const callback of afterCommit) {
         try { await callback(); } catch (error) { console.error('Post-commit callback failed:', error); }
@@ -70,7 +131,13 @@ async function withDatabaseTransaction(work, options = {}) {
       // Retry the entire read/modify/write against a fresh serializable snapshot.
       // The callback must contain database work only, never external side effects.
       if (!retryableTransactionError(error) || attempt === attempts - 1) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(250, 25 * (attempt + 1))));
+      console.warn('[DATABASE_TRANSACTION_RETRY]', JSON.stringify({
+        attempt: attempt + 1,
+        maxAttempts: attempts,
+        code: error.code || '',
+        conflict: error.code === 'P2034' || /serialization/i.test(String(error.message || ''))
+      }));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500, 50 * (2 ** attempt))));
     }
   }
 }
@@ -106,16 +173,41 @@ async function connectDatabase() {
     throw new Error(lastError);
   }
   connectPromise = (async () => {
+    const maxAttempts = 4;
+    const startedAt = Date.now();
     try {
-      await prisma.$connect();
-      await prisma.$queryRaw`SELECT 1`;
-      ready = true;
-      lastError = '';
-      connectedAt = new Date();
-      return true;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          await prisma.$connect();
+          await prisma.$queryRaw`SELECT 1`;
+          ready = true;
+          lastError = '';
+          connectedAt = new Date();
+          console.info('[DATABASE_CONNECT]', JSON.stringify({ durationMs: Date.now() - startedAt, attempt, status: 'connected' }));
+          try {
+            const [pool] = await prisma.$queryRaw`SELECT current_setting('max_connections')::int AS max_connections, count(*)::int AS current_connections FROM pg_stat_activity`;
+            console.info('[DATABASE_POOL]', JSON.stringify({
+              currentConnections: Number(pool?.current_connections || 0),
+              maxConnections: Number(pool?.max_connections || 0),
+              clientPoolLimit: Number(new URL(resolvedDatabaseUrl.url).searchParams.get('connection_limit') || 0)
+            }));
+          } catch (poolError) {
+            console.warn('[DATABASE_POOL]', JSON.stringify({ status: 'unavailable', code: poolError.code || '' }));
+            if (isDatabaseConnectionError(poolError)) throw poolError;
+          }
+          return true;
+        } catch (error) {
+          ready = false;
+          lastError = error.message || String(error);
+          if (!isDatabaseConnectionError(error) || attempt === maxAttempts) throw error;
+          const delayMs = Math.min(4000, 500 * (2 ** (attempt - 1)));
+          console.warn('[DATABASE_CONNECT_RETRY]', JSON.stringify({ attempt, maxAttempts, delayMs, code: error.code || '' }));
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+      return false;
     } catch (error) {
-      ready = false;
-      lastError = error.message || String(error);
+      console.error('[DATABASE_CONNECT]', JSON.stringify({ durationMs: Date.now() - startedAt, status: 'failed', code: error.code || '' }));
       throw error;
     } finally {
       connectPromise = null;
@@ -129,9 +221,10 @@ async function disconnectDatabase() {
   await prisma.$disconnect();
 }
 
-function markDatabaseUnavailable(error) {
+function markDatabaseUnavailable(error, options = {}) {
   ready = false;
   lastError = error.message || String(error);
+  if (options.reconnect !== false) scheduleReconnect();
 }
 
 function isDatabaseReady() {

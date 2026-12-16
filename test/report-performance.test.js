@@ -71,6 +71,38 @@ test('Raw UPI report loads rows and exports Excel through cached reconciliation'
   assert.equal(workbook.worksheets[0].getRow(4).getCell(2).value, 'UPI1/PART1');
 });
 
+test('Scan Register skips valuation reconciliation on first load', async () => {
+  const harness = cachedReportHarness();
+  const previousBuilder = harness.reports.buildReportData;
+  const previousValidation = harness.reports.validateValuationReports;
+  const DuplicateScanLog = require('../models/DuplicateScanLog');
+  const previousFind = DuplicateScanLog.find;
+  const reportFile = path.resolve('routes/reports.js');
+  const localRequire = createRequire(reportFile);
+  const context = { module: { exports: {} }, __dirname: path.dirname(reportFile), Buffer, process, console,
+    require: name => name === './report' ? harness.reports : localRequire(name) };
+  try {
+    harness.reports.buildReportData = async () => ({ scans: [{
+      timestamp: new Date('2026-12-16T07:00:00Z'), scanType: 'INWARD', partNumber: 'PART1',
+      dealerCode: 'D01', quantity: 1, syncStatus: 'synced', scanStatus: 'ACCEPTED'
+    }] });
+    harness.reports.validateValuationReports = async () => { throw new Error('Scan Register must skip valuation reconciliation'); };
+    DuplicateScanLog.find = () => ({ sort: () => ({ lean: async () => [] }) });
+    vm.runInNewContext(fs.readFileSync(reportFile, 'utf8'), context, { filename: reportFile });
+    let body;
+    const response = { json: value => { body = value; }, send: value => { body = value; },
+      setHeader: () => {}, status: code => { throw new Error(`Unexpected HTTP ${code}`); } };
+    await context.module.exports.handleReport({ query: { dealerCode: 'D01' }, path: '/scan-register' }, response, 'scan-register', 'Scan Register');
+    assert.equal(body.success, true);
+    assert.equal(body.rows.length, 1);
+    assert.equal(body.reconciliation, null);
+  } finally {
+    harness.reports.buildReportData = previousBuilder;
+    harness.reports.validateValuationReports = previousValidation;
+    DuplicateScanLog.find = previousFind;
+  }
+});
+
 test('full-master reconciliation reuses supplied inventory even on refresh', async () => {
   const original = Inventory.find;
   Inventory.find = () => { throw new Error('Inventory must not be loaded again'); };

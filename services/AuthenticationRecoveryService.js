@@ -268,6 +268,7 @@ async function verifyAnswer(body, req) {
   return { status: 200, success: true, grant, accounts: matched.map(publicAccount) };
 }
 async function complete(body, req) {
+  const perfStartedAt = Date.now();
   const grant = clean(body.grant, 100);
   const password = String(body.newPassword || '');
   const confirm = String(body.confirmPassword || '');
@@ -283,6 +284,9 @@ async function complete(body, req) {
   const verifiedIds = Array.isArray(challenge.verifiedUserIds) ? challenge.verifiedUserIds.map(String) : [];
   if (!verifiedIds.includes(userId)) return { status: 403, success: false, message: 'Select an account that passed identity verification.' };
   const changedAt = new Date();
+  // Password hashing is CPU work and does not need to hold the database
+  // transaction open, especially while the recovery challenge row is locked.
+  const passwordHash = await bcrypt.hash(password, 12);
   let user;
   try {
     user = await withDatabaseTransaction(async () => {
@@ -291,11 +295,10 @@ async function complete(body, req) {
       const target = await User.findById(userId);
       if (!target || (!questionOnly && !active(target)) || !verifiedIds.includes(String(target._id || target.id))
         || (!questionOnly && String(target.email || '').toLowerCase() !== challenge.email)) return null;
-      const hash = await bcrypt.hash(password, 12);
       const result = await RecoveryChallenge.updateOne({ _id: challenge._id, usedAt: null }, { $set: { usedAt: changedAt } });
       if (result.matchedCount !== 1) return null;
-      target.passwordHash = hash;
-      target.password = hash;
+      target.passwordHash = passwordHash;
+      target.password = passwordHash;
       target.forcePasswordChange = false;
       target.passwordChangedAt = changedAt;
       target.activeSessionId = '';
@@ -315,6 +318,9 @@ async function complete(body, req) {
   }
   if (!user) return { status: 400, success: false, message: INVALID };
   await audit('auth.recovery.password_changed', req, 'SUCCESS', user);
+  if (process.env.AUTH_PERF_LOGS === 'true') console.info('[PASSWORD_UPDATE_PERF]', JSON.stringify({
+    durationMs: Date.now() - perfStartedAt, status: 'committed', method: 'security-recovery'
+  }));
   return { status: 200, success: true, message: 'Password reset successfully. Please log in again with your new password.' };
 }
 async function setSecurityQuestion(user, questionKey, answer, req) {
