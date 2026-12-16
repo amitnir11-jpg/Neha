@@ -727,7 +727,7 @@
       return;
     }
 
-    const recoveryState = { purpose: 'username', email: '', challengeId: '', accounts: [], grant: '', selectedUserId: '' };
+    const recoveryState = { purpose: 'username', email: '', challengeId: '', accounts: [], grant: '', selectedUserId: '', sharedQuestion: false };
     const recoveryScreens = ['recoveryMenuScreen', 'recoveryStartScreen', 'recoveryQuestionScreen', 'recoveryAccountsScreen', 'recoveryResetScreen', 'recoverySuccessScreen'];
     const showRecoveryScreen = (id) => {
       recoveryScreens.forEach((screenId) => $(`#${screenId}`)?.classList.toggle('active', screenId === id));
@@ -899,10 +899,13 @@
           const endpoint = recoveryState.purpose === 'username' ? '/api/auth/recovery/username/start' : '/api/auth/recovery/password/start';
           const data = await api(endpoint, { method: 'POST', body: {} });
           recoveryState.challengeId = data.challengeId;
+          recoveryState.sharedQuestion = Boolean(data.sharedQuestion);
           $('#recoveryQuestionScreen').reset();
           populateRecoveryQuestions(data.questions);
           $('#recoveryQuestionDescription').textContent = recoveryState.purpose === 'password'
-            ? 'Select the security question saved for your account and enter its answer to reset your password.'
+            ? recoveryState.sharedQuestion
+              ? 'Answer the shared security question set by the Super Admin to choose an account and reset its password.'
+              : 'Select the security question saved for your account and enter its answer to reset your password.'
             : 'Select the security question you saved for your account, then enter its answer.';
           showRecoveryScreen('recoveryQuestionScreen');
           recoveryMessage(recoveryState.purpose === 'password' ? 'Verify your saved security answer to continue to password reset.' : 'Select your saved security question and enter the answer.');
@@ -948,14 +951,22 @@
         const data = await api('/api/auth/recovery/verify-answer', { method: 'POST', body: { challengeId: recoveryState.challengeId, ...formValues(event.currentTarget) } });
         recoveryState.grant = data.grant;
         recoveryState.accounts = data.accounts || [];
+        const resettingPassword = recoveryState.purpose === 'password';
+        $('#recoveryAccountsTitle').textContent = resettingPassword ? 'Select Account to Reset Password' : 'Select Your Username';
+        $('#recoveryAccountsDescription').textContent = resettingPassword
+          ? `${recoveryState.accounts.length} verified account${recoveryState.accounts.length === 1 ? '' : 's'} available. Select the account whose password you need to reset.`
+          : 'Verified accounts for this recovery request:';
+        $('#copyRecoveryUsername').textContent = resettingPassword ? 'Copy User ID' : 'Copy Username';
+        $('#continueRecoveryAccount').textContent = resettingPassword ? 'Continue to Password Reset' : 'Continue';
         const list = $('#recoveryAccountsList');
         list.replaceChildren(...recoveryState.accounts.map((account, index) => {
           const label = document.createElement('label'); label.className = 'recovery-account-option';
           const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'recoveryAccount'; radio.value = account.userId; radio.checked = index === 0;
           const details = document.createElement('span');
           const username = document.createElement('strong'); username.textContent = account.username;
-          const role = document.createElement('small'); role.textContent = `Role: ${account.role}`;
-          details.append(username, role); label.append(radio, details); return label;
+          const summary = document.createElement('small');
+          summary.textContent = `${account.name && account.name !== account.username ? `${account.name} · ` : ''}Role: ${account.role}`;
+          details.append(username, summary); label.append(radio, details); return label;
         }));
         showRecoveryScreen('recoveryAccountsScreen');
         recoveryMessage('Identity verified. Choose the account to continue.');

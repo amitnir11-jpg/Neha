@@ -45,10 +45,20 @@ function fixedEquals(left, right) {
 function answerValue(value) { return clean(value, 200).toLocaleLowerCase('en-US').replace(/\s+/g, ' '); }
 function active(user) { return Boolean(user && user.approved !== false && user.active !== false && user.isActive !== false); }
 function findQuestion(key) { return QUESTION_BY_KEY.get(String(key || '')) || ''; }
+async function recoveryQuestionChoices() {
+  const settings = await RecoverySettings.findOne({ settingKey: 'shared' }).lean().catch(() => null);
+  const sharedQuestion = findQuestion(settings?.questionKey);
+  return {
+    sharedQuestion: Boolean(sharedQuestion && settings?.answerHash),
+    questions: sharedQuestion && settings?.answerHash
+      ? [{ key: settings.questionKey, question: sharedQuestion }]
+      : QUESTIONS.map(({ key, label }) => ({ key, question: label }))
+  };
+}
 function publicAccount(user) {
   const roles = { super_admin: 'Super Admin', admin: 'Admin', audit_user: 'Audit User', mobile_user: 'Mobile User' };
   const role = String(user.role || 'audit_user').toLowerCase();
-  return { userId: user._id || user.id, username: String(user.username || ''), role: roles[role] || 'Audit User' };
+  return { userId: user._id || user.id, username: String(user.username || ''), name: String(user.name || ''), role: roles[role] || 'Audit User' };
 }
 function passwordProblem(value) {
   const password = String(value || '');
@@ -159,8 +169,9 @@ async function startUsername(req) {
     attemptCount: 0, expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS), requestIp: ip, createdAt: now
   });
   await audit('auth.recovery.username_start', req, 'STARTED');
+  const recoveryQuestions = await recoveryQuestionChoices();
   return { status: 200, success: true, challengeId: rawChallenge,
-    questions: QUESTIONS.map(({ key, label }) => ({ key, question: label })) };
+    ...recoveryQuestions };
 }
 async function startPassword(req) {
   const now = new Date();
@@ -182,8 +193,9 @@ async function startPassword(req) {
     attemptCount: 0, expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS), requestIp: ip, createdAt: now
   });
   await audit('auth.recovery.password_start', req, 'STARTED');
+  const recoveryQuestions = await recoveryQuestionChoices();
   return { status: 200, success: true, challengeId: rawChallenge,
-    questions: QUESTIONS.map(({ key, label }) => ({ key, question: label })) };
+    ...recoveryQuestions };
 }
 async function loadChallenge(raw, purpose = '', allowLocked = false) {
   const challenge = await RecoveryChallenge.findOne({ challengeHash: digest(raw || '') });
@@ -230,7 +242,8 @@ async function verifyAnswer(body, req) {
   const users = questionOnly
     ? await User.find(settings?.questionKey ? {} : { securityQuestionKey: body.questionKey }).lean()
     : await matchingUsers(challenge.email, challenge.purpose, challenge.username);
-  const eligible = users.filter(user => active(user)
+  const sharedAdminAnswer = Boolean(questionOnly && settings?.answerHash && settings.questionKey === String(body.questionKey));
+  const eligible = users.filter(user => (sharedAdminAnswer || active(user))
     && (!questionOnly || !settings || settings.questionKey === body.questionKey)
     && (questionOnly ? (settings?.answerHash || user.securityAnswerHash) : user.securityAnswerHash));
   const normalized = answerValue(body.answer);
@@ -276,7 +289,7 @@ async function complete(body, req) {
       const freshChallenge = await RecoveryChallenge.findOne({ _id: challenge._id });
       if (!freshChallenge || freshChallenge.usedAt || new Date(freshChallenge.grantExpiresAt || 0).getTime() <= Date.now()) return null;
       const target = await User.findById(userId);
-      if (!active(target) || !verifiedIds.includes(String(target._id || target.id))
+      if (!target || (!questionOnly && !active(target)) || !verifiedIds.includes(String(target._id || target.id))
         || (!questionOnly && String(target.email || '').toLowerCase() !== challenge.email)) return null;
       const hash = await bcrypt.hash(password, 12);
       const result = await RecoveryChallenge.updateOne({ _id: challenge._id, usedAt: null }, { $set: { usedAt: changedAt } });
