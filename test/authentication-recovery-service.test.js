@@ -10,6 +10,7 @@ const User = require('../models/User');
 const RecoveryChallenge = require('../models/AuthenticationRecoveryChallenge');
 const PasswordResetToken = require('../models/PasswordResetToken');
 const AuditLog = require('../models/AuditLog');
+const RecoverySettings = require('../models/RecoverySettings');
 const { prisma } = require('../services/prisma');
 const authRoutes = require('../routes/auth');
 const recovery = require('../services/AuthenticationRecoveryService');
@@ -133,6 +134,50 @@ test('email-free username recovery verifies Argon2id answers before revealing ma
     assert.ok(verified.grant);
   } finally {
     User.find = originals.userFind;
+    RecoveryChallenge.findOne = originals.challengeFindOne;
+    RecoveryChallenge.updateOne = originals.challengeUpdateOne;
+    AuditLog.create = originals.auditCreate;
+  }
+});
+
+test('Super Admin shared answer reveals every active password-reset account, including accounts without personal answers', async () => {
+  const originals = {
+    userFind: User.find, settingsFindOne: RecoverySettings.findOne,
+    challengeFindOne: RecoveryChallenge.findOne, challengeUpdateOne: RecoveryChallenge.updateOne,
+    auditCreate: AuditLog.create
+  };
+  const users = [
+    { _id: 'admin-1', username: 'root-admin', role: 'super_admin', name: 'Root', active: true, approved: true },
+    { _id: 'audit-1', username: 'auditor-1', role: 'audit_user', name: 'Auditor One', active: true, approved: true },
+    { _id: 'mobile-1', username: 'mobile-1', role: 'mobile_user', name: 'Mobile One', active: true, approved: true },
+    { _id: 'audit-2', username: 'auditor-2', role: 'audit_user', name: 'Auditor Two', active: true, approved: true },
+    { _id: 'inactive-1', username: 'inactive-user', role: 'audit_user', name: 'Inactive', active: false, approved: true }
+  ];
+  const rawChallenge = 'shared-password-reset-challenge';
+  const challenge = {
+    _id: 'challenge-shared', email: recovery.USERNAME_RECOVERY_EMAIL_SENTINEL, purpose: 'password', username: null,
+    challengeHash: crypto.createHash('sha256').update(rawChallenge).digest('hex'),
+    expiresAt: new Date(Date.now() + 60_000), attemptCount: 0, usedAt: null, grantHash: null,
+    verifiedUserIds: []
+  };
+  const settings = { settingKey: 'shared', questionKey: 'first_school', answerHash: await argon2.hash('northview', { type: argon2.argon2id }) };
+  let query;
+  try {
+    User.find = filter => { query = filter; return { lean: async () => users }; };
+    RecoverySettings.findOne = () => ({ lean: async () => settings });
+    RecoveryChallenge.findOne = async filter => filter.challengeHash === challenge.challengeHash ? challenge : null;
+    RecoveryChallenge.updateOne = async (_filter, update) => { Object.assign(challenge, update.$set || {}); return { matchedCount: 1 }; };
+    AuditLog.create = async () => ({});
+
+    const verified = await recovery.verifyAnswer({ challengeId: rawChallenge, questionKey: 'first_school', answer: 'NorthView' }, req());
+
+    assert.equal(verified.success, true);
+    assert.deepEqual(query, {});
+    assert.deepEqual(verified.accounts.map(account => account.userId), ['admin-1', 'audit-1', 'mobile-1', 'audit-2']);
+    assert.deepEqual(challenge.verifiedUserIds, ['admin-1', 'audit-1', 'mobile-1', 'audit-2']);
+  } finally {
+    User.find = originals.userFind;
+    RecoverySettings.findOne = originals.settingsFindOne;
     RecoveryChallenge.findOne = originals.challengeFindOne;
     RecoveryChallenge.updateOne = originals.challengeUpdateOne;
     AuditLog.create = originals.auditCreate;

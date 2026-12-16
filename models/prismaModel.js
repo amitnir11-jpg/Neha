@@ -22,6 +22,8 @@ const MIRROR_FIELDS = [
   'appEnv',
   'adminTriggered',
   'challengeHash',
+  'settingKey',
+  'answerHash',
   'purpose',
   'username',
   'codeHash',

@@ -242,15 +242,19 @@ async function verifyAnswer(body, req) {
   const users = questionOnly
     ? await User.find(settings?.questionKey ? {} : { securityQuestionKey: body.questionKey }).lean()
     : await matchingUsers(challenge.email, challenge.purpose, challenge.username);
-  const sharedAdminAnswer = Boolean(questionOnly && settings?.answerHash && settings.questionKey === String(body.questionKey));
-  const eligible = users.filter(user => (sharedAdminAnswer || active(user))
-    && (!questionOnly || !settings || settings.questionKey === body.questionKey)
-    && (questionOnly ? (settings?.answerHash || user.securityAnswerHash) : user.securityAnswerHash));
+  const sharedAnswerConfigured = Boolean(questionOnly && settings?.answerHash);
+  const sharedAnswerMatchesQuestion = Boolean(sharedAnswerConfigured && settings.questionKey === String(body.questionKey));
+  const eligible = users.filter(user => active(user)
+    && (!questionOnly || (sharedAnswerConfigured
+      ? sharedAnswerMatchesQuestion
+      : user.securityQuestionKey === String(body.questionKey) && Boolean(user.securityAnswerHash)))
+    && (questionOnly && sharedAnswerMatchesQuestion ? true : Boolean(user.securityAnswerHash)));
   const normalized = answerValue(body.answer);
   let matched = [];
   if (normalized) {
     for (const user of eligible) {
-      try { if (await argon2.verify(questionOnly && settings?.answerHash ? settings.answerHash : user.securityAnswerHash, normalized)) matched.push(user); } catch (_) {}
+      const answerHash = sharedAnswerMatchesQuestion ? settings.answerHash : user.securityAnswerHash;
+      try { if (await argon2.verify(answerHash, normalized)) matched.push(user); } catch (_) {}
     }
   }
   if (!matched.length) {
@@ -293,7 +297,7 @@ async function complete(body, req) {
       const freshChallenge = await RecoveryChallenge.findOne({ _id: challenge._id });
       if (!freshChallenge || freshChallenge.usedAt || new Date(freshChallenge.grantExpiresAt || 0).getTime() <= Date.now()) return null;
       const target = await User.findById(userId);
-      if (!target || (!questionOnly && !active(target)) || !verifiedIds.includes(String(target._id || target.id))
+      if (!target || !active(target) || !verifiedIds.includes(String(target._id || target.id))
         || (!questionOnly && String(target.email || '').toLowerCase() !== challenge.email)) return null;
       const result = await RecoveryChallenge.updateOne({ _id: challenge._id, usedAt: null }, { $set: { usedAt: changedAt } });
       if (result.matchedCount !== 1) return null;
