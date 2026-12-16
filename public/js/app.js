@@ -532,6 +532,46 @@
   }
   window.addEventListener('pagehide', notifyPageHidden);
 
+  // Maintain the server-side single-login lease while this authenticated
+  // browser page is open. The server expires the lease if these heartbeats
+  // stop, so a closed/crashed browser cannot reserve the User ID forever.
+  let sessionHeartbeatTimer = null;
+  let sessionHeartbeatInFlight = false;
+  async function sendSessionHeartbeat() {
+    if (!state.token || sessionHeartbeatInFlight || document.visibilityState === 'prerender') return;
+    sessionHeartbeatInFlight = true;
+    try {
+      const response = await fetch(apiUrl('/api/auth/heartbeat'), {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.token}`
+        },
+        body: '{}'
+      });
+      if (response.status === 401 || response.status === 403) {
+        clearSession();
+        window.location.replace('/?sessionExpired=1');
+      }
+    } catch (error) {
+      // A temporary network interruption must not erase the user's local login.
+      console.warn('Session heartbeat could not reach the server:', error);
+    } finally {
+      sessionHeartbeatInFlight = false;
+    }
+  }
+
+  function startSessionHeartbeat() {
+    if (sessionHeartbeatTimer || !state.token || page() === 'login') return;
+    sendSessionHeartbeat();
+    sessionHeartbeatTimer = window.setInterval(sendSessionHeartbeat, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) sendSessionHeartbeat();
+    });
+  }
+
   function appUrl(path) {
     return new URL(path, window.location.origin).href;
   }
@@ -2280,6 +2320,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    startSessionHeartbeat();
     secureNewTabLinks();
     if (page() === 'login') initLogin().catch((error) => toast(error.message, 'error'));
     if (page() === 'dashboard') initDashboard().catch((error) => toast(error.message, 'error'));
