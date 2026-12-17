@@ -4391,6 +4391,8 @@ async function verifyPartRequest(req, res) {
 async function processScanRequest(req, res) {
   const startedAt = performance.now();
   try {
+    const requestedBin = String(req.body?.binLocation ?? req.body?.bin ?? '').trim();
+    if (requestedBin.length > 8) return res.status(400).json({ success: false, message: 'Bin Location cannot exceed 8 characters.' });
     const { processScan } = require('../services/ScanProcessingService');
     const result = await processScan(req.body || {}, { req });
     res.setHeader('Server-Timing', `scan;dur=${(performance.now() - startedAt).toFixed(1)}`);
