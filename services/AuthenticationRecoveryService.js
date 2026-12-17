@@ -339,13 +339,21 @@ async function setSecurityQuestion(user, questionKey, answer, req) {
   }
   if (normalized.length < 3 || normalized.length > 200) return { status: 400, success: false, message: 'Enter an answer between 3 and 200 characters.' };
   const answerHash = await argon2.hash(normalized, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
-  if (String(user.role).toLowerCase() === 'super_admin') {
-    await RecoverySettings.findOneAndUpdate({ settingKey: 'shared' }, { $set: { questionKey: String(questionKey), answerHash, updatedAt: new Date() } }, { upsert: true, new: true });
-  } else {
-    await User.findByIdAndUpdate(user.id || user._id, { $set: { securityQuestionKey: String(questionKey), securityAnswerHash: answerHash, securityQuestionUpdatedAt: new Date() } }, { new: true });
-    await audit('auth.recovery.security_question_updated', req, 'SUCCESS', user);
-    return { status: 200, success: true, message: 'Your recovery security question has been saved.' };
+  if (isSuperAdmin) {
+    // The shared setting is the source of truth for Super Admin recovery.
+    // Do not perform a second, unrelated User update after the shared setting
+    // commits: a failure there must not turn a successful save into a 503.
+    await RecoverySettings.findOneAndUpdate(
+      { settingKey: 'shared' },
+      { $set: { questionKey: String(questionKey), answerHash, updatedAt: new Date() } },
+      { upsert: true, new: true }
+    );
+    try { await audit('auth.recovery.security_question_updated', req, 'SUCCESS', user); } catch (auditError) {
+      console.error('Recovery question audit logging failed:', auditError.message);
+    }
+    return { status: 200, success: true, message: 'Shared recovery security question saved successfully.' };
   }
+
   await User.findByIdAndUpdate(user.id || user._id, { $set: {
     securityQuestionKey: String(questionKey), securityAnswerHash: answerHash,
     securityQuestionUpdatedAt: new Date()
