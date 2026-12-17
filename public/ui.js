@@ -15276,6 +15276,19 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (state.eventsBound) return;
     state.eventsBound = true;
     $('#logoutBtn')?.addEventListener('click', () => window.DAKSH_NAV ? window.DAKSH_NAV.confirmLeave(logout) : logout());
+    $('#headerSettingsBtn')?.addEventListener('click', () => {
+      if (!isAdmin()) {
+        toast('Settings are available to administrators.', 'error');
+        return;
+      }
+      const settingsTab = $('.master-tab[data-master-tab="toolsTab"]');
+      if (!settingsTab || settingsTab.hidden || settingsTab.classList.contains('hidden')) {
+        toast('Settings access is not enabled for this account.', 'error');
+        return;
+      }
+      openView('master');
+      settingsTab.click();
+    });
     $('#recoverySecurityBtn')?.addEventListener('click', async () => {
       const dialog = $('#recoverySecurityDialog');
       const select = $('#recoverySecurityQuestion');
