@@ -4388,13 +4388,29 @@ async function verifyPartRequest(req, res) {
   }
 }
 
+function scanSaveTelemetry(req, res, next) {
+  req.scanRequestId = String(req.body?.scanRequestId || '').trim().slice(0, 80) || require('crypto').randomUUID();
+  req.scanRequestReceivedAt = performance.now();
+  res.setHeader('X-Scan-Request-Id', req.scanRequestId);
+  if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'request_received' }));
+  res.once('finish', () => {
+    if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'response_sent', durationMs: Math.round(performance.now() - req.scanRequestReceivedAt), statusCode: res.statusCode }));
+  });
+  next();
+}
+
+function scanSaveAuthenticated(req, res, next) {
+  if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'authentication_complete', durationMs: Math.round(performance.now() - req.scanRequestReceivedAt) }));
+  next();
+}
+
 async function processScanRequest(req, res) {
   const startedAt = performance.now();
   try {
     const requestedBin = String(req.body?.binLocation ?? req.body?.bin ?? '').trim();
     if (requestedBin.length > 8) return res.status(400).json({ success: false, message: 'Bin Location cannot exceed 8 characters.' });
     const { processScan } = require('../services/ScanProcessingService');
-    const result = await processScan(req.body || {}, { req });
+    const result = await processScan({ ...(req.body || {}), scanRequestId: req.scanRequestId }, { req });
     res.setHeader('Server-Timing', `scan;dur=${(performance.now() - startedAt).toFixed(1)}`);
     return res.status(result.httpStatus || (result.success ? 201 : 422)).json(result);
   } catch (error) {
@@ -4617,11 +4633,11 @@ router.post('/check-duplicate', auth.requireAuth, duplicateCheckHandler);
 router.post('/smart-bin-check', auth.requireAuth, smartBinCheckHandler);
 router.post('/audit-count', auth.requireAuth, recordAuditCount);
 
-router.post('/process', auth.requireAuth, processScanRequest);
-router.post('/process-scan', auth.requireAuth, processScanRequest);
-router.post('/scan', auth.requireAuth, processScanRequest);
-router.post('/manual', auth.requireAuth, processScanRequest);
-router.post('/', auth.requireAuth, processScanRequest);
+router.post('/process', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/process-scan', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/scan', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/manual', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
 router.patch('/:scanId/details', auth.requireAuth, requireScanModification, updateScanDetails);
 router.delete('/:scanId', auth.requireAuth, requireScanModification, async (req, res) => {
   try {

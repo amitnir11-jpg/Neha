@@ -80,7 +80,7 @@ if (typeof basePrisma.$extends === 'function') {
     } finally {
       const durationMs = Date.now() - startedAt;
       if (durationMs >= slowQueryThresholdMs) console.warn('[SLOW QUERY]', JSON.stringify({ durationMs, thresholdMs: slowQueryThresholdMs, model: model || 'raw', operation }));
-      if (process.env.DATABASE_PERF_LOGS === 'true') console.info('[DATABASE_QUERY]', JSON.stringify({ durationMs, model: model || 'raw', operation, status, errorCode }));
+      if (process.env.DATABASE_PERF_LOGS === 'true') console.info('[DATABASE_QUERY]', JSON.stringify({ durationMs, model: model || 'raw', operation, status, errorCode, scanRequestId: databasePerfContext.getStore()?.scanRequestId || '' }));
     }
   } } });
 } else if (typeof basePrisma.$use === 'function') {
@@ -99,6 +99,11 @@ if (typeof basePrisma.$extends === 'function') {
 // A transaction client follows adapter calls across awaits without changing the
 // public Prisma client used by existing direct-query services.
 const transactionContext = new AsyncLocalStorage();
+const databasePerfContext = new AsyncLocalStorage();
+
+function runWithDatabasePerfContext(scanRequestId, work) {
+  return databasePerfContext.run({ scanRequestId: String(scanRequestId || '') }, work);
+}
 
 function getPrismaClient() {
   return transactionContext.getStore()?.client || prisma;
@@ -257,6 +262,7 @@ module.exports = {
   databaseHealthDetails,
   databaseUrlSource,
   retryableTransactionError,
+  runWithDatabasePerfContext,
   acceptedDatabaseEnvVars,
   maskDatabaseUrl
 };

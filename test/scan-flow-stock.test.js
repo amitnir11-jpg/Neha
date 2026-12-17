@@ -260,6 +260,7 @@ test('successful process response includes a part summary only when explicitly r
     require: name => {
       if (name === '../routes/sync') return { normalizeScan: input => input, saveNormalizedScan: async scan => ({ status: 'synced', scan }) };
       if (name === '../routes/inventory') return { publicScan: scan => scan };
+      if (name === './prisma') return { runWithDatabasePerfContext: (_id, work) => work() };
       if (name === './StockCalculationService') return { loadPartStock: async () => calculatePartStock(rows, 'ABC123') };
       throw new Error(`Unexpected dependency ${name}`);
     }
@@ -280,6 +281,7 @@ test('normal process responses do not wait for a part-stock aggregation', async 
     require: name => {
       if (name === '../routes/sync') return { normalizeScan: input => input, saveNormalizedScan: async value => ({ status: 'synced', scan: value }) };
       if (name === '../routes/inventory') return { publicScan: value => value };
+      if (name === './prisma') return { runWithDatabasePerfContext: (_id, work) => work() };
       if (name === './StockCalculationService') return { loadPartStock: async () => { summaryReads += 1; return {}; } };
       throw new Error(`Unexpected dependency ${name}`);
     }

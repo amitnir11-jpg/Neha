@@ -5959,12 +5959,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function submitScan(form, options = {}) {
+    const frontendSaveStartedAt = performance.now();
     const payload = options.payload || formObject(form);
     const isBarcodeForm = form.id === 'barcodeScanForm';
     payload.deviceId = payload.deviceId || ensureDeviceId();
     if (!payload.staffName && state.user) payload.staffName = state.user.name || state.user.username;
     if (isBarcodeForm && !payload.rawScan) payload.rawScan = payload.part || '';
     const normalized = normalizeScanPayload(payload);
+    normalized.scanRequestId = normalized.scanRequestId || (window.crypto?.randomUUID ? window.crypto.randomUUID() : `scan-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     normalized.scanType = String(normalized.scanType || normalized.type || 'INWARD').trim().toUpperCase();
     normalized.type = normalized.scanType;
     if (isBarcodeForm && (normalized.upiId || normalized.upiNo || extractUpiIdFromText(normalized))) {
@@ -6164,6 +6166,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         handleNewScan(data.scan, { showSuccess: !data.duplicate }).catch((error) => console.warn('[SCAN] latest row update failed', error));
       }
       if (isBarcodeForm) removeQueuedBarcodeScan(normalized);
+      console.info('[SCAN_SAVE_BROWSER_TIMING]', JSON.stringify({ scanRequestId: normalized.scanRequestId, durationMs: Math.round(performance.now() - frontendSaveStartedAt), outcome: data.duplicate ? 'DUPLICATE' : 'SUCCESS' }));
       playScanTone(data.duplicate ? 'duplicate' : 'success');
       if (isBarcodeForm) {
         if (data.scan && !String($('#barcodeRaw')?.value || '').trim() && !form.elements.part.value) fillPart(form, {
@@ -6190,6 +6193,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       markReportsStale(isBarcodeForm ? 'barcode scan' : 'manual scan', { autoRefresh: false });
       return data;
     } catch (error) {
+      console.info('[SCAN_SAVE_BROWSER_TIMING]', JSON.stringify({ scanRequestId: normalized.scanRequestId, durationMs: Math.round(performance.now() - frontendSaveStartedAt), outcome: 'FAILED', status: Number(error.status || 0) }));
       if (error.status === 409 && error.data?.smartBinWarning) {
         // Handle the smart bin warning returned from the server
         const smartBinPayload = error.data.smartBinSuggestion || error.data || {};

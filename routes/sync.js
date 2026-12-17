@@ -1814,6 +1814,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
   };
   const logPerf = (status) => {
     if (perfEnabled) console.info('[SCAN_PERF]', JSON.stringify({
+      scanRequestId: clean(req.scanRequestId),
       totalMs: Math.round(performance.now() - perfStart),
       stagesMs: perfStages,
       status,
@@ -2225,6 +2226,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
   } catch (e) {}
 
   let doc;
+  const transactionStartedAt = performance.now();
   try {
     doc = await withDatabaseTransaction(async () => {
       if (scan.scanType === 'INWARD' && scan.binLocation) {
@@ -2248,7 +2250,9 @@ async function saveNormalizedScan(scan, req, options = {}) {
       if (scan.barcodeIdentityKind === 'SKU' || manualEntry) {
         const lockKey = manualEntry ? `daksh-manual-request:${scan.dealerCode}:${scan.auditId}:${scan.uniqueScanId}`
           : `daksh-sku:${scan.dealerCode}:${scan.auditId}:${scan.partNumber}`;
+        const requestLockStartedAt = performance.now();
         await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0)) IS NULL AS locked`;
+        if (perfEnabled) console.info('[SCAN_LOCK_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), lock: 'request_id', waitMs: Math.round(performance.now() - requestLockStartedAt) }));
         const replay = await Inventory.findOne(scanIdentityScope({ uniqueScanId: scan.uniqueScanId }, scan)).lean();
         if (replay) {
           const error = new Error('Scan request already committed');
@@ -2258,7 +2262,9 @@ async function saveNormalizedScan(scan, req, options = {}) {
         }
         if (manualEntry && scan.scanType === 'INWARD' && !scan._confirmedManualBinChoice) {
           const duplicateKey = `daksh-manual-part-bin:${scan.dealerCode}:${scan.auditId}:${normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part)}:${upper(scan.binLocation || scan.bin)}`;
+          const duplicateLockStartedAt = performance.now();
           await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${duplicateKey}, 0)) IS NULL AS locked`;
+          if (perfEnabled) console.info('[SCAN_LOCK_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), lock: 'manual_part_bin', waitMs: Math.round(performance.now() - duplicateLockStartedAt) }));
           const existingManual = await findManualPartBinDuplicate(scan);
           if (existingManual) {
             const error = new Error('Manual part already exists in this bin.');
@@ -2456,7 +2462,9 @@ async function saveNormalizedScan(scan, req, options = {}) {
       });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     markPerf('transactionSave');
+    if (perfEnabled) console.info('[SCAN_TRANSACTION_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), durationMs: Math.round(performance.now() - transactionStartedAt), outcome: 'COMMIT' }));
     } catch (error) {
+      if (perfEnabled) console.info('[SCAN_TRANSACTION_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), durationMs: Math.round(performance.now() - transactionStartedAt), outcome: 'FAILED', code: error.code || '' }));
       if (error.code === 'SCAN_REQUEST_REPLAY') return { status: 'synced', scan: error.existing, error: '', alreadyApplied: true };
       if (error.code === 'DUPLICATE_MANUAL_PART_BIN') {
         return duplicateResult({ status: 'duplicate', existing: error.existing,
