@@ -18,8 +18,8 @@ if (resolvedDatabaseUrl.url) {
 const configuredSlowQueryMs = Number(process.env.DATABASE_SLOW_QUERY_MS || process.env.PRISMA_SLOW_QUERY_MS || 0);
 const slowQueryThresholdMs = Number.isFinite(configuredSlowQueryMs) && configuredSlowQueryMs > 0 ? configuredSlowQueryMs : 500;
 const prismaLogLevels = process.env.PRISMA_LOG_QUERIES === 'true'
-  ? ['query', 'warn', 'error']
-  : ['warn', 'error'];
+  ? ['query', 'warn']
+  : ['warn'];
 const basePrisma = new PrismaClient({
   log: prismaLogLevels
 });

@@ -1229,7 +1229,7 @@ router.put('/recovery/security-question', requireAuth, async (req, res) => {
     const result = await authenticationRecovery.setSecurityQuestion(req.user, req.body.questionKey, req.body.answer, req);
     return res.status(result.status || 200).json(result);
   } catch (error) {
-    console.error('Security question update failed:', error.message);
+    console.error('Security question update failed:', error.code || error.name || 'Unknown error');
     return res.status(503).json({ success: false, message: 'Unable to save the recovery question right now. Please try again.' });
   }
 });

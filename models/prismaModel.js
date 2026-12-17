@@ -262,10 +262,14 @@ function buildRow(data, id, mirrorFields, mirrorFieldTypes = new Map()) {
   clean.updatedAt = updatedAt.toISOString();
   const row = {
     id,
-    data: clean,
-    createdAt,
-    updatedAt
+    data: clean
   };
+  // Generic documents are stored in `data`, but only expose timestamps that
+  // exist in the model's Prisma schema as top-level columns. RecoverySettings
+  // has updatedAt without createdAt; including an undeclared createdAt in its
+  // upsert makes the shared recovery question impossible to save.
+  if (!mirrorFieldTypes?.size || mirrorFieldTypes.has('createdAt')) row.createdAt = createdAt;
+  if (!mirrorFieldTypes?.size || mirrorFieldTypes.has('updatedAt')) row.updatedAt = updatedAt;
   fields.forEach((field) => {
     row[field] = valueForMirror(clean, field, mirrorFieldTypes.get(field));
   });
