@@ -88,6 +88,7 @@ function corsOriginAllowed(origin) {
 }
 
 const User = require('./models/User');
+const { missingDefaultCredentials } = require('./services/DefaultAdminBootstrapService');
 const Device = require('./models/Device');
 const Inventory = require('./models/Inventory');
 const SyncLog = require('./models/SyncLog');
@@ -154,7 +155,6 @@ const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.40';
 const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const DEFAULT_ADMIN_PIN = String(process.env.DEFAULT_ADMIN_PIN ?? '1234').trim();
-const ENSURE_DEFAULT_ADMIN_LOGIN = String(process.env.DAKSH_ENSURE_DEFAULT_ADMIN_LOGIN || 'false').trim().toLowerCase() === 'true';
 const IS_PRODUCTION = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
 const DEPLOY_TARGET = String(process.env.DAKSH_DEPLOY_TARGET || process.env.DEPLOY_TARGET || '').trim().toLowerCase();
 const IS_RENDER = DEPLOY_TARGET === 'render' ||
@@ -1105,15 +1105,9 @@ async function createDefaultAdmin() {
     if (!existingAdmin.name) update.name = 'Administrator';
     if (!Array.isArray(existingAdmin.dealerAccess) || !existingAdmin.dealerAccess.includes('ALL')) update.dealerAccess = ['ALL'];
     update.permissions = { ...(existingAdmin.permissions || {}), ...ADMIN_PERMISSIONS };
-    if (ENSURE_DEFAULT_ADMIN_LOGIN || (!existingAdmin.passwordHash && !existingAdmin.password)) {
-      update.passwordHash = passwordHash;
-      update.password = passwordHash;
-      update.forcePasswordChange = false;
-    }
-    if (defaultPinEnabled && (ENSURE_DEFAULT_ADMIN_LOGIN || (!existingAdmin.pinHash && !existingAdmin.pin))) {
-      update.pinHash = pinHash;
-      update.pin = pinHash;
-    }
+    // Bootstrap credentials only when the account has none; restarts must
+    // never undo a password or PIN changed through the application.
+    Object.assign(update, missingDefaultCredentials(existingAdmin, { passwordHash, pinHash, defaultPinEnabled }));
     if (!existingAdmin.email) {
       const emailOwner = await User.findOne({ email: defaultEmail, _id: { $ne: existingAdmin._id } }).lean();
       if (!emailOwner) update.email = defaultEmail;

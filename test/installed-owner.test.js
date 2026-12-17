@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const control = require('../services/AccessControlService');
+const { missingDefaultCredentials } = require('../services/DefaultAdminBootstrapService');
 
 async function bootstrap(existing, env = {}) {
   const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
@@ -12,6 +13,7 @@ async function bootstrap(existing, env = {}) {
   const context = {
     process: { env }, DEFAULT_ADMIN_USERNAME: 'admin', DEFAULT_ADMIN_PASSWORD: 'secret',
     DEFAULT_ADMIN_PIN: '', ENSURE_DEFAULT_ADMIN_LOGIN: false, ADMIN_PERMISSIONS: {},
+    missingDefaultCredentials,
     bcrypt: { hash: async () => 'hash' },
     authRoutes: { normalizeRole: value => String(value).toLowerCase() },
     User: {
