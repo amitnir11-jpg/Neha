@@ -196,6 +196,7 @@ function transactionHarness({ failInsert = false } = {}) {
       binLocation: 'B1', upiNo: 'UPI003', upiId: 'UPI003', quantity: 1, scanType, uniqueScanId: scanId, source: {},
       globalUpiKey: scanId, rawScanString: 'UPI:UPI003', scanSource: 'barcode' };
     const context = vm.createContext({ Inventory, scan, options: {}, withDatabaseTransaction, console, manualEntry: false,
+      Prisma: { TransactionIsolationLevel: { ReadCommitted: 'ReadCommitted' } },
       upiCodeValue, movementTypeValue, normalizePartNumber, fittedStock,
       clean: value => String(value || '').trim(), upper: value => String(value || '').trim().toUpperCase(),
       isManualEntry: () => false, lockUpiIdentity: async () => {},

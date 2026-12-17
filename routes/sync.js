@@ -39,7 +39,7 @@ const {
   remainingQtyValue,
   upiCodeValue
 } = require('../utils/inventoryMovementState');
-const { getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
+const { Prisma, getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
 const { invalidateCache } = require('../utils/safeCache');
 const scanModification = require('../services/ScanModificationService');
 const { defaultQuantityFromMoq } = require('../utils/partMoq');
@@ -2256,6 +2256,17 @@ async function saveNormalizedScan(scan, req, options = {}) {
           error.existing = replay;
           throw error;
         }
+        if (manualEntry && scan.scanType === 'INWARD' && !scan._confirmedManualBinChoice) {
+          const duplicateKey = `daksh-manual-part-bin:${scan.dealerCode}:${scan.auditId}:${normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part)}:${upper(scan.binLocation || scan.bin)}`;
+          await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${duplicateKey}, 0)) IS NULL AS locked`;
+          const existingManual = await findManualPartBinDuplicate(scan);
+          if (existingManual) {
+            const error = new Error('Manual part already exists in this bin.');
+            error.code = 'DUPLICATE_MANUAL_PART_BIN';
+            error.existing = existingManual;
+            throw error;
+          }
+        }
         const legacyBarcodeDuplicate = await findLegacyHeroBarcodeDuplicate(scan);
         if (legacyBarcodeDuplicate) {
           const error = new Error('This barcode is already scanned.');
@@ -2443,10 +2454,14 @@ async function saveNormalizedScan(scan, req, options = {}) {
     masterMatch: Boolean(master),
     isMasterMatched: Boolean(master)
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     markPerf('transactionSave');
     } catch (error) {
       if (error.code === 'SCAN_REQUEST_REPLAY') return { status: 'synced', scan: error.existing, error: '', alreadyApplied: true };
+      if (error.code === 'DUPLICATE_MANUAL_PART_BIN') {
+        return duplicateResult({ status: 'duplicate', existing: error.existing,
+          ...manualDuplicatePayload(error.existing, requestedQuantity(scan, 1)) }, scan);
+      }
       if (error.code === 'DUPLICATE_UPI_SCAN') {
         const policy = {
           status: 'duplicate',
