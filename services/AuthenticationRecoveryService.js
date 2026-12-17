@@ -331,8 +331,11 @@ async function setSecurityQuestion(user, questionKey, answer, req) {
   const label = findQuestion(questionKey);
   const normalized = answerValue(answer);
   if (!label) return { status: 400, success: false, message: 'Choose a security question from the list.' };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailOf(user?.email))) {
-    return { status: 400, success: false, message: 'Ask an Admin to add a valid registered email address before setting up recovery.' };
+  const isSuperAdmin = String(user?.role || '').toLowerCase() === 'super_admin';
+  // The shared recovery question is configured once by Super Admin and does
+  // not depend on the administrator having a personal email address.
+  if (!isSuperAdmin && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailOf(user?.email))) {
+    return { status: 400, success: false, message: 'Ask an Admin to add a valid registered email address before setting up your personal recovery question.' };
   }
   if (normalized.length < 3 || normalized.length > 200) return { status: 400, success: false, message: 'Enter an answer between 3 and 200 characters.' };
   const answerHash = await argon2.hash(normalized, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
