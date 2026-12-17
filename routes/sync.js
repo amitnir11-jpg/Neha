@@ -1582,6 +1582,10 @@ function isManualEntry(scan = {}) {
   return normalizeSource(scan.scanSource || scan.source?.source || scan.source?.scanSource || scan.source, 'mobile') === 'manual';
 }
 
+function shouldReuseManualBinPrompt(scan = {}, manualEntry = false) {
+  return Boolean(manualEntry && upper(scan.scanType || scan.type) === 'INWARD' && !upiCodeValue(scan));
+}
+
 async function logDuplicateScan(scan = {}, existing = {}, reason = 'Duplicate scan skipped') {
   try {
     const duplicateTime = scan.timestamp instanceof Date && !Number.isNaN(scan.timestamp.getTime()) ? scan.timestamp : new Date();
@@ -2065,8 +2069,11 @@ async function saveNormalizedScan(scan, req, options = {}) {
     scan.stockDeductedFromBin = '';
   }
 
-  const manualBinPrompt = manualEntry && scan.scanType === 'INWARD' && !upiCodeValue(scan)
+  const reuseManualBinPrompt = shouldReuseManualBinPrompt(scan, manualEntry);
+  if (reuseManualBinPrompt) markPerf('beforeManualBinWarning');
+  const manualBinPrompt = reuseManualBinPrompt
     ? await smartBinWarningForScan(scan) : null;
+  if (reuseManualBinPrompt) markPerf('manualBinWarning');
   if (manualBinPrompt) {
     const action = smartBinDecisionAction(scan);
     if (!smartBinDecisionUsesExisting(action) && !smartBinDecisionAllowsNewLocation(action)) return manualBinPrompt;
@@ -2141,9 +2148,16 @@ async function saveNormalizedScan(scan, req, options = {}) {
   }
   // A manual inward confirmation above already loaded and validated its
   // suggestion. Do not repeat that lookup and policy work on the retry.
-  const smartBinState = scan._confirmedManualBinChoice || skuMovement || (upiCodeValue(scan) && ['OUTWARD', 'FITTED'].includes(scan.scanType))
-    ? null
-    : await smartBinWarningForScan(scan);
+  let smartBinState = null;
+  if (!scan._confirmedManualBinChoice && !skuMovement && !(upiCodeValue(scan) && ['OUTWARD', 'FITTED'].includes(scan.scanType))) {
+    if (reuseManualBinPrompt) {
+      smartBinState = manualBinPrompt;
+    } else {
+      markPerf('beforeSmartBinWarning');
+      smartBinState = await smartBinWarningForScan(scan);
+      markPerf('smartBinWarning');
+    }
+  }
   if (smartBinState) {
     // If the client has already made a decision, apply it and proceed.
     // Otherwise, return the warning to the client to prompt the user.

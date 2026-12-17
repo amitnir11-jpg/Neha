@@ -189,6 +189,23 @@ test('UPI advisory lock is scoped to the transaction and not used without a key'
   assert.deepEqual(calls[0].values, ['daksh-upi:identity-key']);
 });
 
+test('manual inward scans reuse their smart-bin warning result without changing UPI behavior', () => {
+  const context = evaluateFunction(
+    'routes/sync.js',
+    'function shouldReuseManualBinPrompt(',
+    'async function logDuplicateScan(',
+    {
+      upper: value => String(value || '').trim().toUpperCase(),
+      upiCodeValue: scan => scan.upiCode || scan.upiId || scan.upiNo || ''
+    }
+  );
+
+  assert.equal(context.shouldReuseManualBinPrompt({ scanType: 'INWARD' }, true), true);
+  assert.equal(context.shouldReuseManualBinPrompt({ scanType: 'INWARD', upiCode: 'UPI-1' }, true), false);
+  assert.equal(context.shouldReuseManualBinPrompt({ scanType: 'OUTWARD' }, true), false);
+  assert.equal(context.shouldReuseManualBinPrompt({ scanType: 'INWARD' }, false), false);
+});
+
 test('manual duplicate and request-identity checks run concurrently', async () => {
   const calls = [];
   let finishManual;
