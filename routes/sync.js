@@ -1817,10 +1817,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
       scanRequestId: clean(req.scanRequestId),
       totalMs: Math.round(performance.now() - perfStart),
       stagesMs: perfStages,
-      status,
-      scanType: scan.scanType,
-      source: scan.source,
-      scanId: scan.uniqueScanId
+      outcome: status === 'synced' ? 'SUCCESS' : status === 'duplicate' ? 'DUPLICATE' : 'FAILED'
     }));
   };
   if (scan.barcodeError) {

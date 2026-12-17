@@ -133,9 +133,7 @@ async function processScan(input = {}, options = {}) {
     saveNormalizedScanMs: Math.round(savedAt - normalizedAt),
     responseFormattingMs: Math.round(performance.now() - savedAt),
     scanRequestId: req.scanRequestId,
-    status,
-    scanType: normalized.scanType,
-    source: normalized.source
+    outcome: duplicate ? 'DUPLICATE' : success ? 'SUCCESS' : 'FAILED'
   }));
 
   // The scan screen refreshes the part summary after it receives the saved
