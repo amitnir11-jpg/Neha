@@ -353,7 +353,7 @@
               <input name="id" type="hidden">
               <label id="localPartDealerField" hidden>Dealer<select name="dealerCode" class="dealerSelect" required></select></label>
               <input name="referenceAuditId" id="localPartReferenceAuditId" type="hidden">
-              <label>Bin Location <span class="required-mark">*</span><input name="binLocation" autocomplete="off" maxlength="120" required placeholder="Enter bin location first"></label>
+              <label>Bin Location <span class="required-mark">*</span><input name="binLocation" autocomplete="off" maxlength="8" required placeholder="Enter bin location first"><small>Maximum 8 characters.</small></label>
               <input name="enteredByName" id="localPartEnteredBy" type="hidden">
               <label>Part Number <span class="required-mark">*</span><input name="partNumber" autocomplete="off" maxlength="120" required placeholder="Enter part number"></label>
               <label>Part Description <span class="required-mark">*</span><input name="partDescription" maxlength="500" autocomplete="off" required placeholder="Enter part description"></label>
@@ -422,7 +422,7 @@
             <form id="barcodeScanForm" class="barcode-workspace-form" novalidate>
               <div class="barcode-context-row">
                 <label>Dealer <span class="required-mark">*</span><select name="dealerCode" class="dealerSelect" required></select></label>
-                <label id="barcodeBinLabel">Source Bin Location <span class="required-mark">*</span><div class="inline-field"><input name="binLocation" id="barcodeBinLocation" list="barcodeBinOptions" autocomplete="off" placeholder="Select, type or scan bin" required><button class="btn light icon-btn" id="clearBarcodeBin" type="button" title="Clear Bin Location" aria-label="Clear Bin Location">×</button></div><datalist id="barcodeBinOptions"></datalist><small>Enter / Scan bin first <b>(Mandatory)</b></small></label>
+                <label id="barcodeBinLabel">Source Bin Location <span class="required-mark">*</span><div class="inline-field"><input name="binLocation" id="barcodeBinLocation" list="barcodeBinOptions" autocomplete="off" maxlength="8" placeholder="Select, type or scan bin" required><button class="btn light icon-btn" id="clearBarcodeBin" type="button" title="Clear Bin Location" aria-label="Clear Bin Location">×</button></div><datalist id="barcodeBinOptions"></datalist><small>Maximum 8 characters. Enter / Scan bin first <b>(Mandatory)</b></small></label>
                 <label class="scan-type-field">Scan Type <span class="required-mark">*</span>
                   <span class="scan-type-switch" role="group" aria-label="Scan Type">
                     <button class="scan-type-button active" type="button" data-scan-type="INWARD" aria-pressed="true">↑ &nbsp; INWARD</button>
