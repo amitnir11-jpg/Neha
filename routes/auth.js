@@ -93,7 +93,14 @@ function publicUser(user) {
 }
 
 function signToken(user, sessionId, expiresIn = '3650d') {
-  return jwt.sign({ ...publicUser(user), sid: sessionId }, JWT_SECRET, { expiresIn });
+  // JWT iat is normally rounded down to whole seconds. A password reset
+  // records passwordChangedAt with millisecond precision and sessionIsCurrent
+  // rejects tokens older than ceil(passwordChangedAt / 1000). If login occurs
+  // in the same second as the reset, a freshly issued token can therefore be
+  // rejected immediately. Round the new token's iat up so it is unambiguously
+  // issued after the password-change boundary; older tokens remain invalid.
+  const issuedAt = Math.ceil(Date.now() / 1000);
+  return jwt.sign({ ...publicUser(user), sid: sessionId, iat: issuedAt }, JWT_SECRET, { expiresIn });
 }
 
 function signMobileToken(user, sessionId) {
