@@ -719,29 +719,38 @@ async function compareAndUpgradeSecret(user, input, hashFields) {
   if (!value) return false;
 
   const fields = hashFields.filter(Boolean);
-  let matchedStored = '';
+  const canonicalField = fields[0];
+  const canonicalStored = canonicalField ? user[canonicalField] : '';
+  // Reset flows write the canonical hash first. Once it is a bcrypt hash, do
+  // not authenticate against a stale legacy alias and copy that old alias over
+  // the reset password after a successful login.
+  if (canonicalStored && isBcryptHash(canonicalStored)) {
+    return bcrypt.compare(value, canonicalStored);
+  }
 
-  for (const field of fields) {
+  const fallbackFields = canonicalStored ? fields.slice(1) : fields;
+  for (const field of fallbackFields) {
     const stored = user[field];
     if (!stored) continue;
     const matched = isBcryptHash(stored) ? await bcrypt.compare(value, stored) : stored === value;
-    if (matched) {
-      matchedStored = stored;
-      break;
-    }
+    if (!matched) continue;
+
+    const hash = isBcryptHash(stored) ? stored : await bcrypt.hash(value, 10);
+    fields.forEach((name) => { user[name] = hash; });
+    await user.save();
+    return true;
   }
 
-  if (!matchedStored) return false;
-
-  if (!isBcryptHash(matchedStored) || fields.some((field) => !user[field] || user[field] !== matchedStored)) {
-    const hash = isBcryptHash(matchedStored) ? matchedStored : await bcrypt.hash(value, 10);
+  if (canonicalStored && canonicalStored === value) {
+    const hash = await bcrypt.hash(value, 10);
     fields.forEach((field) => {
       user[field] = hash;
     });
     await user.save();
+    return true;
   }
 
-  return true;
+  return false;
 }
 
 function cleanPublicUser(user) {
