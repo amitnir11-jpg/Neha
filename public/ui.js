@@ -120,12 +120,16 @@
   }
 
   const storedUser = readStoredJson('dakshUser');
+  const storedRole = String(storedUser?.role || '').trim().toLowerCase().replace(/[\\s-]+/g, '_');
+  const storedUserIsAdmin = ['admin', 'super_admin'].includes(storedRole);
 
   const state = {
     token: storageGet('dakshToken') || '',
     user: storedUser,
-    activeDealerId: String(storageGet(userScopedStorageKey(ACTIVE_DEALER_KEY, storedUser)) || storageGet(ACTIVE_DEALER_KEY) || '').trim().toUpperCase(),
-    assignedDealers: readStoredJson('dakshAssignedDealers') || [],
+    // Admin dealer lists are global and must be loaded from the server. Do not
+    // render an old cached dealer selection while the live dealer list loads.
+    activeDealerId: storedUserIsAdmin ? '' : String(storageGet(userScopedStorageKey(ACTIVE_DEALER_KEY, storedUser)) || storageGet(ACTIVE_DEALER_KEY) || '').trim().toUpperCase(),
+    assignedDealers: storedUserIsAdmin ? [] : (readStoredJson('dakshAssignedDealers') || []),
     dealers: [],
     users: [],
     dealerMasterSelected: new Set(),
@@ -980,7 +984,9 @@
   }
 
   function activeDealerId() {
-    if (isAdminUser()) return cleanDealerCode(state.dashboardDealerCode || state.activeDealerId || $('#dashboardDealerSelect')?.value || '');
+    // Admins must use a dealer selected from the current server-loaded list.
+    // Never fall back to a stale localStorage dealer ID during application boot.
+    if (isAdminUser()) return cleanDealerCode(state.dashboardDealerCode || $('#dashboardDealerSelect')?.value || '');
     return cleanDealerCode(state.activeDealerId || storageGet(userScopedStorageKey(ACTIVE_DEALER_KEY)) || storageGet(ACTIVE_DEALER_KEY) || '');
   }
 
