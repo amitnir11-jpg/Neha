@@ -164,7 +164,6 @@
               <strong id="userBadge">admin</strong>
             </div>
             <button id="clearCacheReloadBtn" class="btn light topbar-logout-btn admin-only" type="button"><span>Clear Cache</span></button>
-            <button id="recoverySecurityBtn" class="btn light topbar-logout-btn" type="button"><span>Recovery Question</span></button>
             <button id="logoutBtn" class="btn light topbar-logout-btn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logout"></use></svg><span>Logout</span></button>
           </div>
         </div>
@@ -1015,7 +1014,7 @@
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="adminDeleteMasterTab" data-master-tab="adminDeleteMasterTab">Admin Delete Manager</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="scanModificationHistoryTab" data-master-tab="scanModificationHistoryTab">Scan Modification History</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="backupTab" data-master-tab="backupTab">Backup</button>
-          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="toolsTab" data-master-tab="toolsTab">Tools</button>
+          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="toolsTab" data-master-tab="toolsTab">Settings</button>
         </div>
 
         <div class="master-tab-panels">
@@ -1326,6 +1325,11 @@
                 <span id="smartBinSettingsStatus" class="muted smart-bin-settings-status">ON · Reason required</span>
               </div>
               <p class="muted smart-bin-settings-note">This affects interactive scan confirmations only. Default: ON, multiple locations allowed, with reason required.</p>
+              <h3>Account Recovery</h3>
+              <div class="toolbar super-admin-only">
+                <button id="recoverySecurityBtn" class="btn light" type="button">Recovery Question</button>
+                <span class="muted">Set the shared security question used to verify accounts during password recovery.</span>
+              </div>
               <h3>System Settings - Session Recovery</h3>
               <div class="toolbar session-recovery-settings super-admin-only">
                 <label class="toggle"><input id="sessionRecoveryEnabled" type="checkbox" checked disabled>Automatic Session Recovery</label>
