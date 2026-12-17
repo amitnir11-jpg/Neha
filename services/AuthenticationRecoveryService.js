@@ -14,7 +14,7 @@ const CODE_TTL_MS = 10 * 60 * 1000;
 const GRANT_TTL_MS = 10 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
-const MAX_USERNAME_CHALLENGES_PER_IP = 3;
+const MAX_USERNAME_CHALLENGES_PER_IP = 10;
 const USERNAME_RECOVERY_EMAIL_SENTINEL = 'username-recovery@invalid.local';
 const GENERIC_START = 'If the account can be recovered with the details provided, a verification code has been sent to its registered email address.';
 const INVALID = 'The verification could not be completed. Check the details or request a new code.';
@@ -121,7 +121,7 @@ async function start(body, req) {
   }
   const since = new Date(now.getTime() - 15 * 60 * 1000);
   const ip = ipOf(req);
-  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, createdAt: { $gt: since } }) : 0;
+  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, purpose, createdAt: { $gt: since } }) : 0;
   const emailCount = await RecoveryChallenge.countDocuments({ email, createdAt: { $gt: since } });
   if (ipCount >= 10 || emailCount >= 5) {
     await audit('auth.recovery.start', req, 'RATE_LIMITED', null, { purpose });
@@ -157,7 +157,7 @@ async function startUsername(req) {
   }
   const since = new Date(now.getTime() - 15 * 60 * 1000);
   const ip = ipOf(req);
-  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, createdAt: { $gt: since } }) : 0;
+  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, purpose: 'username', createdAt: { $gt: since } }) : 0;
   if (ipCount >= MAX_USERNAME_CHALLENGES_PER_IP) {
     await audit('auth.recovery.username_start', req, 'RATE_LIMITED');
     return { status: 429, success: false, message: 'Too many recovery attempts. Please wait 15 minutes before trying again.' };
@@ -181,7 +181,7 @@ async function startPassword(req) {
   }
   const since = new Date(now.getTime() - 15 * 60 * 1000);
   const ip = ipOf(req);
-  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, createdAt: { $gt: since } }) : 0;
+  const ipCount = ip ? await RecoveryChallenge.countDocuments({ requestIp: ip, purpose: 'password', createdAt: { $gt: since } }) : 0;
   if (ipCount >= MAX_USERNAME_CHALLENGES_PER_IP) {
     await audit('auth.recovery.password_start', req, 'RATE_LIMITED');
     return { status: 429, success: false, message: 'Too many recovery attempts. Please wait 15 minutes before trying again.' };
