@@ -15229,7 +15229,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           item.classList.toggle('active', active);
           item.setAttribute('aria-selected', String(active));
         });
-        $('.master-tab-panel').forEach((panel) => {
+        $$('.master-tab-panel').forEach((panel) => {
           const active = panel.id === target;
           panel.classList.toggle('active', active);
           // Keep the CSS hidden class in sync with the HTML hidden property.
