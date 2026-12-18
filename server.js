@@ -730,7 +730,17 @@ app.get('/api/discovery', (req, res) => {
 app.use('/api/license', licenseRoutes);
 app.use('/api/auth', licenseService.middleware());
 
-app.use('/api/auth', (req, res, next) => {
+app.use('/api/auth', async (req, res, next) => {
+  // Railway can serve the login page before the background PostgreSQL and
+  // schema initialization has completed. Join that startup attempt so the
+  // first login does not fail just because the server is still warming up.
+  if (!applicationReady()) {
+    try {
+      await initializeDatabaseInBackground();
+    } catch (_) {
+      // The readiness response below remains the public, non-sensitive error.
+    }
+  }
   if (applicationReady()) return next();
   res.setHeader('Retry-After', '15');
   return res.status(503).json({
