@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=20260902-login-shell-v1" onerror="console.error('[DAKSH_LOGIN_ASSET] style.css failed', this.href)">
   <link rel="stylesheet" href="/professional-theme.css?v=20260908-enterprise-theme-v3">
   <link rel="stylesheet" href="/css/select-system.css?v=20260908-enterprise-select-v3">
-  <link rel="stylesheet" href="/css/login.css?v=20260912-login-v9" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
+  <link rel="stylesheet" href="/css/login.css?v=20261215-shared-recovery-v6" onerror="console.error('[DAKSH_LOGIN_ASSET] login.css failed', this.href)">
   <script>
     (function () {
       var startedAt = Date.now();
@@ -143,7 +143,9 @@
           </label>
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
-            <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            <span class="login-recovery-links">
+              <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            </span>
           </div>
           <button class="primary-button login-submit" type="submit">
             <span>Log in</span>
@@ -176,7 +178,9 @@
           </label>
           <div class="login-options">
             <label class="remember-option"><input type="checkbox" name="rememberMe" value="on"><span>Remember me</span></label>
-            <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            <span class="login-recovery-links">
+              <button class="text-link" type="button" data-login-tab="reset">Forgot Password?</button>
+            </span>
           </div>
           <button class="primary-button login-submit" type="submit">
             <span>PIN Login</span>
@@ -243,22 +247,34 @@
           </button>
         </form>
 
-        <section id="resetLoginForm" class="login-form reset-flow" aria-label="Reset access">
-          <form id="resetRequestForm" class="reset-step">
-            <h2>Forgot Password</h2>
-            <p>Enter your User ID or registered email address. A password reset link will be sent to your registered email.</p>
-            <label class="login-field">
-              <span class="field-label">User ID / Registered Email</span>
-              <span class="input-wrap">
-                <svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
-                <input name="identifier" type="text" autocomplete="username" required>
-              </span>
-            </label>
-            <button class="primary-button login-submit" type="submit">
-              <span>Send Reset Link</span>
-              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
-            </button>
+        <section id="resetLoginForm" class="login-form reset-flow" aria-label="Account recovery">
+          <section id="recoveryMenuScreen" class="recovery-screen active">
+            <h2>Forgot Login Details?</h2>
+            <p>Recover your username or reset your password with your saved security question.</p>
+            <button class="primary-button login-submit" type="button" data-recovery-purpose="choose">Continue</button>
+          </section>
+
+          <form id="recoveryStartScreen" class="recovery-screen">
+            <h2 id="recoveryStartTitle">Forgot Username</h2>
+            <p id="recoveryStartDescription">Enter the registered email address for your Daksh account.</p>
+            <label id="recoveryEmailField" class="login-field"><span class="field-label">Registered Email</span><span class="input-wrap"><input name="email" type="email" autocomplete="email" required></span></label>
+            <label id="recoveryUsernameField" class="login-field hidden"><span class="field-label">Username</span><span class="input-wrap"><input name="username" autocomplete="username"></span></label>
+            <label id="recoveryCodeField" class="login-field hidden"><span class="field-label">6-digit Email Verification Code</span><span class="input-wrap"><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></span><small class="muted">The code expires in 10 minutes.</small></label>
+            <button id="recoveryStartSubmit" class="primary-button login-submit" type="submit">Send Verification Code</button>
           </form>
+
+          <form id="recoveryQuestionScreen" class="recovery-screen">
+            <h2>Security Question Verification</h2><p id="recoveryQuestionDescription">Choose the security question saved for your account and enter its answer.</p>
+            <label class="login-field"><span class="field-label">Security Question</span><span class="input-wrap"><select name="questionKey" id="recoveryQuestionSelect" required><option value="" disabled selected>Select your security question</option></select></span></label>
+            <label class="login-field"><span class="field-label">Your Answer</span><span class="input-wrap"><input name="answer" autocomplete="off" required></span></label>
+            <button class="primary-button login-submit" type="submit">Verify Answer</button>
+          </form>
+
+          <section id="recoveryAccountsScreen" class="recovery-screen">
+            <h2 id="recoveryAccountsTitle">Select Your Username</h2><p id="recoveryAccountsDescription">Verified accounts for this recovery request:</p>
+            <div id="recoveryAccountsList" class="recovery-account-list"></div>
+            <div class="recovery-account-actions"><button id="copyRecoveryUsername" class="email-button" type="button">Copy Username</button><button id="continueRecoveryAccount" class="primary-button login-submit" type="button">Continue</button></div>
+          </section>
 
           <form id="resetPasswordForm" class="reset-step">
             <h2>Reset Password</h2>
@@ -287,10 +303,14 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
             </button>
           </form>
-          <div id="resetSuccessPanel" class="reset-step reset-success hidden">
-            <h2>Password reset successfully.</h2><p>Please login again using your new password.</p>
-            <button id="resetGoToLogin" class="primary-button login-submit" type="button">Go to Login</button>
-          </div>
+          <form id="recoveryResetScreen" class="recovery-screen">
+            <h2>Reset Password</h2><label class="login-field"><span class="field-label">New Password</span><span class="input-wrap"><input name="newPassword" id="recoveryNewPassword" type="password" autocomplete="new-password" required><button class="password-toggle" type="button" data-password-toggle aria-label="Show password"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+            <div id="recoveryPasswordStrength" class="reset-password-strength">Use 8+ characters with uppercase, lowercase, a number, and a special character.</div>
+            <label class="login-field"><span class="field-label">Confirm New Password</span><span class="input-wrap"><input name="confirmPassword" id="recoveryConfirmPassword" type="password" autocomplete="new-password" required><button class="password-toggle" type="button" data-password-toggle aria-label="Show password"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+            <button class="primary-button login-submit" type="submit">Reset Password</button>
+          </form>
+
+          <section id="recoverySuccessScreen" class="recovery-screen"><h2>Recovery Successful</h2><p id="recoverySuccessMessage">Your account recovery is complete.</p><button id="recoveryGoToLogin" class="primary-button login-submit" type="button">Continue to Login</button></section>
           <button class="text-link reset-back-login" type="button" data-login-tab="admin">Back to Login</button>
         </section>
 
@@ -332,7 +352,7 @@
 
   <script src="/config.js"></script>
   <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
-  <script src="/js/app.js?v=20261104-navigation-v2" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
+  <script src="/js/app.js?v=20261216-password-visibility-v7" onerror="console.error('[DAKSH_LOGIN_ASSET] app.js failed', this.src)"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
 </body>
 </html>

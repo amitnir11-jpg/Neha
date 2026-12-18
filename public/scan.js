@@ -1,5 +1,5 @@
 (function () {
-  const APP_VERSION = '20261112-moq-v1';
+  const APP_VERSION = '20261212-concurrent-scan-v2';
   const CACHE_VERSION = APP_VERSION;
   const DB_NAME = 'daksh-fresh-scan';
   const STORE = 'queue';
@@ -119,6 +119,9 @@
     cameraRunId: 0,
     lastBinStartAt: 0,
     lastBinStartValue: '',
+    binValidationCache: new Map(),
+    binValidationStatus: '',
+    binValidationError: '',
     nativeDetector: null,
     nativeDetectorPromise: null,
     nativeDetectorTimer: null,
@@ -132,6 +135,7 @@
     liveRecentRows: null,
     liveRecentRefreshPromise: null,
     liveRecentRefreshToken: 0,
+    recentLocalScanIds: new Map(),
     lastDecodeAtByKey: new Map(),
     duplicateNoticeLocks: new Map(),
     smartBinSettingsLoaded: false,
@@ -1542,33 +1546,61 @@
   }
 
   function inwardBinReady(bin = loadActiveBin()) {
-    return Boolean(bin) && state.validatedInwardBin === `${activeDealerCode()}|${upper(bin)}`;
+    return Boolean(bin) && (!navigator.onLine || state.validatedInwardBin === inwardBinScopeKey(bin));
+  }
+
+  function inwardBinScopeKey(bin, source = 'scanner') {
+    const session = state.session || {};
+    const user = session.user || {};
+    const permissionScope = JSON.stringify(session.permissions || session.effectiveAccess || {});
+    return `${sessionScopeKey()}|${clean(user.role || session.role).toLowerCase()}|${permissionScope}|${upper(bin)}|${source}`;
   }
 
   async function validateInwardBin(bin = loadActiveBin(), { createNew = false, source = 'scanner' } = {}) {
-    const key = `${activeDealerCode()}|${upper(bin)}`;
+    const key = inwardBinScopeKey(bin, source);
     if (state.validatedInwardBin === key && bin) return true;
     if (!bin || !activeDealerCode()) return false;
-    const requestId = state.binValidationRequestId = (state.binValidationRequestId || 0) + 1;
-    try {
-      const result = createNew
-        ? await api('/api/scans/create-bin', { method: 'POST', body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin) } })
-        : await api(`/api/scans/validate-bin?${new URLSearchParams({ dealerCode: activeDealerCode(), binLocation: upper(bin), source })}`);
-      if (key.split('|')[0] !== activeDealerCode() || requestId !== state.binValidationRequestId) return false;
-      state.validatedInwardBin = result.valid ? key : '';
-      renderModeFields();
-      renderBinPanel();
-      renderCameraControlState();
-      return Boolean(result.valid);
-    } catch (error) {
-      if (requestId !== state.binValidationRequestId) return false;
-      state.validatedInwardBin = '';
-      renderModeFields();
-      renderBinPanel();
-      renderCameraControlState();
-      toast(error.message || 'Bin validation failed', 'error');
-      return false;
+    if (!navigator.onLine) {
+      state.binValidationError = 'Offline: this bin will be checked when scans sync.';
+      renderModeFields(); renderBinPanel(); renderCameraControlState();
+      return true;
     }
+    const cached = state.binValidationCache.get(key);
+    if (cached?.expiresAt > Date.now()) return true;
+    if (cached?.promise) return cached.promise;
+    const requestId = state.binValidationRequestId = (state.binValidationRequestId || 0) + 1;
+    state.binValidationStatus = 'validating';
+    state.binValidationError = '';
+    renderModeFields(); renderBinPanel(); renderCameraControlState();
+    const entry = { expiresAt: 0, promise: null };
+    const request = api('/api/scans/resolve-bin', { method: 'POST', timeoutMs: 8000,
+      body: { dealerCode: activeDealerCode(), auditId: activeAuditId(), binLocation: upper(bin), scanType: 'INWARD', source } })
+      .then(result => {
+        if (key !== inwardBinScopeKey(loadActiveBin(), source) || requestId !== state.binValidationRequestId) return false;
+        state.validatedInwardBin = result.valid ? key : '';
+        if (result.valid) { entry.expiresAt = Date.now() + 300000; state.binValidationError = ''; }
+        return Boolean(result.valid);
+      })
+      .catch(error => {
+        if (key === inwardBinScopeKey(loadActiveBin(), source) && requestId === state.binValidationRequestId) {
+          state.validatedInwardBin = '';
+          state.binValidationError = error.message || 'Bin validation failed';
+          toast(state.binValidationError, 'error');
+        }
+        return false;
+      })
+      .finally(() => {
+        if (state.binValidationCache.get(key) === entry) state.binValidationCache.delete(key);
+        if (requestId === state.binValidationRequestId) {
+          state.binValidationStatus = '';
+          renderModeFields(); renderBinPanel(); renderCameraControlState();
+        }
+      });
+    entry.promise = request;
+    state.binValidationCache.set(key, entry);
+    const ok = await request;
+    if (ok) state.binValidationCache.set(key, { expiresAt: entry.expiresAt, promise: null });
+    return ok;
   }
 
   function renderPartStockSummary(summary) {
@@ -1601,7 +1633,7 @@
     // Health/session refreshes must not erase a bin while the operator is typing.
     if (document.activeElement !== input) input.value = state.mode === 'OUTWARD' ? '' : current;
     input.readOnly = state.mode === 'OUTWARD';
-    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter an existing source bin';
+    input.placeholder = state.mode === 'OUTWARD' ? 'Auto-detected from scanned QR / UPI' : 'Enter source bin and press Enter';
     if (['OUTWARD', 'FITTED'].includes(state.mode)) {
       panel.classList.remove('blocked');
       message.textContent = 'Auto-detected from scanned QR / UPI';
@@ -1614,15 +1646,19 @@
       panel.classList.toggle('blocked', !ready);
       message.textContent = partFirstMode() && !state.pendingSourcePart
         ? 'Scan or enter the part number first. The system will find its source bin.'
+        : ready && !navigator.onLine
+          ? `Bin ${current} selected offline. Server validation will run when scans sync.`
         : ready
         ? partFirstMode()
           ? `Part ${state.pendingSourcePart} is assigned to source bin ${current}. Scan the UPI / QR code next.`
-          : `Scanning will save to bin ${current}.`
+          : `Bin ${current} Active – Ready for Scan.`
         : partFirstMode()
           ? state.pendingSourcePart
             ? `No bin was selected for ${state.pendingSourcePart}. Choose an available bin or enter the source bin, then scan its UPI / QR code.`
             : 'Scan or enter the part number first. The system will find its source bin.'
-          : `Enter an existing source bin and tap Use Existing Bin before ${info.label.toLowerCase()} scans. To add a missing bin, tap Create Bin.`;
+        : state.binValidationStatus === 'validating'
+          ? 'Validating bin location...'
+          : state.binValidationError || 'Enter a bin location and press Enter to activate it for inward scans.';
     } else if (state.mode === 'VERIFICATION') {
       panel.classList.remove('blocked');
       panel.classList.remove('ready');
@@ -2500,6 +2536,8 @@
       ? window.DakshScanParser.resolveDecodedQuantity(parsedRaw, qty, scanType === 'VERIFICATION')
       : (scanType === 'VERIFICATION' ? 1 : (Number(qty) > 0 ? Number(qty) : 1));
     const scanId = `SCAN-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`.toUpperCase();
+    state.recentLocalScanIds.set(scanId, Date.now());
+    while (state.recentLocalScanIds.size > 100) state.recentLocalScanIds.delete(state.recentLocalScanIds.keys().next().value);
     const uniqueLocalId = scanId;
     const sourceType = manual ? 'manual' : 'mobile';
     const record = {
@@ -3016,6 +3054,7 @@
       rawParsedValue: row.rawParsedValue || row.rawScanString || row.rawScan || row.rawUpi || '',
       parsedRawScan: row.parsedRawScan || row.rawScanString || row.rawScan || row.rawUpi || '',
       parsedPartNumber: row.parsedPartNumber || row.partNumber || row.part || '',
+      useMasterDefaultQuantity: row.useMasterDefaultQuantity === true,
       upiCode: row.upiCode || row.upiNo || row.upiId || extractUpiIdFromText(row) || '',
       partNumber: row.partNumber || row.part || '',
       normalizedPartNumber: row.normalizedPartNumber || row.partNumber || row.part || '',
@@ -3128,8 +3167,11 @@
       await putRecord(record);
       response = await api('/api/scans/process', { method: 'POST', body: convertToSyncPayload(record), timeoutMs: API_TIMEOUT_MS });
     }
+    // A successful scan response already carries the saved record. Fetching a
+    // part summary here adds a second database read to every mobile scan and
+    // can starve other scanners during busy audits. Refresh summaries when
+    // the operator explicitly changes part/context instead.
     if (response.partSummary && record.dealerCode === activeDealerCode() && record.auditId === activeAuditId()) renderPartStockSummary(response.partSummary);
-    else refreshPartStockSummary(record.partNumber).catch(() => undefined);
     const serverScan = response.scan || (Array.isArray(response.insertedRecords) ? response.insertedRecords[0] : null) || {};
     const saved = mergeStoredRecordWithServer(record, serverScan, {
       status: 'synced',
@@ -3139,6 +3181,11 @@
       serverAck: serverScan
     });
     await removeStoredQueueRecord(record);
+    const savedId = clean(saved.uniqueScanId || saved.scanId || record.uniqueScanId || record.scanId);
+    if (savedId) {
+      state.recentLocalScanIds.set(savedId, Date.now());
+      state.liveRecentRows = [saved, ...(state.liveRecentRows || []).filter(row => clean(row.uniqueScanId || row.scanId) !== savedId)].slice(0, 20);
+    }
     applyRecordToUi(saved);
     void enrichStoredRecord(saved).catch(() => undefined);
     if (window.SCAN_PERF_LOGS === true) {
@@ -3602,11 +3649,10 @@
     // A UPI/QR quantity is authoritative. A plain SKU barcode has no encoded
     // quantity, so it gets the same editable Part Master MOQ default as
     // manual entry. Offline capture remains responsive with the safe default.
-    if (mode !== 'AUDIT_COUNT' && decoded?.quantityProvided !== true
-      && decoded?.identityKind !== 'UNIQUE_UPI' && partNumber) {
-      const master = await lookupMasterFields(partNumber, activeDealerCode()).catch(() => null);
-      defaultQuantity = manualMoqValue(master?.defaultQuantity || master?.moq);
-    }
+    const useMasterDefaultQuantity = mode !== 'AUDIT_COUNT'
+      && decoded?.quantityProvided !== true
+      && decoded?.identityKind !== 'UNIQUE_UPI'
+      && Boolean(partNumber);
     let record = createScanRecord({
       rawText: raw,
       manual: false,
@@ -3615,6 +3661,10 @@
       qty: defaultQuantity,
       binLocation: requiresBin() ? loadActiveBin() : ''
     });
+    // Let the authoritative save request apply the Part Master MOQ. Waiting
+    // for a separate lookup here forced every first-time SKU scan to make two
+    // serial server round trips before it could be saved.
+    record.useMasterDefaultQuantity = useMasterDefaultQuantity;
     try {
       if (mode === 'AUDIT_COUNT') {
         const result = await saveAuditCountRecord(record);
@@ -3811,7 +3861,6 @@
       sendHeartbeat().catch(() => undefined);
     } finally {
       state.syncRunning = false;
-      refreshLiveRecentScans({ force: true }).catch(() => undefined);
       renderQueueBadgeCounts();
       renderHistoryRows();
       if (state.syncAgain && state.session?.token && navigator.onLine) {
@@ -4291,6 +4340,10 @@
     });
     byId('activeBinLocation').addEventListener('input', (event) => {
       event.target.value = upper(event.target.value);
+      state.binValidationError = '';
+      state.binValidationStatus = '';
+      state.validatedInwardBin = '';
+      renderBinPanel();
     });
     byId('manualBinLocation').addEventListener('input', (event) => {
       event.target.value = upper(event.target.value);
@@ -4501,10 +4554,23 @@
     const refresh = (payload = {}) => {
       if (payload.dealerCode && upper(payload.dealerCode) !== activeDealerCode()) return;
       if (payload.auditId && clean(payload.auditId) !== activeAuditId()) return;
+      const scanId = clean(payload.uniqueScanId || payload.scanId || payload.clientScanId || '');
+      if (scanId && state.recentLocalScanIds.has(scanId)) return;
       clearTimeout(state.inventoryRefreshTimer);
-      state.inventoryRefreshTimer = setTimeout(() => refreshLiveRecentScans({ force: true }).catch(() => undefined), 80);
+      state.inventoryRefreshTimer = setTimeout(() => refreshLiveRecentScans({ force: true }).catch(() => undefined), 1500);
     };
-    ['connect', 'scan:saved', 'scan:deleted', 'inventory:update', 'sync:completed'].forEach((event) => socket.on(event, refresh));
+    socket.on('connect', () => refreshLiveRecentScans({ force: true }).catch(() => undefined));
+    socket.on('scan:saved', (scan = {}) => {
+      if (scan.dealerCode && upper(scan.dealerCode) !== activeDealerCode()) return;
+      if (scan.auditId && clean(scan.auditId) !== activeAuditId()) return;
+      const scanId = clean(scan.uniqueScanId || scan.scanId || '');
+      if (!scanId || state.recentLocalScanIds.has(scanId)) return;
+      const current = Array.isArray(state.liveRecentRows) ? state.liveRecentRows : [];
+      state.liveRecentRows = [scan, ...current.filter((row) => clean(row.uniqueScanId || row.scanId) !== scanId)].slice(0, 20);
+      updateLastScan(mergeRecentRows()[0] || null);
+      renderHistoryRows();
+    });
+    ['scan:deleted', 'inventory:update', 'sync:completed'].forEach((event) => socket.on(event, refresh));
   }
 
   function startTimers() {
@@ -4520,7 +4586,7 @@
       syncQueue({ silent: true }).catch(() => undefined);
     }, SYNC_INTERVAL_MS);
     state.recentRefreshTimer = setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || state.inventorySocket?.connected) return;
       refreshLiveRecentScans({ force: true, reason: 'poll' }).catch(() => undefined);
     }, RECENT_REFRESH_INTERVAL_MS);
     state.heartbeatTimer = setInterval(() => {

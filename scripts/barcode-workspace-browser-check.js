@@ -60,8 +60,7 @@ const server = http.createServer((req, res) => {
         }
         else if (url.pathname==='/api/local-parts' && req.method()==='GET') data={success:true,entries:localSaves.map((entry,index)=>({...entry,id:`LOCAL${index+1}`,status:'ACTIVE',referenceAuditId:fixtureAudit.auditId,totalMrpValue:Number(entry.quantity)*Number(entry.mrp),totalDlcValue:Number(entry.quantity)*Number(entry.dlc)})),pagination:{page:1,totalPages:1},summary:{grandTotalQuantity:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity),0),grandTotalMrpValue:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity)*Number(entry.mrp),0),grandTotalDlcValue:localSaves.reduce((sum,entry)=>sum+Number(entry.quantity)*Number(entry.dlc),0)}};
         else if (url.pathname==='/api/qr/bins' || url.pathname==='/api/master/bins') data={success:true,bins:[{binCode:'A-01',binLocation:'A-01',dealerCode:'11646'},{binCode:'B-02',binLocation:'B-02',dealerCode:'11646'}]};
-        else if (url.pathname==='/api/scans/validate-bin') data={success:true,valid:['A-01','B-02'].includes(url.searchParams.get('binLocation'))};
-        else if (url.pathname==='/api/scans/create-bin' && req.method()==='POST') data={success:true,valid:true,binLocation:req.postDataJSON().binLocation};
+        else if (url.pathname==='/api/scans/resolve-bin' && req.method()==='POST') data={success:true,valid:true,binLocation:req.postDataJSON().binLocation};
         else if (url.pathname==='/api/scans/resolve-code') data={success:true,binOptions:[{binLocation:'A-01',availableQty:100},{binLocation:'B-02',availableQty:100}]};
         else if (url.pathname==='/api/scans/part-summary') {
           const partNumber=url.searchParams.get('partNumber');const partRows=rows.filter(row=>row.partNumber===partNumber);
@@ -150,9 +149,8 @@ const server = http.createServer((req, res) => {
       const raw=page.locator('#barcodeRaw'); const bin=page.locator('#barcodeBinLocation');
       assert.equal(await raw.isDisabled(),true);assert.equal(saves.length,0);
       await bin.fill('A-01');await bin.press('Enter');await page.waitForFunction(()=>!document.querySelector('#barcodeRaw').disabled);
-      const binValidation=requests.filter(req=>req.path==='/api/scans/validate-bin'&&req.query.includes('source=barcode')).at(-1);
-      assert.equal(binValidation?.method,'GET','Selecting a bin must validate without invoking creation');
-      assert.equal(requests.some(req=>req.path==='/api/scans/set-bin'&&req.method==='POST'),false,'Set Bin must not create bins implicitly');
+      const binValidation=requests.filter(req=>req.path==='/api/scans/resolve-bin'&&req.method==='POST').at(-1);
+      assert.equal(binValidation?.method,'POST','Confirming a bin must use the atomic resolver');
       await raw.fill('BIN:A-01');await raw.press('Enter');await page.waitForFunction(()=>document.querySelector('#barcodeCurrentBin').textContent==='A-01');
       await page.waitForFunction(()=>document.querySelector('#barcodeCurrentBin').textContent==='A-01'&&!document.querySelector('#barcodeRaw').disabled);const beforeHistory=requests.filter(req=>req.path==='/api/scans/history').length;
       await raw.fill('53155AAW000S');await raw.press('Enter');await page.waitForFunction(()=>document.querySelector('#barcodeReadyStatus').textContent.includes('Saved'));

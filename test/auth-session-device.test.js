@@ -61,7 +61,7 @@ test('a fresh password login from the same browser replaces its stale session', 
   }
 });
 
-test('a fresh browser login from the same local Windows PC replaces its prior browser session', async () => {
+test('a different browser on loopback cannot replace an active Windows session', async () => {
   const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate,
     auditCreate: AuditLog.create, transaction: prisma.$transaction };
   const user = { _id: 'user-1', username: 'operator', activeSessionId: 'session-1',
@@ -70,12 +70,11 @@ test('a fresh browser login from the same local Windows PC replaces its prior br
   try {
     prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
     User.findOne = () => ({ async lean() { return { ...user }; } });
-    let saved;
-    User.findOneAndUpdate = async (_filter, update) => { saved = update.$set; return { ...user, ...saved }; };
+    User.findOneAndUpdate = () => { throw new Error('Existing session must remain unchanged'); };
     AuditLog.create = async () => ({});
-    const result = await start(user, windowsRequest('WEB-NEW-PROFILE', '::ffff:127.0.0.1'));
-    assert.notEqual(result.sessionId, 'session-1');
-    assert.equal(saved.activeSessionDeviceId, 'WEB-NEW-PROFILE');
+    await assert.rejects(start(user, windowsRequest('WEB-NEW-PROFILE', '::ffff:127.0.0.1')), error =>
+      error.code === 'ACTIVE_SESSION_EXISTS' && error.status === 409);
+    assert.equal(user.activeSessionId, 'session-1');
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;
@@ -150,15 +149,15 @@ test('simultaneous logins serialize so only one device acquires the session', as
   }
 });
 
-test('an abandoned session expires after the configured inactivity timeout', () => {
+test('an abandoned session stays active until explicit logout', () => {
   const now = Date.now();
   const user = { activeSessionId: 'stale-session', activeSessionLastActivityAt: new Date(now - 60001) };
-  assert.equal(current(user, 'stale-session', now, 60000), false);
-  assert.deepEqual(sessionInfo(user, DEFAULT_SESSION_SETTINGS, now).status, 'Expired');
+  assert.equal(current(user, 'stale-session', now), true);
+  assert.equal(sessionInfo(user, DEFAULT_SESSION_SETTINGS, now).status, 'Active');
   assert.deepEqual(sessionInfo({ activeSessionId: '' }, DEFAULT_SESSION_SETTINGS, now).status, 'Offline');
 });
 
-test('a later login atomically recovers an expired session and audits its expiry', async () => {
+test('a later login cannot replace a session until explicit logout', async () => {
   const original = {
     findOne: User.findOne,
     findOneAndUpdate: User.findOneAndUpdate,
@@ -183,12 +182,9 @@ test('a later login atomically recovers an expired session and audits its expiry
       return { ...user };
     };
     AuditLog.create = async entry => { events.push(entry); return {}; };
-    const result = await start(user, windowsRequest('WEB-PC-999'));
-    assert.notEqual(result.sessionId, 'old-session');
-    assert.equal(user.activeSessionId, result.sessionId);
-    assert.ok(events.some(entry => entry.eventType === 'auth.session.timeout'));
-    assert.ok(events.some(entry => entry.eventType === 'auth.session.relogin'));
-    assert.ok(events.some(entry => entry.eventType === 'auth.login'));
+    await assert.rejects(start(user, windowsRequest('WEB-PC-999')), error => error.code === 'ACTIVE_SESSION_EXISTS');
+    assert.equal(user.activeSessionId, 'old-session');
+    assert.equal(events.some(entry => entry.eventType === 'auth.session.timeout'), false);
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;
@@ -197,7 +193,7 @@ test('a later login atomically recovers an expired session and audits its expiry
   }
 });
 
-test('expired tokens are rejected, cleared from the user, and audited once', async () => {
+test('old sessions remain valid beyond the former inactivity timeout', async () => {
   const original = {
     findOne: User.findOne,
     findOneAndUpdate: User.findOneAndUpdate,
@@ -222,10 +218,9 @@ test('expired tokens are rejected, cleared from the user, and audited once', asy
       return { ...user };
     };
     AuditLog.create = async entry => { events.push(entry); return {}; };
-    assert.equal(await validate(user, 'expired-session', windowsRequest('WEB-PC-999')), false);
-    assert.equal(user.activeSessionId, '');
-    assert.equal(user.lastSessionExpiredId, 'expired-session');
-    assert.equal(events.filter(entry => entry.eventType === 'auth.session.timeout').length, 1);
+    assert.equal(await validate(user, 'expired-session', windowsRequest('WEB-PC-999')), true);
+    assert.equal(user.activeSessionId, 'expired-session');
+    assert.equal(events.filter(entry => entry.eventType === 'auth.session.timeout').length, 0);
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;
@@ -303,3 +298,4 @@ test('session settings enforce a heartbeat shorter than the expiry timeout', () 
     activityMonitoringEnabled: true
   });
 });
+

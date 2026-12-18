@@ -52,6 +52,7 @@ async function processScan(input = {}, options = {}) {
   const perfStart = performance.now();
   const sync = require('../routes/sync');
   const req = requestLike(options.req || {}, input);
+  req.scanRequestId = String(req.scanRequestId || input.scanRequestId || '');
   const normalized = sync.normalizeScan(input);
   if (process.env.NODE_ENV === 'test' && process.env.SCAN_QUANTITY_DIAGNOSTICS === 'true') {
     console.info('[SCAN_QUANTITY_INPUT]', JSON.stringify({
@@ -74,9 +75,10 @@ async function processScan(input = {}, options = {}) {
     syncKey: clean(normalized.syncKey || ''),
     scanId: clean(normalized.scanId || normalized.uniqueScanId || '')
   });
-  const result = await sync.saveNormalizedScan(normalized, req, {
+  const { runWithDatabasePerfContext } = require('./prisma');
+  const result = await runWithDatabasePerfContext(req.scanRequestId, () => sync.saveNormalizedScan(normalized, req, {
     scanHistoryOutward: options.scanHistoryOutward === true
-  });
+  }));
   const savedAt = performance.now();
   const status = clean(result.status).toLowerCase();
   const success = status === 'synced' || status === 'verification';
@@ -130,9 +132,8 @@ async function processScan(input = {}, options = {}) {
     normalizeMs: Math.round(normalizedAt - perfStart),
     saveNormalizedScanMs: Math.round(savedAt - normalizedAt),
     responseFormattingMs: Math.round(performance.now() - savedAt),
-    status,
-    scanType: normalized.scanType,
-    source: normalized.source
+    scanRequestId: req.scanRequestId,
+    outcome: duplicate ? 'DUPLICATE' : success ? 'SUCCESS' : 'FAILED'
   }));
 
   // The scan screen refreshes the part summary after it receives the saved

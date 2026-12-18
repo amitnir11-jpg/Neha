@@ -8,7 +8,10 @@ const SESSION_SETTINGS_KEY = 'auth-session-management';
 const DEFAULT_SESSION_SETTINGS = {
   automaticRecoveryEnabled: true,
   heartbeatIntervalSeconds: 15,
-  sessionExpiryTimeoutSeconds: 60,
+  // Retain authenticated sessions until explicit logout or administrative
+  // revocation. This value remains in settings for compatibility with older
+  // clients, but is no longer an automatic logout timer.
+  sessionExpiryTimeoutSeconds: 315360000,
   activityMonitoringEnabled: true
 };
 const SETTINGS_CACHE_TTL_MS = 5000;
@@ -87,7 +90,7 @@ async function saveSettings(input = {}, updatedBy = '') {
 }
 
 function timeoutMs(settings = DEFAULT_SESSION_SETTINGS) {
-  return settings.sessionExpiryTimeoutSeconds * 1000;
+  return Number.MAX_SAFE_INTEGER;
 }
 
 function deviceType(req = {}) {
@@ -97,12 +100,6 @@ function deviceType(req = {}) {
   if (/windows/.test(agent)) return 'Windows PC';
   if (/iphone|ipad|mobile/.test(agent)) return 'Mobile Web';
   return 'Web Browser';
-}
-
-function isLoopbackRequest(req = {}) {
-  const address = clean(req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress)
-    .replace(/^::ffff:/i, '').toLowerCase();
-  return address === '127.0.0.1' || address === '::1';
 }
 
 function current(user, sid, now = Date.now(), inactivityTimeoutMs = DEFAULT_SESSION_SETTINGS.sessionExpiryTimeoutSeconds * 1000) {
@@ -157,15 +154,12 @@ async function start(user, req, dealerCode = '') {
     const existingDeviceId = clean(fresh.activeSessionDeviceId);
     const sameBrowser = incomingDeviceId.startsWith('WEB-') && existingDeviceId === incomingDeviceId
       && deviceType(req) !== 'Android APK' && fresh.activeSessionDeviceType !== 'Android APK';
-    const sameLocalDesktop = isLoopbackRequest(req)
-      && deviceType(req) === 'Windows PC'
-      && fresh.activeSessionDeviceType === 'Windows PC';
     const hasExpiredSession = Boolean(fresh.activeSessionId)
       && !current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings));
     const recentlyExpired = !fresh.activeSessionId && fresh.lastSessionExpiredAt
       && Date.now() - new Date(fresh.lastSessionExpiredAt).getTime() < 10 * 60 * 1000;
     const expiredSessionId = hasExpiredSession ? fresh.activeSessionId : fresh.lastSessionExpiredId;
-    if (current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings)) && !sameBrowser && !sameLocalDesktop) {
+    if (current(fresh, fresh.activeSessionId, Date.now(), timeoutMs(settings)) && !sameBrowser) {
       const error = new Error('This user is already logged in on another device. Please log out from the existing device or contact your administrator.');
       error.status = 409;
       error.code = 'ACTIVE_SESSION_EXISTS';
@@ -212,8 +206,8 @@ async function start(user, req, dealerCode = '') {
       sessionId,
       dealerCode,
       deviceType: kind,
-      message: (sameBrowser || sameLocalDesktop)
-        ? 'Login successful; previous session from this local browser was replaced.'
+      message: sameBrowser
+        ? 'Login successful; previous session from this browser was replaced.'
         : 'Login successful.'
     });
     return { sessionId, deviceType: kind, heartbeatIntervalSeconds: settings.heartbeatIntervalSeconds };
@@ -309,7 +303,6 @@ module.exports = {
   audit,
   current,
   deviceType,
-  isLoopbackRequest,
   sessionInfo,
   getSettings,
   saveSettings,

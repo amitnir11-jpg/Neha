@@ -263,7 +263,8 @@ class ApiClient {
         SettingsStore.normalizeServerUrl(await settings.pairedLocalServerUrl);
     final fingerprint = await settings.pairedLocalTlsCertificateSha256;
     final pairedUri = Uri.tryParse(pairedUrl);
-    if (fingerprint.isEmpty || pairedUri == null ||
+    if (fingerprint.isEmpty ||
+        pairedUri == null ||
         pairedUri.host.toLowerCase() != uri.host.toLowerCase() ||
         pairedUri.port != uri.port ||
         !SettingsStore.isLocalNetworkServerUrl(pairedUrl)) {
@@ -273,7 +274,8 @@ class ApiClient {
     client.badCertificateCallback = (certificate, host, port) {
       final presented = sha256.convert(certificate.der).toString();
       return host.toLowerCase() == uri.host.toLowerCase() &&
-          port == uri.port && presented == fingerprint;
+          port == uri.port &&
+          presented == fingerprint;
     };
     return IOClient(client);
   }
@@ -324,20 +326,22 @@ class ApiClient {
     return _request('/api/mobile/status$query', auth: false);
   }
 
-  Future<void> createInwardBin({
+  Future<Map<String, dynamic>> resolveInwardBin({
     required String dealerCode,
     required String auditId,
     required String binLocation,
   }) async {
-    await _request('/api/scans/create-bin',
+    return _request('/api/scans/resolve-bin',
         method: 'POST',
         body: {
           'dealerCode': dealerCode.trim().toUpperCase(),
           'auditId': auditId.trim(),
+          'scanType': 'INWARD',
+          'source': 'scanner',
           'binLocation': binLocation.trim().toUpperCase(),
         },
         fast: true,
-        timeout: const Duration(seconds: 4));
+        timeout: const Duration(seconds: 8));
   }
 
   Future<Map<String, dynamic>> smartBinCheck({
@@ -476,6 +480,74 @@ class ApiClient {
             'If the account exists and has a registered email address, a password reset link has been sent.')
         .toString();
   }
+
+  Future<Map<String, dynamic>> startRecovery({
+    required String purpose,
+    required String email,
+    String username = '',
+  }) =>
+      _request('/api/auth/recovery/start', method: 'POST', auth: false, body: {
+        'purpose': purpose,
+        'email': email.trim(),
+        'username': username.trim(),
+      });
+
+  Future<Map<String, dynamic>> verifyRecoveryEmail({
+    required String challengeId,
+    required String code,
+  }) =>
+      _request('/api/auth/recovery/verify-email',
+          method: 'POST',
+          auth: false,
+          body: {
+            'challengeId': challengeId,
+            'code': code.trim(),
+          });
+
+  Future<Map<String, dynamic>> verifyRecoveryAnswer({
+    required String challengeId,
+    required String questionKey,
+    required String answer,
+  }) =>
+      _request('/api/auth/recovery/verify-answer',
+          method: 'POST',
+          auth: false,
+          body: {
+            'challengeId': challengeId,
+            'questionKey': questionKey,
+            'answer': answer.trim(),
+          });
+
+  Future<Map<String, dynamic>> completeRecovery({
+    required String grant,
+    required String userId,
+    required String newPassword,
+    required String confirmPassword,
+  }) =>
+      _request('/api/auth/recovery/complete',
+          method: 'POST',
+          auth: false,
+          body: {
+            'grant': grant,
+            'userId': userId,
+            'newPassword': newPassword,
+            'confirmPassword': confirmPassword,
+          });
+
+  Future<Map<String, dynamic>> recoveryQuestions() =>
+      _request('/api/auth/recovery/questions');
+
+  Future<Map<String, dynamic>> recoverySecurityQuestion() =>
+      _request('/api/auth/recovery/security-question');
+
+  Future<Map<String, dynamic>> saveRecoverySecurityQuestion({
+    required String questionKey,
+    required String answer,
+  }) =>
+      _request('/api/auth/recovery/security-question', method: 'PUT', body: {
+        'questionKey': questionKey,
+        'answer': answer,
+      });
 
   Future<List<Dealer>> dealers() async {
     final data = await _request('/api/mobile/dealers');

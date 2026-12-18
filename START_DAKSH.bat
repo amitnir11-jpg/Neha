@@ -2,6 +2,13 @@
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
+REM A Windows installation owns the standard ports and persistent customer data.
+REM Delegate to its launcher so browser and Desktop always use the same backend.
+if exist "%LOCALAPPDATA%\Perfect Daksh\PerfectDaksh.exe" (
+  start "" "%LOCALAPPDATA%\Perfect Daksh\PerfectDaksh.exe"
+  exit /b 0
+)
+
 REM Permanent local launcher: HTTP backend on 3302 and HTTPS application on 3444.
 REM Run this file, then install .local-https\daksh-local-root-ca.cer on each phone once.
 where node >NUL 2>NUL

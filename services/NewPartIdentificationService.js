@@ -164,11 +164,31 @@ async function firstRecordedReceipt(scan) {
   const partNumber = keyOf(scan);
   const auditId = clean(scan.auditId);
   if (!dealerCode || !partNumber || !auditId) return null;
-  const receipts = uniqueReportScans((await Inventory.find({ dealerCode, scanType: 'INWARD', isDeleted: { $ne: true },
-    $or: [{ normalizedPartNumber: partNumber }, { partNumber }] }).lean()).filter(acceptedInward));
-  if (receipts.length !== 1) return null;
-  const only = receipts[0];
-  if (clean(only._id) !== clean(scan._id) && clean(only.uniqueScanId || only.scanId) !== clean(scan.uniqueScanId || scan.scanId)) return null;
+  // This is only needed to decide whether the just-saved receipt is the first
+  // one. Loading every receipt for the part on every scan made save latency
+  // grow with the audit history. Ask the indexed ledger for one other active
+  // inward row instead; a single match is enough to prove this is not the
+  // first receipt.
+  const currentIdentity = clean(scan.uniqueScanId || scan.scanId);
+  const otherReceipt = await Inventory.findOne({
+    dealerCode,
+    scanType: 'INWARD',
+    isDeleted: { $ne: true },
+    deletedAt: null,
+    isDuplicate: { $ne: true },
+    isReversed: { $ne: true },
+    reversedAt: null,
+    status: { $nin: ['REVERSED', 'reversed', 'VOIDED', 'voided', 'DELETED', 'deleted', 'FAILED', 'failed', 'PENDING', 'pending', 'REJECTED', 'rejected', 'DUPLICATE', 'duplicate'] },
+    scanStatus: { $nin: ['REVERSED', 'reversed', 'VOIDED', 'voided', 'DELETED', 'deleted', 'FAILED', 'failed', 'PENDING', 'pending', 'REJECTED', 'rejected', 'DUPLICATE', 'duplicate', 'DUPLICATE_BLOCKED', 'duplicate_blocked'] },
+    syncStatus: { $nin: ['FAILED', 'failed', 'REJECTED', 'rejected', 'DUPLICATE', 'duplicate', 'DUPLICATE_BLOCKED', 'duplicate_blocked'] },
+    isLocalPart: { $ne: true },
+    $and: [
+      { $or: [{ normalizedPartNumber: partNumber }, { partNumber }] },
+      ...(scan._id ? [{ _id: { $ne: scan._id } }] : []),
+      ...(currentIdentity ? [{ uniqueScanId: { $ne: currentIdentity } }, { scanId: { $ne: currentIdentity } }] : [])
+    ]
+  }).select('_id').lean();
+  if (otherReceipt) return null;
   const [match, anyUpload] = await Promise.all([
     DealerStock.findOne({ dealerCode, auditId, $or: [{ normalizedPartNumber: partNumber }, { partNumber }] }).select('_id').lean(),
     DealerStock.findOne({ dealerCode, auditId }).select('_id').lean()

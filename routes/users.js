@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
+const PasswordResetToken = require('../models/PasswordResetToken');
 const auth = require('./auth');
 const authSessions = require('../services/AuthSessionService');
 
@@ -78,6 +79,7 @@ router.put('/:id', async (req, res) => {
 });
 
 async function resetUserSecret(req, res) {
+  const perfStartedAt = Date.now();
   try {
     const password = String(req.body.password || '').trim();
     const pin = String(req.body.pin || '').trim();
@@ -92,13 +94,22 @@ async function resetUserSecret(req, res) {
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     await auth.protectSuperAdminMutation(req.user, req.params.id, {});
 
+    const [passwordHash, pinHash] = await Promise.all([
+      password ? bcrypt.hash(password, 10) : Promise.resolve(null),
+      pin ? bcrypt.hash(pin, 10) : Promise.resolve(null)
+    ]);
     if (password) {
-      const passwordHash = await bcrypt.hash(password, 10);
       user.passwordHash = passwordHash;
       user.password = passwordHash;
+      user.passwordChangedAt = new Date();
+      user.activeSessionId = '';
+      user.activeSessionStartedAt = null;
+      user.activeSessionLastActivityAt = null;
+      user.activeSessionDeviceId = '';
+      user.activeSessionDeviceType = '';
+      user.activeSessionDealerCode = '';
     }
     if (pin) {
-      const pinHash = await bcrypt.hash(pin, 10);
       user.pinHash = pinHash;
       user.pin = pinHash;
     }
@@ -108,15 +119,24 @@ async function resetUserSecret(req, res) {
     user.resetExpiresAt = undefined;
     user.resetRequestedAt = undefined;
     await user.save();
+    if (password) {
+      await Promise.all([
+        PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } }),
+        authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' })
+      ]);
+    }
 
     const dealerAccess = await auth.userDealerAccessCodes(user);
+    if (password && process.env.AUTH_PERF_LOGS === 'true') console.info('[PASSWORD_UPDATE_PERF]', JSON.stringify({
+      durationMs: Date.now() - perfStartedAt, status: 'committed', method: 'administrator'
+    }));
     return res.json({
       success: true,
       user: { ...auth.cleanPublicUser(user), dealerAccess },
       message: password && pin ? 'Password and PIN reset' : password ? 'Password reset' : 'PIN reset'
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 }
 

@@ -118,7 +118,9 @@ function workspaceHarness() {
   form.elements.dealerCode.value = 'D01';
   nodes.set('#barcodeScanForm', form);
   const state = {};
-  const context = vm.createContext({ state, $: node, $$: () => buttons, cleanDealerCode: value => String(value).trim().toUpperCase(), setText() {} });
+  const cleanDealerCode = value => String(value).trim().toUpperCase();
+  const context = vm.createContext({ state, $: node, $$: () => buttons, cleanDealerCode,
+    binValidationKey: (dealer, bin) => `${cleanDealerCode(dealer)}|${cleanDealerCode(bin)}`, setText() {} });
   vm.runInContext(extract('public/ui.js', 'function updateBarcodeWorkspace(', 'function acceptBarcodeBinQr('), context);
   return { context, form, state, node, buttons };
 }
@@ -194,6 +196,7 @@ function transactionHarness({ failInsert = false } = {}) {
       binLocation: 'B1', upiNo: 'UPI003', upiId: 'UPI003', quantity: 1, scanType, uniqueScanId: scanId, source: {},
       globalUpiKey: scanId, rawScanString: 'UPI:UPI003', scanSource: 'barcode' };
     const context = vm.createContext({ Inventory, scan, options: {}, withDatabaseTransaction, console, manualEntry: false,
+      Prisma: { TransactionIsolationLevel: { ReadCommitted: 'ReadCommitted' } },
       upiCodeValue, movementTypeValue, normalizePartNumber, fittedStock,
       clean: value => String(value || '').trim(), upper: value => String(value || '').trim().toUpperCase(),
       isManualEntry: () => false, lockUpiIdentity: async () => {},
@@ -257,6 +260,7 @@ test('successful process response includes a part summary only when explicitly r
     require: name => {
       if (name === '../routes/sync') return { normalizeScan: input => input, saveNormalizedScan: async scan => ({ status: 'synced', scan }) };
       if (name === '../routes/inventory') return { publicScan: scan => scan };
+      if (name === './prisma') return { runWithDatabasePerfContext: (_id, work) => work() };
       if (name === './StockCalculationService') return { loadPartStock: async () => calculatePartStock(rows, 'ABC123') };
       throw new Error(`Unexpected dependency ${name}`);
     }
@@ -277,6 +281,7 @@ test('normal process responses do not wait for a part-stock aggregation', async 
     require: name => {
       if (name === '../routes/sync') return { normalizeScan: input => input, saveNormalizedScan: async value => ({ status: 'synced', scan: value }) };
       if (name === '../routes/inventory') return { publicScan: value => value };
+      if (name === './prisma') return { runWithDatabasePerfContext: (_id, work) => work() };
       if (name === './StockCalculationService') return { loadPartStock: async () => { summaryReads += 1; return {}; } };
       throw new Error(`Unexpected dependency ${name}`);
     }

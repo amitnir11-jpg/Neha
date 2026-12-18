@@ -8,12 +8,12 @@ const versionCounters = new Map();
 
 const NAMESPACE_DEFAULTS = {
   report: {
-    ttlMs: Math.max(60_000, Number(process.env.REPORT_CACHE_TTL_MS || 300_000)),
-    tags: ['report', 'scan', 'stock', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit'],
+    ttlMs: Math.max(300_000, Number(process.env.REPORT_CACHE_TTL_MS || 300_000)),
+    tags: ['report', 'reconciliation', 'scan', 'stock', 'inventory', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit'],
     ignoreKeys: ['page', 'limit', 'format', 'columns', 'fields', 'refresh', '_', 'cacheStatus', 'cacheVersion', 'dataVersion']
   },
   'report-download': {
-    ttlMs: Math.max(60_000, Number(process.env.REPORT_DOWNLOAD_CACHE_TTL_MS || 300_000)),
+    ttlMs: Math.max(300_000, Number(process.env.REPORT_DOWNLOAD_CACHE_TTL_MS || 300_000)),
     tags: ['report', 'scan', 'stock', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit'],
     ignoreKeys: ['refresh', '_', 'cacheStatus', 'cacheVersion', 'dataVersion']
   },
@@ -23,7 +23,7 @@ const NAMESPACE_DEFAULTS = {
     ignoreKeys: ['refresh', '_', 'cacheStatus', 'cacheVersion', 'dataVersion']
   },
   dashboard: {
-    ttlMs: Math.max(10_000, Number(process.env.DASHBOARD_CACHE_TTL_MS || 30_000)),
+    ttlMs: Math.max(300_000, Number(process.env.DASHBOARD_CACHE_TTL_MS || 300_000)),
     tags: ['dashboard', 'scan', 'stock', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit'],
     ignoreKeys: ['refresh', '_', 'cacheStatus', 'cacheVersion', 'dataVersion']
   },
@@ -171,7 +171,13 @@ function currentDataVersion(tags = [], scope = {}) {
 }
 
 function namespaceDefaults(namespace = '') {
-  return NAMESPACE_DEFAULTS[namespace] || {
+  const key = clean(namespace).toLowerCase();
+  if (NAMESPACE_DEFAULTS[key]) return NAMESPACE_DEFAULTS[key];
+  if (key === 'audit-dashboard') return NAMESPACE_DEFAULTS.dashboard;
+  if (/^(report-|.*-report$|.*-download$|stock-summary$|partwise-inventory-audit$|category-wise-variance-summary$|parts-inventory-refresh$)/.test(key)) {
+    return NAMESPACE_DEFAULTS.report;
+  }
+  return {
     ttlMs: DEFAULT_TTL_MS,
     tags: ['report', 'scan', 'master', 'catalogue', 'dealer', 'bin', 'price', 'audit'],
     ignoreKeys: ['refresh', '_', 'cacheStatus', 'cacheVersion', 'dataVersion']
@@ -229,7 +235,10 @@ function clearCache(match = {}) {
   }
   if (match.clearInFlight) {
     for (const [key, pending] of inFlight.entries()) {
-      if (entryMatches(pending && pending.entryMeta, match)) inFlight.delete(key);
+      if (entryMatches(pending && pending.entryMeta, match)) {
+        pending.invalidated = true;
+        inFlight.delete(key);
+      }
     }
   }
 }
@@ -277,12 +286,25 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
       cacheHit: false,
       cacheStatus: 'Fresh generated'
     }));
+    const endVersion = currentDataVersion(prepared.tags, prepared.scope);
+    if (payload !== undefined && dataVersion === endVersion) {
+      cache.set(prepared.key, {
+        data: payload,
+        savedAt: Date.now(),
+        expiresAt: Date.now() + ttlMs,
+        namespace,
+        scope: prepared.scope,
+        tags: prepared.tags,
+        dataVersion
+      });
+      lruTouch(prepared.key, cache.get(prepared.key));
+    }
     return {
       data: payload,
       cacheHit: false,
       cacheStatus: 'Fresh generated',
       cacheVersion: DEFAULT_CACHE_VERSION,
-      dataVersion,
+      dataVersion: endVersion,
       scope: prepared.scope,
       key: prepared.key
     };
@@ -343,7 +365,7 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
         tags: prepared.tags,
         dataVersion: retryVersion
       };
-      if (retryPayload !== undefined) {
+      if (retryPayload !== undefined && !pending.invalidated && inFlight.get(prepared.key) === pending) {
         cache.set(prepared.key, retryEntry);
         lruTouch(prepared.key, retryEntry);
       }
@@ -366,7 +388,7 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
       tags: prepared.tags,
       dataVersion: startVersion
     };
-    if (payload !== undefined) {
+    if (payload !== undefined && !pending.invalidated && inFlight.get(prepared.key) === pending) {
       cache.set(prepared.key, entry);
       lruTouch(prepared.key, entry);
     }
@@ -382,10 +404,11 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
   })();
 
   inFlight.set(prepared.key, pending);
+  pending.entryMeta = { namespace, scope: prepared.scope, tags: prepared.tags };
   try {
     return await pending;
   } finally {
-    inFlight.delete(prepared.key);
+    if (inFlight.get(prepared.key) === pending) inFlight.delete(prepared.key);
   }
 }
 

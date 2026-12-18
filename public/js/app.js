@@ -532,6 +532,46 @@
   }
   window.addEventListener('pagehide', notifyPageHidden);
 
+  // Maintain the server-side single-login lease while this authenticated
+  // browser page is open. The server expires the lease if these heartbeats
+  // stop, so a closed/crashed browser cannot reserve the User ID forever.
+  let sessionHeartbeatTimer = null;
+  let sessionHeartbeatInFlight = false;
+  async function sendSessionHeartbeat() {
+    if (!state.token || sessionHeartbeatInFlight || document.visibilityState === 'prerender') return;
+    sessionHeartbeatInFlight = true;
+    try {
+      const response = await fetch(apiUrl('/api/auth/heartbeat'), {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.token}`
+        },
+        body: '{}'
+      });
+      if (response.status === 401 || response.status === 403) {
+        clearSession();
+        window.location.replace('/?sessionExpired=1');
+      }
+    } catch (error) {
+      // A temporary network interruption must not erase the user's local login.
+      console.warn('Session heartbeat could not reach the server:', error);
+    } finally {
+      sessionHeartbeatInFlight = false;
+    }
+  }
+
+  function startSessionHeartbeat() {
+    if (sessionHeartbeatTimer || !state.token || page() === 'login') return;
+    sendSessionHeartbeat();
+    sessionHeartbeatTimer = window.setInterval(sendSessionHeartbeat, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) sendSessionHeartbeat();
+    });
+  }
+
   function appUrl(path) {
     return new URL(path, window.location.origin).href;
   }
@@ -727,6 +767,12 @@
       return;
     }
 
+    const recoveryState = { purpose: 'username', email: '', challengeId: '', accounts: [], grant: '', selectedUserId: '', sharedQuestion: false };
+    const recoveryScreens = ['recoveryMenuScreen', 'recoveryStartScreen', 'recoveryQuestionScreen', 'recoveryAccountsScreen', 'recoveryResetScreen', 'recoverySuccessScreen'];
+    const showRecoveryScreen = (id) => {
+      recoveryScreens.forEach((screenId) => $(`#${screenId}`)?.classList.toggle('active', screenId === id));
+      $('#resetPasswordForm')?.classList.toggle('active', id === 'resetPasswordForm');
+    };
     const activateLoginTab = (tab) => {
       if (!tab) return;
       $$('.tab-button').forEach((item) => {
@@ -736,6 +782,7 @@
       });
       $$('.login-form').forEach((form) => form.classList.remove('active'));
       $$('.reset-flow > form').forEach((form) => form.classList.remove('active'));
+      recoveryScreens.forEach((screenId) => $(`#${screenId}`)?.classList.remove('active'));
 
       const message = $('#loginMessage');
       if (message) {
@@ -747,7 +794,7 @@
         const resetFlow = $('#resetLoginForm');
         if (resetFlow) resetFlow.classList.add('active');
         const tokenInput = $('#resetTokenInput');
-        const targetForm = tokenInput && tokenInput.value ? $('#resetPasswordForm') : $('#resetRequestForm');
+        const targetForm = tokenInput && tokenInput.value ? $('#resetPasswordForm') : $('#recoveryMenuScreen');
         if (targetForm) targetForm.classList.add('active');
         return;
       }
@@ -856,23 +903,154 @@
       }
     });
 
-    $('#resetRequestForm').addEventListener('submit', async (event) => {
-      event.preventDefault();
+    function recoveryMessage(text, error = false) {
       const message = $('#loginMessage');
-      const submit = event.currentTarget.querySelector('button[type="submit"]');
-      if (submit?.disabled) return;
-      if (submit) submit.disabled = true;
-      try {
-        const data = await api('/api/auth/forgot-password', { method: 'POST', body: formValues(event.currentTarget) });
-        message.className = data.success === false ? 'form-message error' : 'form-message success';
-        message.textContent = data.message || 'If the account exists and has a registered email address, a password reset link has been sent.';
-      } catch (error) {
-        message.className = 'form-message error';
-        message.textContent = error.message;
-      } finally {
-        window.setTimeout(() => { if (submit) submit.disabled = false; }, 30000);
+      if (!message) return;
+      message.className = `form-message ${error ? 'error' : 'success'}`;
+      message.textContent = !navigator.onLine ? 'Recovery requires an internet connection. Connect and try again.' : text;
+    }
+    function populateRecoveryQuestions(questions) {
+      const select = $('#recoveryQuestionSelect');
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.disabled = true;
+      placeholder.selected = true;
+      placeholder.defaultSelected = true;
+      placeholder.textContent = 'Select your security question';
+      select.replaceChildren(placeholder, ...(questions || []).map((item) => {
+        const option = document.createElement('option'); option.value = item.key; option.textContent = item.question; return option;
+      }));
+    }
+    $$('[data-recovery-purpose]').forEach((button) => button.addEventListener('click', async () => {
+      recoveryState.purpose = button.dataset.recoveryPurpose;
+      if (recoveryState.purpose === 'choose') {
+        const choice = window.prompt('What do you need to recover? Enter 1 for User ID or 2 for Password.');
+        if (!choice) return;
+        recoveryState.purpose = ['1', 'user id', 'userid', 'username'].includes(String(choice).trim().toLowerCase()) ? 'username' : 'password';
       }
+      recoveryState.challengeId = '';
+      recoveryState.grant = '';
+      recoveryState.accounts = [];
+      recoveryState.selectedUserId = '';
+      if (recoveryState.purpose === 'username' || recoveryState.purpose === 'password') {
+        if (!navigator.onLine) return recoveryMessage('Recovery requires an internet connection. Connect and try again.', true);
+        recoveryMessage('Loading your recovery questions…');
+        try {
+          const endpoint = recoveryState.purpose === 'username' ? '/api/auth/recovery/username/start' : '/api/auth/recovery/password/start';
+          const data = await api(endpoint, { method: 'POST', body: {} });
+          recoveryState.challengeId = data.challengeId;
+          recoveryState.sharedQuestion = Boolean(data.sharedQuestion);
+          $('#recoveryQuestionScreen').reset();
+          populateRecoveryQuestions(data.questions);
+          $('#recoveryQuestionDescription').textContent = recoveryState.purpose === 'password'
+            ? recoveryState.sharedQuestion
+              ? 'Answer the shared security question set by the Super Admin to choose an account and reset its password.'
+              : 'Select the security question saved for your account and enter its answer to reset your password.'
+            : 'Select the security question you saved for your account, then enter its answer.';
+          showRecoveryScreen('recoveryQuestionScreen');
+          recoveryMessage(recoveryState.purpose === 'password' ? 'Verify your saved security answer to continue to password reset.' : 'Select your saved security question and enter the answer.');
+        } catch (error) { recoveryMessage(error.message, true); }
+        return;
+      }
+      $('#recoveryStartTitle').textContent = 'Forgot Username';
+      $('#recoveryStartDescription').textContent = 'Enter your registered email. You may add a username to narrow the account list.';
+      $('#recoveryEmailField').classList.remove('hidden');
+      $('#recoveryEmailField input').required = true;
+      $('#recoveryUsernameField').classList.toggle('hidden', recoveryState.purpose !== 'password');
+      $('#recoveryUsernameField input').required = false;
+      $('#recoveryCodeField').classList.add('hidden');
+      $('#recoveryStartSubmit').textContent = 'Send Verification Code';
+      $('#recoveryStartScreen').reset();
+      showRecoveryScreen('recoveryStartScreen');
+    }));
+    $('#recoveryStartScreen').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const values = formValues(event.currentTarget);
+      try {
+        if (!recoveryState.challengeId) {
+          recoveryState.email = String(values.email || '').trim();
+          const data = await api('/api/auth/recovery/start', { method: 'POST', body: { ...values, purpose: recoveryState.purpose } });
+          recoveryState.challengeId = data.challengeId;
+          $('#recoveryCodeField').classList.remove('hidden');
+          $('#recoveryCodeField input').required = true;
+          $('#recoveryStartSubmit').textContent = 'Verify Email';
+          recoveryMessage(data.message || 'If the account can be recovered, a verification code has been sent.');
+          $('#recoveryCodeField input').focus();
+          return;
+        }
+        const data = await api('/api/auth/recovery/verify-email', { method: 'POST', body: { challengeId: recoveryState.challengeId, code: values.code } });
+        populateRecoveryQuestions(data.questions);
+        $('#recoveryQuestionDescription').textContent = 'Email verified. Choose your saved question and enter its answer.';
+        showRecoveryScreen('recoveryQuestionScreen');
+        recoveryMessage('Email verified. Answer the selected security question.');
+      } catch (error) { recoveryMessage(error.message, true); }
     });
+    $('#recoveryQuestionScreen').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        const data = await api('/api/auth/recovery/verify-answer', { method: 'POST', body: { challengeId: recoveryState.challengeId, ...formValues(event.currentTarget) } });
+        recoveryState.grant = data.grant;
+        recoveryState.accounts = data.accounts || [];
+        const resettingPassword = recoveryState.purpose === 'password';
+        $('#recoveryAccountsTitle').textContent = resettingPassword ? 'Select Account to Reset Password' : 'Select Your Username';
+        $('#recoveryAccountsDescription').textContent = resettingPassword
+          ? `${recoveryState.accounts.length} verified account${recoveryState.accounts.length === 1 ? '' : 's'} available. Select the account whose password you need to reset.`
+          : 'Verified accounts for this recovery request:';
+        $('#copyRecoveryUsername').textContent = resettingPassword ? 'Copy User ID' : 'Copy Username';
+        $('#continueRecoveryAccount').textContent = resettingPassword ? 'Continue to Password Reset' : 'Continue';
+        const list = $('#recoveryAccountsList');
+        list.replaceChildren(...recoveryState.accounts.map((account, index) => {
+          const label = document.createElement('label'); label.className = 'recovery-account-option';
+          const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'recoveryAccount'; radio.value = account.userId; radio.checked = index === 0;
+          const details = document.createElement('span');
+          const username = document.createElement('strong'); username.textContent = account.username;
+          const summary = document.createElement('small');
+          summary.textContent = `${account.name && account.name !== account.username ? `${account.name} · ` : ''}Role: ${account.role}`;
+          details.append(username, summary); label.append(radio, details); return label;
+        }));
+        showRecoveryScreen('recoveryAccountsScreen');
+        recoveryMessage('Identity verified. Choose the account to continue.');
+      } catch (error) { recoveryMessage(error.message, true); }
+    });
+    function selectedRecoveryAccount() {
+      const userId = $('#recoveryAccountsList input[name="recoveryAccount"]:checked')?.value || '';
+      return recoveryState.accounts.find((account) => account.userId === userId) || null;
+    }
+    $('#copyRecoveryUsername').addEventListener('click', async () => {
+      const account = selectedRecoveryAccount();
+      if (!account) return recoveryMessage('Select a username first.', true);
+      try { await navigator.clipboard.writeText(account.username); recoveryMessage('Username copied.'); }
+      catch (_) { recoveryMessage(`Username: ${account.username}`, true); }
+    });
+    $('#continueRecoveryAccount').addEventListener('click', () => {
+      const account = selectedRecoveryAccount();
+      if (!account) return recoveryMessage('Select an account first.', true);
+      recoveryState.selectedUserId = account.userId;
+      if (recoveryState.purpose === 'username') {
+        $('#recoverySuccessMessage').textContent = `Username recovered: ${account.username} · ${account.role}. You can now return to login.`;
+        showRecoveryScreen('recoverySuccessScreen');
+      } else showRecoveryScreen('recoveryResetScreen');
+    });
+    $('#recoveryResetScreen').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const values = formValues(form);
+      if (values.newPassword !== values.confirmPassword) return recoveryMessage('New password and confirmation must match.', true);
+      try {
+        const data = await api('/api/auth/recovery/complete', { method: 'POST', body: { ...values, userId: recoveryState.selectedUserId, grant: recoveryState.grant } });
+        form.reset();
+        $('#recoverySuccessMessage').textContent = data.message || 'Password reset. Please log in with your new password.';
+        showRecoveryScreen('recoverySuccessScreen');
+        recoveryMessage('Password reset completed.');
+      } catch (error) { recoveryMessage(error.message, true); }
+    });
+    $('#recoveryNewPassword')?.addEventListener('input', (event) => {
+      const value = event.currentTarget.value;
+      const valid = value.length >= 8 && /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value) && /[^A-Za-z0-9]/.test(value);
+      $('#recoveryPasswordStrength').textContent = valid ? 'Password meets all requirements.' : 'Use 8+ characters with uppercase, lowercase, a number, and a special character.';
+      $('#recoveryPasswordStrength').classList.toggle('is-valid', valid);
+    });
+    $('#recoveryGoToLogin').addEventListener('click', () => $('[data-login-tab="admin"]')?.click());
 
     const resetPasswordInput = $('#newResetPassword');
     const strength = $('#resetPasswordStrength');
@@ -907,7 +1085,8 @@
         } });
         form.reset();
         form.classList.remove('active');
-        $('#resetSuccessPanel')?.classList.remove('hidden');
+        $('#recoverySuccessMessage').textContent = data.message || 'Password reset successfully. Please login again using your new password.';
+        showRecoveryScreen('recoverySuccessScreen');
         $('.reset-back-login')?.classList.add('hidden');
         message.className = 'form-message success';
         message.textContent = data.message || 'Password reset successfully. Please login again using your new password.';
@@ -916,10 +1095,7 @@
         message.textContent = error.message;
       }
     });
-    $('#resetGoToLogin')?.addEventListener('click', () => {
-      $('#resetSuccessPanel')?.classList.add('hidden');
-      $('[data-login-tab="admin"]')?.click();
-    });
+    $('#resetGoToLogin')?.addEventListener('click', () => $('[data-login-tab="admin"]')?.click());
   }
 
   function selectOptions(dealers, selected = '') {
@@ -2144,6 +2320,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    startSessionHeartbeat();
     secureNewTabLinks();
     if (page() === 'login') initLogin().catch((error) => toast(error.message, 'error'));
     if (page() === 'dashboard') initDashboard().catch((error) => toast(error.message, 'error'));

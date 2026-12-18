@@ -18,6 +18,7 @@ function harness() {
   const rows = [source];
   const locationContext = vm.createContext({
     upiCodeValue,
+    upper,
     isManualEntry: scan => scan.scanSource === 'manual',
     resolveUpiCurrentLocation: async () => null,
     OUTWARD_SCANNED_STOCK_REQUIRED_MESSAGE: 'Part not available in scanned inventory. Outward not allowed.'

@@ -7,14 +7,17 @@ const express = require('express');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
 
 test('connection failure classification preserves unrelated authentication errors', () => {
-  for (const error of [{ code: 'P1001' }, { errorCode: 'P1002' }, { code: 'P1017' },
+  for (const error of [{ code: 'P1001' }, { errorCode: 'P1002' }, { code: 'P1017' }, { code: 'P2024' }, { code: 'E57P01' },
+    { message: 'Timed out fetching a new connection from the connection pool.' },
+    { message: 'terminating connection due to administrator command' },
     { code: 'P2010', message: "Invalid prisma.$queryRaw() invocation: Can't reach database server at postgres.railway.internal:5432" }]) {
     assert.equal(isDatabaseConnectionError(error), true);
   }
-  for (const error of [null, { code: 'P2002' }, { message: 'Invalid password' }]) {
+  for (const error of [null, { code: 'P2002' }, { code: 'P2034', message: 'Transaction failed due to a write conflict or a deadlock.' }, { message: 'Invalid password' }]) {
     assert.equal(isDatabaseConnectionError(error), false);
   }
 });
+
 
 test('database readiness becomes false after an outage and recovers after reconnecting', async () => {
   let failure;
@@ -67,6 +70,7 @@ async function loginHarness(t, findUser, initiallyReady = true) {
   const retries = [];
   const context = {
     app, applicationReady: () => ready,
+    isDatabaseConnectionError,
     databaseUnavailableMessage: () => 'Database temporarily unavailable',
     DEPLOYMENT_NAME: 'Railway', IS_RENDER: false, IS_RAILWAY: true,
     ...require('../utils/databaseErrors'),
@@ -135,11 +139,12 @@ test('failed initialization after connecting retries and eventually enables logi
   const context = {
     databaseStartupPromise: null,
     databaseStartupState: { attempts: 0 }, applicationInitializationState: {},
+    isDatabaseConnectionError,
     applicationReady: () => connected && context.applicationInitializationState.status === 'ready',
     runPrismaMigrations: async () => {}, connectDatabase: async () => { connected = true; },
     verifyApplicationSchema: async () => {
       schemaAttempts += 1;
-      if (schemaAttempts === 1) throw new Error('Schema not ready');
+      if (schemaAttempts === 1) throw Object.assign(new Error('Database temporarily unavailable'), { code: 'P1001' });
       context.applicationInitializationState.schemaVerified = true;
     },
     runPostgresStartupTasks: async () => {}, markDatabaseUnavailable: () => { connected = false; },

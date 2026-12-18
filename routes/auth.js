@@ -8,11 +8,15 @@ const UserDealerMapping = require('../models/UserDealerMapping');
 const Audit = require('../models/Audit');
 const AuditLog = require('../models/AuditLog');
 const Device = require('../models/Device');
+const PasswordResetToken = require('../models/PasswordResetToken');
 const passwordReset = require('../services/PasswordResetService');
+const authenticationRecovery = require('../services/AuthenticationRecoveryService');
 const accessControl = require('../services/AccessControlService');
 const authSessions = require('../services/AuthSessionService');
 const { getActiveAudit, publicAudit } = require('../utils/audit');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
+const { clearCache } = require('../utils/safeCache');
+const { getPrismaClient, withDatabaseTransaction } = require('../services/prisma');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
@@ -20,7 +24,9 @@ const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'adm
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const MOBILE_TOKEN_TTL = String(process.env.MOBILE_JWT_EXPIRES_IN || '30d').trim() || '30d';
 const AUTH_COOKIE_NAME = 'daksh_auth';
-const AUTH_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
+// Keep browser sessions alive until explicit logout. Server side session state
+// remains authoritative and can still be ended by logout or an administrator.
+const AUTH_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const ROLES = ['super_admin', 'admin', 'audit_user', 'mobile_user'];
 const LEGACY_ROLE_MAP = {
   super_admin: 'super_admin',
@@ -86,8 +92,15 @@ function publicUser(user) {
   };
 }
 
-function signToken(user, sessionId, expiresIn = '12h') {
-  return jwt.sign({ ...publicUser(user), sid: sessionId }, JWT_SECRET, { expiresIn });
+function signToken(user, sessionId, expiresIn = '3650d') {
+  // JWT iat is normally rounded down to whole seconds. A password reset
+  // records passwordChangedAt with millisecond precision and sessionIsCurrent
+  // rejects tokens older than ceil(passwordChangedAt / 1000). If login occurs
+  // in the same second as the reset, a freshly issued token can therefore be
+  // rejected immediately. Round the new token's iat up so it is unambiguously
+  // issued after the password-change boundary; older tokens remain invalid.
+  const issuedAt = Math.ceil(Date.now() / 1000);
+  return jwt.sign({ ...publicUser(user), sid: sessionId, iat: issuedAt }, JWT_SECRET, { expiresIn });
 }
 
 function signMobileToken(user, sessionId) {
@@ -297,13 +310,18 @@ async function requireAuth(req, res, next) {
     }
     return accessControl.enforceRequestAccess(req, res, next);
   } catch (error) {
-    console.error('Auth database check failed', {
+    const databaseUnavailable = isDatabaseConnectionError(error);
+    console.error('Auth access check failed', {
       url: safeRequestUrl(req),
+      databaseUnavailable,
+      name: error.name,
       message: error.message
     });
-    return res.status(503).json({
+    return res.status(databaseUnavailable ? 503 : 500).json({
       success: false,
-      message: 'Database connection is temporarily unavailable. Please retry.'
+      message: databaseUnavailable
+        ? 'Database connection is temporarily unavailable. Please retry.'
+        : 'Access could not be verified right now. Please retry.'
     });
   }
 }
@@ -359,7 +377,10 @@ function matrixAccessError(user, req) {
   if (['/api/admin', '/api/admin-delete', '/api/users', '/api/system', '/api/backup', '/api/audit-backup', '/api/scan-audit', '/api/master-catalogue', '/api/bin-master'].includes(base)) return adminOnly;
   if (base === '/api/dealers') return adminOnly;
   if (base === '/api/audit' && !(method === 'GET' && path === '/active')) return adminOnly;
-  if (base === '/api/reconciliation' || base === '/api/dealer-stock') return adminOnly;
+  // Reconciliation endpoints are individually permission-gated by the
+  // access-control matrix. Keep the legacy Admin-only boundary only for
+  // dealer-stock mutations outside an explicit upload grant.
+  if (base === '/api/dealer-stock') return adminOnly;
   if (base === '/api/devices' || base === '/api/scanner-network' || base === '/api/settings') return adminOnly;
 
   if (base === '/api/master' || base === '/api/master-parts') {
@@ -371,9 +392,8 @@ function matrixAccessError(user, req) {
   if (base === '/api/reports') {
     if (user.permissions?.canViewReports === false) return 'Report access is disabled for this account.';
     const reportPath = path.replace(/\/$/, '');
-    const limitedReport = /^\/(?:bin-wise-stock|bin-wise|bin-stock|category-wise-variance-summary)(?:\/(?:email|export))?$/.test(reportPath);
-    if (!limitedReport) return 'This role can access bin-wise and category-wise reports only.';
-    if (write) return adminOnly;
+    // Per-report view/export permissions are enforced by AccessControlService.
+    if (write && role !== 'audit_user') return adminOnly;
     if (role === 'mobile_user' && ['excel', 'xlsx', 'csv', 'pdf'].includes(String(req.query?.format || '').toLowerCase())) {
       return 'Report export is not enabled for Mobile Users.';
     }
@@ -466,15 +486,27 @@ function dealerAccessIncludes(dealerAccess, dealerCode) {
 async function syncUserDealerMappings(userId, dealerAccess = []) {
   const normalized = normalizeDealerAccess(dealerAccess);
   if (!userId) return normalized;
-  await UserDealerMapping.updateMany({ userId }, { $set: { isActive: false } });
   const dealerCodes = normalized.filter((code) => code && code !== 'ALL');
-  if (dealerCodes.length) {
-    await Promise.all(dealerCodes.map((dealerCode) => UserDealerMapping.findOneAndUpdate(
-      { userId, dealerId: dealerCode, auditId: '' },
-      { userId, dealerId: dealerCode, auditId: '', isActive: true },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    )));
-  }
+  await withDatabaseTransaction(async () => {
+    const lockKey = `daksh-user-dealer-mappings:${String(userId)}`;
+    await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0)) IS NULL AS locked`;
+    const current = await UserDealerMapping.find({ userId, isActive: true }).select('dealerId').lean();
+    const currentCodes = new Set(current.map((row) => String(row.dealerId || '').trim().toUpperCase()));
+    const removeCodes = [...currentCodes].filter((code) => !dealerCodes.includes(code));
+    if (removeCodes.length) {
+      await UserDealerMapping.updateMany({ userId, isActive: true, dealerId: { $in: removeCodes } }, { $set: { isActive: false } });
+    }
+    // Upserts are deliberately sequential inside the per-user lock. Parallel
+    // writes to this JSON-backed table can conflict under PostgreSQL SERIALIZABLE.
+    for (const dealerCode of dealerCodes) {
+      if (currentCodes.has(dealerCode)) continue;
+      await UserDealerMapping.findOneAndUpdate(
+        { userId, dealerId: dealerCode, auditId: '' },
+        { userId, dealerId: dealerCode, auditId: '', isActive: true },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+    }
+  }, { isolationLevel: 'ReadCommitted' });
   return normalized;
 }
 
@@ -485,7 +517,8 @@ async function userDealerAccessCodes(user = {}) {
   const mappings = await UserDealerMapping.find({ userId, isActive: true }).select('dealerId').lean();
   const mappedAccess = normalizeDealerAccess(mappings.map((row) => row.dealerId));
   if (mappedAccess.length) return mappedAccess;
-  if (legacyAccess.length) await syncUserDealerMappings(userId, legacyAccess).catch(() => null);
+  // Reads are side-effect free. Legacy records continue to use their embedded
+  // access list until an administrator explicitly saves the mapping.
   return legacyAccess;
 }
 
@@ -686,29 +719,38 @@ async function compareAndUpgradeSecret(user, input, hashFields) {
   if (!value) return false;
 
   const fields = hashFields.filter(Boolean);
-  let matchedStored = '';
+  const canonicalField = fields[0];
+  const canonicalStored = canonicalField ? user[canonicalField] : '';
+  // Reset flows write the canonical hash first. Once it is a bcrypt hash, do
+  // not authenticate against a stale legacy alias and copy that old alias over
+  // the reset password after a successful login.
+  if (canonicalStored && isBcryptHash(canonicalStored)) {
+    return bcrypt.compare(value, canonicalStored);
+  }
 
-  for (const field of fields) {
+  const fallbackFields = canonicalStored ? fields.slice(1) : fields;
+  for (const field of fallbackFields) {
     const stored = user[field];
     if (!stored) continue;
     const matched = isBcryptHash(stored) ? await bcrypt.compare(value, stored) : stored === value;
-    if (matched) {
-      matchedStored = stored;
-      break;
-    }
+    if (!matched) continue;
+
+    const hash = isBcryptHash(stored) ? stored : await bcrypt.hash(value, 10);
+    fields.forEach((name) => { user[name] = hash; });
+    await user.save();
+    return true;
   }
 
-  if (!matchedStored) return false;
-
-  if (!isBcryptHash(matchedStored) || fields.some((field) => !user[field] || user[field] !== matchedStored)) {
-    const hash = isBcryptHash(matchedStored) ? matchedStored : await bcrypt.hash(value, 10);
+  if (canonicalStored && canonicalStored === value) {
+    const hash = await bcrypt.hash(value, 10);
     fields.forEach((field) => {
       user[field] = hash;
     });
     await user.save();
+    return true;
   }
 
-  return true;
+  return false;
 }
 
 function cleanPublicUser(user) {
@@ -1049,6 +1091,7 @@ router.post('/logout', async (req, res) => {
         await authSessions.browserCloseNotice(claims.id, claims.sid, req);
         return res.json({ success: true, noticeReceived: true });
       }
+      clearCache({ tags: [`dashboard-user:${String(claims.id || '')}`, `report-user:${String(claims.id || '')}`], clearInFlight: true });
       await authSessions.end(claims.id, claims.sid, req);
     }
     clearAuthCookie(res, req);
@@ -1135,9 +1178,12 @@ router.post('/register', async (req, res) => {
 
 async function requestPasswordReset(req, res) {
   try {
-    const identifier = req.body.identifier || req.body.usernameOrEmail || req.body.username || req.body.email || '';
-    const result = await passwordReset.requestReset(identifier, req);
-    return res.json({ success: true, message: result.message });
+    const result = await authenticationRecovery.start({
+      email: req.body.email || req.body.identifier || req.body.usernameOrEmail || '',
+      username: req.body.username || '',
+      purpose: req.body.purpose || 'password'
+    }, req);
+    return res.status(result.status || 200).json(result);
   } catch (error) {
     console.error('Password reset request failed:', error.message);
     return res.status(503).json({ success: false, message: 'Unable to process the password reset request at this time. Please try again.' });
@@ -1159,6 +1205,92 @@ router.post('/reset-password', async (req, res) => {
   } catch (error) {
     console.error('Password reset completion failed:', error.message);
     return res.status(503).json({ success: false, message: 'Unable to reset the password at this time. Please try again.' });
+  }
+});
+
+router.get('/recovery/questions', requireAuth, (_req, res) => {
+  return res.json({ success: true, questions: authenticationRecovery.QUESTIONS });
+});
+
+router.get('/recovery/security-question', requireAuth, async (req, res) => {
+  try {
+    const setting = String(req.user.role).toLowerCase() === 'super_admin'
+      ? await require('../models/RecoverySettings').findOne({ settingKey: 'shared' }).lean()
+      : await User.findById(req.user.id).lean();
+    return res.json({ success: true, configured: Boolean(setting?.questionKey && setting?.answerHash), questionKey: setting?.questionKey || '' });
+  } catch (_) {
+    return res.status(503).json({ success: false, message: 'Unable to load recovery settings right now.' });
+  }
+});
+
+router.put('/recovery/security-question', requireAuth, async (req, res) => {
+  try {
+    if (String(req.user.role).toLowerCase() !== 'super_admin') return res.status(403).json({ success: false, message: 'Only the Super Admin can manage the shared recovery question.' });
+    const result = await authenticationRecovery.setSecurityQuestion(req.user, req.body.questionKey, req.body.answer, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Security question update failed:', error.code || error.name || 'Unknown error');
+    return res.status(503).json({ success: false, message: 'Unable to save the recovery question right now. Please try again.' });
+  }
+});
+
+router.post('/recovery/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.start(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/username/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.startUsername(req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Username recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Username recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/password/start', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.startPassword(req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Password recovery start failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Password recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/verify-email', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.verifyEmail(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery email verification failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/verify-answer', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.verifyAnswer(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery answer verification failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Recovery is temporarily unavailable. Please try again.' });
+  }
+});
+
+router.post('/recovery/complete', async (req, res) => {
+  try {
+    const result = await authenticationRecovery.complete(req.body || {}, req);
+    return res.status(result.status || 200).json(result);
+  } catch (error) {
+    console.error('Recovery completion failed:', error.message);
+    return res.status(503).json({ success: false, message: 'Unable to reset the password right now. Please try again.' });
   }
 });
 
@@ -1297,6 +1429,7 @@ router.post('/users/:id/email', requireAuth, requireAdmin, async (req, res) => {
 });
 
 router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, res) => {
+  const perfStartedAt = Date.now();
   try {
     const password = String(req.body.password || '').trim();
     const pin = String(req.body.pin || '').trim();
@@ -1309,13 +1442,22 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
     await protectSuperAdminMutation(req.user, req.params.id, {});
+    const [passwordHash, pinHash] = await Promise.all([
+      password ? bcrypt.hash(password, 10) : Promise.resolve(null),
+      pin ? bcrypt.hash(pin, 10) : Promise.resolve(null)
+    ]);
     if (password) {
-      const passwordHash = await bcrypt.hash(password, 10);
       user.passwordHash = passwordHash;
       user.password = passwordHash;
+      user.passwordChangedAt = new Date();
+      user.activeSessionId = '';
+      user.activeSessionStartedAt = null;
+      user.activeSessionLastActivityAt = null;
+      user.activeSessionDeviceId = '';
+      user.activeSessionDeviceType = '';
+      user.activeSessionDealerCode = '';
     }
     if (pin) {
-      const pinHash = await bcrypt.hash(pin, 10);
       user.pinHash = pinHash;
       user.pin = pinHash;
     }
@@ -1325,13 +1467,22 @@ router.post('/users/:id/reset-password', requireAuth, requireAdmin, async (req, 
     user.resetExpiresAt = undefined;
     user.resetRequestedAt = undefined;
     await user.save();
+    if (password) {
+      await Promise.all([
+        PasswordResetToken.updateMany({ userId: String(user._id), appEnv: String(process.env.APP_ENV || 'production').trim().toLowerCase(), usedAt: null }, { $set: { usedAt: new Date() } }),
+        authSessions.audit('auth.password_reset.admin', user, req, { message: 'Administrator changed the account password.' })
+      ]);
+    }
+    if (password && process.env.AUTH_PERF_LOGS === 'true') console.info('[PASSWORD_UPDATE_PERF]', JSON.stringify({
+      durationMs: Date.now() - perfStartedAt, status: 'committed', method: 'administrator'
+    }));
     res.json({
       success: true,
       user: cleanPublicUser(user),
       message: password && pin ? 'Password and PIN reset by admin' : password ? 'Password reset by admin' : 'PIN reset by admin'
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1339,11 +1490,12 @@ router.post('/users/:id/send-reset', requireAuth, requireAdmin, async (req, res)
   try {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await protectSuperAdminMutation(req.user, req.params.id, {});
     const result = await passwordReset.requestReset(user.username, req, { admin: true });
     res.status(result.limited ? 429 : 200).json({ success: !result.limited && result.sent, message: result.message });
   } catch (error) {
     console.error('Admin password reset request failed:', error.message);
-    res.status(503).json({ success: false, message: passwordReset.MAIL_ERROR });
+    res.status(error.status || 503).json({ success: false, message: error.status ? error.message : passwordReset.MAIL_ERROR });
   }
 });
 

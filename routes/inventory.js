@@ -1,6 +1,6 @@
 const express = require('express');
 const ExcelJS = require('exceljs');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash } = require('crypto');
 const Inventory = require('../models/Inventory');
 const DealerStock = require('../models/DealerStock');
 const Bin = require('../models/Bin');
@@ -20,7 +20,7 @@ const auth = require('./auth');
 const scanModification = require('../services/ScanModificationService');
 const centralBins = require('../services/CentralBinService');
 const { requireScanModification, assertScanModificationAccess } = require('../utils/scanModificationAccess');
-const { stockMovementQuantity } = require('../utils/stockQuantity');
+const { stockMovementQuantity, stockAvailableQuantity, activeStockTransaction } = require('../utils/stockQuantity');
 const { loadPartStock } = require('../services/StockCalculationService');
 const { withDatabaseTransaction } = require('../services/prisma');
 const { normalizePartNumber } = require('../utils/normalize');
@@ -52,7 +52,7 @@ const {
   remainingQtyValue,
   upiCodeValue
 } = require('../utils/inventoryMovementState');
-const { applyCacheHeaders, getCachedResponse, invalidateCache } = require('../utils/safeCache');
+const { applyCacheHeaders, clearCache, getCachedResponse, invalidateCache } = require('../utils/safeCache');
 const {
   MASTER_PRICE_SOURCE,
   MISSING_PART_MASTER_PRICE_MESSAGE,
@@ -1077,6 +1077,57 @@ function dashboardAggregateSummary(rows = [], now = new Date()) {
   };
 }
 
+function dashboardSummaryForRows(rows = []) {
+  const uniqueRows = new Map();
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    const identity = dashboardScanIdentity(row);
+    const current = uniqueRows.get(identity);
+    if (!current || compareDashboardEvent(row, current) < 0) uniqueRows.set(identity, row);
+  });
+  const scans = Array.from(uniqueRows.values());
+  const parts = new Set();
+  let totalQuantity = 0;
+  let actualValueDlc = 0;
+  let actualValueMrp = 0;
+  let totalPhysicalQty = 0;
+  let fittedWorkshopQty = 0;
+  let totalDealerStockQty = 0;
+  scans.forEach((scan) => {
+    const part = masterPartNumber(scan);
+    if (part) parts.add(part);
+    const qty = Math.abs(dashboardNumber(scan, ['qty', 'quantity']));
+    const type = dashboardUpperValue(scan, ['scanType', 'type'], 'INWARD');
+    const signed = stockMovementQuantity({ ...scan, qty });
+    totalQuantity += qty;
+    if (['INWARD', 'OUTWARD', 'DAMAGE', 'FITTED', 'FITTED_RETURN'].includes(type)) totalPhysicalQty += signed;
+    if (type === 'FITTED') fittedWorkshopQty += qty;
+    totalDealerStockQty += signed;
+    const dlc = dashboardNumber(scan, ['finalDlcValue', 'dlcValue', 'actualStockValue', 'stockValue']);
+    const mrp = dashboardNumber(scan, ['actualMrpValue']);
+    actualValueDlc += dlc;
+    actualValueMrp += mrp;
+  });
+  return {
+    uniqueParts: parts.size,
+    scanRows: scans.length,
+    totalQuantity,
+    totalPhysicalQty,
+    totalFittedWorkshopQty: fittedWorkshopQty,
+    totalDealerStockQty,
+    totalActualStockValue: actualValueDlc,
+    totalPhysicalDlcValue: actualValueDlc,
+    totalActualMrpValue: actualValueMrp,
+    lastScanTime: dashboardEventAt(scans.reduce((latest, scan) => !latest || compareDashboardEvent(scan, latest) > 0 ? scan : latest, null) || {}),
+    lastScannedPart: dashboardUpperValue(scans.reduce((latest, scan) => !latest || compareDashboardEvent(scan, latest) > 0 ? scan : latest, null) || {}, ['normalizedPartNumber', 'partNumber', 'part']),
+    auditCount: scans.length,
+    duplicateCount: Math.max(0, (Array.isArray(rows) ? rows.length : 0) - scans.length),
+    pendingSync: scans.filter((scan) => !['SYNCED', 'ACCEPTED', 'COMPLETED'].includes(dashboardUpperValue(scan, ['syncStatus'], 'PENDING'))).length,
+    mismatchCount: 0,
+    totalMasterParts: 0,
+    totalDmsStockQty: 0
+  };
+}
+
 async function dashboardRecentRows(filter = {}, limit = 12) {
   const cappedLimit = Math.max(0, Math.min(Number(limit || 12) || 12, 100));
   const recentFilter = applyRecentScanMode({ ...filter }, 'real');
@@ -1089,7 +1140,49 @@ async function dashboardRecentRows(filter = {}, limit = 12) {
   return scans.map((record) => publicScanWithMaster(record, masterLookup));
 }
 
-async function dashboardDealerStockSummary(filter = {}) {
+function dashboardValuationRows(stockRows = [], scanRows = [], priceByPart = new Map(), dealerCode = '', auditId = '') {
+  const aggregatedRows = aggregateDealerStockRows(stockRows);
+  const physicalByPart = new Map();
+  const uniqueScans = new Map();
+  (Array.isArray(scanRows) ? scanRows : []).forEach((scan) => {
+    const identity = dashboardScanIdentity(scan);
+    const current = uniqueScans.get(identity);
+    if (!current || compareDashboardEvent(scan, current) < 0) uniqueScans.set(identity, scan);
+  });
+  uniqueScans.forEach((scan) => {
+    if (!activeStockTransaction(scan)) return;
+    const partNumber = masterPartNumber(scan);
+    if (!partNumber) return;
+    const current = physicalByPart.get(partNumber) || { quantity: 0, priceSource: scan };
+    current.quantity += stockAvailableQuantity(scan);
+    if (compareDashboardEvent(scan, current.priceSource) > 0) current.priceSource = scan;
+    physicalByPart.set(partNumber, current);
+  });
+  const stockByPart = new Map(aggregatedRows.map((row) => [
+    normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part), row
+  ]).filter(([partNumber]) => Boolean(partNumber)));
+  const partNumbers = Array.from(new Set([...stockByPart.keys(), ...physicalByPart.keys()]));
+  return partNumbers.map((partNumber) => {
+    const stockRow = stockByPart.get(partNumber) || null;
+    const physical = physicalByPart.get(partNumber) || { quantity: 0, priceSource: null };
+    const priceSource = stockRow || physical.priceSource || {};
+    const price = savedAuditPrice(priceSource, priceByPart.get(partNumber) || null);
+    return {
+      ...(stockRow || {}),
+      dealerCode,
+      auditId,
+      partNumber,
+      normalizedPartNumber: partNumber,
+      dmsStock: stockRow ? Number(stockRow.dmsStock ?? stockRow.systemQty ?? 0) : 0,
+      dlc: price?.dlc ?? null,
+      mrp: price?.mrp ?? null,
+      actualQuantity: physical.quantity,
+      uploadedStockPresent: Boolean(stockRow)
+    };
+  });
+}
+
+async function dashboardDealerStockSummary(filter = {}, scanRows = [], stockRows = null) {
   const dealerCode = normalizeDealerCode(filter && filter.dealerCode);
   const auditId = clean(filter && filter.auditId);
   if (!dealerCode || dealerCode === 'ALL' || !auditId) {
@@ -1101,29 +1194,16 @@ async function dashboardDealerStockSummary(filter = {}) {
     };
   }
 
-  const rows = await DealerStock.find({ dealerCode, auditId })
+  const rows = Array.isArray(stockRows) ? stockRows : await DealerStock.find({ dealerCode, auditId })
     .select('dealerCode auditId partNumber normalizedPartNumber partNo part dmsStock systemQty mrp dlp dlc currentCatalogueMRP currentCatalogueDLC')
     .lean();
-  if (!rows.length) {
-    return {
-      partLineCount: 0,
-      dmsStockQty: 0,
-      stockValue: 0,
-      missingPriceLineCount: 0
-    };
-  }
-
   const aggregatedRows = aggregateDealerStockRows(rows);
-  const partNumbers = Array.from(new Set(aggregatedRows
-    .map((row) => normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part))
-    .filter(Boolean)));
+  const partNumbers = Array.from(new Set([
+    ...aggregatedRows.map((row) => normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part)),
+    ...(Array.isArray(scanRows) ? scanRows.map(masterPartNumber) : [])
+  ].filter(Boolean)));
   const priceByPart = partNumbers.length ? await getPricesFromPartMaster(partNumbers, dealerCode) : new Map();
-
-  const pricedRows = aggregatedRows.map((row) => {
-    const partNumber = normalizePartNumber(row.normalizedPartNumber || row.partNumber || row.partNo || row.part);
-    const price = savedAuditPrice(row, priceByPart.get(partNumber) || null);
-    return { ...row, dlc: price?.dlc ?? null, mrp: price?.mrp ?? null, actualQuantity: 0, uploadedStockPresent: true };
-  });
+  const pricedRows = dashboardValuationRows(rows, scanRows, priceByPart, dealerCode, auditId);
   const valuationSummary = summarizeAuditValuation(pricedRows);
 
   return {
@@ -1137,7 +1217,7 @@ async function dashboardDealerStockSummary(filter = {}) {
   };
 }
 
-async function dashboardStats(filter, reportQuery = filter) {
+async function dashboardStats(filter) {
   const dashboardNow = new Date();
   const liveCutoff = new Date(dashboardNow.getTime() - 30 * 1000);
   const duplicateFilter = {};
@@ -1145,40 +1225,35 @@ async function dashboardStats(filter, reportQuery = filter) {
   if (filter && filter.auditId) duplicateFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) duplicateFilter.timestamp = filter.timestamp;
 
-  const mismatchText = {
-    $concat: [
-      {
-        $reduce: {
-          input: { $ifNull: ['$warnings', []] },
-          initialValue: '',
-          in: { $concat: ['$$value', ' ', { $toString: '$$this' }] }
-        }
-      },
-      ' ',
-      { $ifNull: ['$remarks', ''] }
-    ]
-  };
-
   const deviceScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
   const catalogueScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
   const failedFilter = { ...deviceScope };
   if (filter && filter.auditId) failedFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) failedFilter.timestamp = filter.timestamp;
 
-  const [reportData, dashboardSummary, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockSummary] = await Promise.all([
-    require('./report').buildReportData(reportQuery),
-    Inventory.find(applyTestScanMode({ ...(filter || {}) }, 'real'))
+  const dealerCode = normalizeDealerCode(filter && filter.dealerCode);
+  const auditId = clean(filter && filter.auditId);
+  const dealerStockQuery = dealerCode && dealerCode !== 'ALL' && auditId
+    ? DealerStock.find({ dealerCode, auditId })
+      .select('dealerCode auditId partNumber normalizedPartNumber partNo part dmsStock systemQty mrp dlp dlc currentCatalogueMRP currentCatalogueDLC')
       .lean()
-      .then((rows) => dashboardAggregateSummary(rows, dashboardNow)),
+    : Promise.resolve([]);
+  const [dashboardRows, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockRows] = await Promise.all([
+    Inventory.find(applyTestScanMode({ ...(filter || {}) }, 'real'))
+      .select('id _id dealerCode auditId partNumber normalizedPartNumber part qty quantity bin binLocation scanType type source scanSource entryMode entryChannel scanMode userId timestamp scanTime createdAt scanStatus status isDeleted deletedAt syncStatus finalInventoryValue finalDlcValue dlcValue actualStockValue stockValue actualMrpValue')
+      .lean()
+      .then((rows) => ({ rows, summary: dashboardAggregateSummary(rows, dashboardNow) })),
     Device.countDocuments({ ...deviceScope, status: 'online', lastSeen: { $gte: liveCutoff } }),
     Device.countDocuments(deviceScope),
     DuplicateScanLog.countDocuments(duplicateFilter),
     Inventory.countDocuments({ ...failedFilter, syncStatus: 'failed', isDeleted: { $ne: true }, deletedAt: null }),
     MasterCatalogue.countDocuments(catalogueScope),
-    dashboardDealerStockSummary(filter)
+    dealerStockQuery
   ]);
 
-  const summary = Array.isArray(reportData.summary) && reportData.summary.length ? reportData.summary[0] : {};
+  const dealerStockSummary = await dashboardDealerStockSummary(filter, dashboardRows.rows, dealerStockRows);
+  const summary = dashboardSummaryForRows(dashboardRows.rows);
+  const dashboardSummary = dashboardRows.summary;
   const lastScan = dashboardSummary.latestScan || {};
   const multipleBinPartCount = dashboardSummary.multipleBinPartCount;
   const todayCount = dashboardSummary.todayCount;
@@ -1234,8 +1309,9 @@ async function dashboardStats(filter, reportQuery = filter) {
       fitted: fittedCount,
       total: distributionTotal
     },
-    totalScannedValue: Number(summary.totalDealerStockValueDLC || summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
-    actualStockValueDLC: Number(summary.totalDealerStockValueDLC || summary.totalActualStockValue || summary.totalPhysicalDlcValue || 0),
+    totalScannedValue: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
+    physicalDlcIncomplete: dealerStockSummary.valuationSummary ? dealerStockSummary.valuationSummary.totalPhysicalDlcValue == null : true,
+    actualStockValueDLC: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
     systemStockValue,
     masterStockValue: systemStockValue,
     totalSystemValue: systemStockValue,
@@ -1244,8 +1320,8 @@ async function dashboardStats(filter, reportQuery = filter) {
     dealerStockDmsQty: Number(dealerStockSummary.dmsStockQty || summary.totalDmsStockQty || 0),
     dealerStockValue: Number(dealerStockSummary.stockValue || 0),
     dealerStockMissingPriceLines: Number(dealerStockSummary.missingPriceLineCount || 0),
-    valuationSummary: reportData.valuationSummary || dealerStockSummary.valuationSummary || null,
-    valuationComplete: (reportData.valuationSummary || dealerStockSummary.valuationSummary)?.valuationComplete !== false,
+    valuationSummary: dealerStockSummary.valuationSummary || null,
+    valuationComplete: dealerStockSummary.valuationSummary?.valuationComplete !== false,
     actualStockValueMRP: Number(summary.totalActualMrpValue || summary.totalPhysicalMrpValue || 0),
     valuationBasis: 'DLC',
     lastScanTime: summary.lastScanTime || lastScan.time || null,
@@ -4312,11 +4388,29 @@ async function verifyPartRequest(req, res) {
   }
 }
 
+function scanSaveTelemetry(req, res, next) {
+  req.scanRequestId = String(req.body?.scanRequestId || '').trim().slice(0, 80) || require('crypto').randomUUID();
+  req.scanRequestReceivedAt = performance.now();
+  res.setHeader('X-Scan-Request-Id', req.scanRequestId);
+  if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'request_received' }));
+  res.once('finish', () => {
+    if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'response_sent', durationMs: Math.round(performance.now() - req.scanRequestReceivedAt), statusCode: res.statusCode }));
+  });
+  next();
+}
+
+function scanSaveAuthenticated(req, res, next) {
+  if (process.env.SCAN_PERF_LOGS === 'true') console.info('[SCAN_SAVE_TIMING]', JSON.stringify({ scanRequestId: req.scanRequestId, stage: 'authentication_complete', durationMs: Math.round(performance.now() - req.scanRequestReceivedAt) }));
+  next();
+}
+
 async function processScanRequest(req, res) {
   const startedAt = performance.now();
   try {
+    const requestedBin = String(req.body?.binLocation ?? req.body?.bin ?? '').trim();
+    if (requestedBin.length > 8) return res.status(400).json({ success: false, message: 'Bin Location cannot exceed 8 characters.' });
     const { processScan } = require('../services/ScanProcessingService');
-    const result = await processScan(req.body || {}, { req });
+    const result = await processScan({ ...(req.body || {}), scanRequestId: req.scanRequestId }, { req });
     res.setHeader('Server-Timing', `scan;dur=${(performance.now() - startedAt).toFixed(1)}`);
     return res.status(result.httpStatus || (result.success ? 201 : 422)).json(result);
   } catch (error) {
@@ -4539,11 +4633,11 @@ router.post('/check-duplicate', auth.requireAuth, duplicateCheckHandler);
 router.post('/smart-bin-check', auth.requireAuth, smartBinCheckHandler);
 router.post('/audit-count', auth.requireAuth, recordAuditCount);
 
-router.post('/process', auth.requireAuth, processScanRequest);
-router.post('/process-scan', auth.requireAuth, processScanRequest);
-router.post('/scan', auth.requireAuth, processScanRequest);
-router.post('/manual', auth.requireAuth, processScanRequest);
-router.post('/', auth.requireAuth, processScanRequest);
+router.post('/process', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/process-scan', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/scan', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/manual', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
+router.post('/', scanSaveTelemetry, auth.requireAuth, scanSaveAuthenticated, processScanRequest);
 router.patch('/:scanId/details', auth.requireAuth, requireScanModification, updateScanDetails);
 router.delete('/:scanId', auth.requireAuth, requireScanModification, async (req, res) => {
   try {
@@ -5135,7 +5229,7 @@ async function setScanBin(req, res, { create = false } = {}) {
     const scanType = upper(req.body.scanType || req.body.type || 'INWARD');
     const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
       createForInward: create && scanType === 'INWARD',
-      reactivateForInward: scanType === 'INWARD'
+      reactivateForInward: create && scanType === 'INWARD'
     });
     return res.json({ success: true, valid: true, binLocation, created: result.created,
       reactivated: result.reactivated,
@@ -5150,6 +5244,51 @@ async function setScanBin(req, res, { create = false } = {}) {
 router.post('/set-bin', auth.requireAuth, (req, res) => setScanBin(req, res));
 router.post('/create-bin', auth.requireAuth, (req, res) => setScanBin(req, res, { create: true }));
 
+// Scanner confirmation is the explicit operator action that may create or
+// restore an INWARD bin. Keep mutations on POST and reuse the central,
+// dealer-locked bin service so concurrent scanners cannot create duplicates.
+async function resolveScanBin(req, res) {
+  try {
+    const dealerCode = normalizeDealerCode(req.body.dealerCode);
+    const binLocation = upper(req.body.binLocation);
+    if (!dealerCode || dealerCode === 'ALL' || !binLocation || binLocation.length > 100 || /[\r\n\t]/.test(binLocation)
+      || ['NULL', 'UNDEFINED'].includes(binLocation)) {
+      return res.status(400).json({ success: false, valid: false, message: 'Enter a valid bin location.' });
+    }
+    const scanType = upper(req.body.scanType || req.body.type || 'INWARD');
+    if (scanType !== 'INWARD') return setScanBin(req, res);
+
+    const bins = require('../services/DealerBinService');
+    const existing = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+    if (existing && existing.active !== false && !existing.isArchived) {
+      res.set('Cache-Control', 'private, no-store');
+      return res.json({ success: true, valid: true, binLocation, created: false, reactivated: false,
+        message: `Bin ${binLocation} Active – Ready for Scan` });
+    }
+    const needsMutation = !existing || existing.active === false || existing.isArchived;
+    if (needsMutation && String(req.user?.role || '').toLowerCase() !== 'super_admin') {
+      const access = require('../services/AccessControlService');
+      const policy = await access.loadPolicy();
+      const permissions = access.effectivePermissions(policy, req.user, 'function:scan-bin-create');
+      if (!permissions.create) return res.status(403).json({ success: false, valid: false,
+        code: 'BIN_CREATE_NOT_PERMITTED', message: 'Your account is not permitted to create or reactivate bins.' });
+    }
+    const result = await bins.ensureActiveDealerBin(dealerCode, binLocation, {
+      createForInward: true,
+      reactivateForInward: true
+    });
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, valid: true, binLocation,
+      created: Boolean(result.created), reactivated: Boolean(result.reactivated),
+      message: result.created ? `Bin ${binLocation} created and ready for inward scan`
+        : result.reactivated ? `Bin ${binLocation} restored and ready for inward scan`
+          : `Bin ${binLocation} active – ready for scan` });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, valid: false, code: error.code, message: error.message || 'Could not resolve bin location.' });
+  }
+}
+router.post('/resolve-bin', auth.requireAuth, resolveScanBin);
+
 router.get('/validate-bin', auth.requireAuth, async (req, res) => {
   try {
     const dealerCode = normalizeDealerCode(req.query.dealerCode);
@@ -5157,12 +5296,18 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
     if (!dealerCode || !binLocation) return res.status(400).json({ success: false, valid: false,
       binLocation, message: 'Enter a dealer and bin location.' });
     const scanType = upper(req.query.scanType || req.query.type || 'INWARD');
-    const result = await require('../services/DealerBinService').ensureActiveDealerBin(dealerCode, binLocation, {
-      reactivateForInward: scanType === 'INWARD'
-    });
+    // Read-only for compatibility. All scanner create/reactivate flows use
+    // POST /resolve-bin after explicit operator confirmation.
+    const Bin = require('../models/Bin');
+    const existing = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+    if (!existing) return res.status(422).json({ success: false, valid: false,
+      message: `Bin ${binLocation} does not exist for dealer ${dealerCode}. Tap Create Bin if permitted, or add it in Bin Master / Sequence Creation.` });
+    if (existing.active === false || existing.isArchived) return res.status(422).json({ success: false, valid: false,
+      message: `Bin ${binLocation} is inactive for dealer ${dealerCode}. Resolve it with an authorized INWARD scan or reactivate it in Bin Master.` });
+    res.set('Cache-Control', 'private, no-store');
     return res.json({ success: true, valid: true, binLocation,
-      created: false, reactivated: result.reactivated,
-      message: result.reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
+      created: false, reactivated: false,
+      message: reactivated ? `Bin ${binLocation} restored and ready for inward scan` : `Authorized bin ${binLocation} ready` });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, valid: false, message: error.message });
   }
@@ -5323,14 +5468,65 @@ router.get('/dashboard/product-group-summary/export', auth.requireAuth, async (r
   }
 });
 
+function dashboardCacheViewer(req = {}) {
+  const user = req.user || {};
+  const permissionScope = {
+    userId: clean(user.id || user._id || user.username || ''),
+    role: auth.normalizeRole(user.role, ''),
+    dealerAccess: Array.isArray(user.dealerAccess) ? user.dealerAccess.map(upper).sort() : [],
+    permissions: user.permissions || user.effectiveAccess || {}
+  };
+  return createHash('sha256').update(JSON.stringify(permissionScope)).digest('hex');
+}
+
+function dashboardCacheUserTag(req = {}) {
+  const user = req.user || {};
+  return `dashboard-user:${clean(user.id || user._id || user.username || 'unknown')}`;
+}
+
+function dashboardCacheQuery(req = {}, view = 'dashboard', resolved = {}) {
+  const filter = resolved.filter || {};
+  return {
+    ...req.query,
+    view,
+    dealerCode: filter.dealerCode || req.query?.dealerCode || '',
+    auditId: filter.auditId || req.query?.auditId || '',
+    range: resolved.range || req.query?.range || 'audit',
+    _viewer: dashboardCacheViewer(req)
+  };
+}
+
+router.post('/cache/clear', auth.requireAuth, async (req, res) => {
+  try {
+    const { filter } = await activeDashboardScope({ ...req.query, ...req.body });
+    const scope = {
+      dealerCode: filter.dealerCode === '__NO_DEALER_SELECTED__' ? '' : filter.dealerCode
+    };
+    clearCache({
+      namespaces: [
+        'dashboard', 'audit-dashboard', 'report-data', 'partwise-inventory-audit',
+        'category-wise-variance-summary', 'stock-summary', 'parts-inventory-refresh',
+        'report-download', 'reconciliation-report', 'movement-analysis-report',
+        'reconciliation-download', 'movement-analysis-download'
+      ],
+      scope,
+      clearInFlight: true
+    });
+    return res.json({ success: true, cleared: ['dashboard', 'reports'], scope });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
 router.get('/dashboard/product-group-summary', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'product-group-summary' }, async (normalizedQuery) => {
-      const { filter } = await activeDashboardScope(normalizedQuery);
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'product-group-summary', resolved), async (normalizedQuery) => {
+      const { filter } = resolved;
       const rows = await dashboardProductGroupSummary({ limit: 100, q: normalizedQuery.q || '', filter });
       const reconciliation = filter.dealerCode && filter.dealerCode !== '__NO_DEALER_SELECTED__' ? await require('./report').validateValuationReports(filter) : null;
       return { success: true, rows, reconciliation };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     return res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
   }
@@ -5384,18 +5580,13 @@ router.get('/dashboard/product-group-summary/details', auth.requireAuth, async (
 
 router.get('/dashboard', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'dashboard' }, async (normalizedQuery) => {
-      const { filter, reportQuery, range, activeAudit } = await activeDashboardScope(normalizedQuery);
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'dashboard', resolved), async () => {
+      const { filter, range, activeAudit } = resolved;
       const [stats, recent] = await Promise.all([
-      dashboardStats(filter, reportQuery),
+      dashboardStats(filter),
       dashboardRecentRows(filter, 20)
     ]);
-    const reconciliation = filter.dealerCode && filter.dealerCode !== '__NO_DEALER_SELECTED__' ? await require('./report').validateValuationReports(filter) : null;
-    if (reconciliation) {
-      stats.totalScannedValue = reconciliation.totals.dashboard;
-      stats.actualStockValueDLC = reconciliation.totals.dashboard;
-      stats.valuationBasis = 'DLC';
-    }
     stampDashboardScope(stats, filter);
     stats.dashboardRange = range || 'audit';
 
@@ -5406,10 +5597,10 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
       dealerCode: filter.dealerCode || '',
       auditId: filter.auditId || '',
       stats,
-      reconciliation,
+      reconciliation: null,
       recent
     };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
   }
@@ -5417,12 +5608,13 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
 
 router.get('/recent', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'recent' }, async (normalizedQuery) => {
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'recent', resolved), async (normalizedQuery) => {
       const limit = Math.min(Number(normalizedQuery.limit || 10), 100);
-      const { filter } = await activeDashboardScope(normalizedQuery);
+      const { filter } = resolved;
       const scans = await dashboardRecentRows(filter, limit);
       return { success: true, records: scans, scans };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -5430,16 +5622,17 @@ router.get('/recent', auth.requireAuth, async (req, res) => {
 
 router.get('/live', auth.requireAuth, async (req, res) => {
   try {
-    return await sendCachedJson(res, 'dashboard', { ...req.query, view: 'live' }, async (normalizedQuery) => {
+    const resolved = await activeDashboardScope(req.query);
+    return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'live', resolved), async (normalizedQuery) => {
       const limit = Math.min(Number(normalizedQuery.limit || 50), 200);
-      const { filter } = await activeDashboardScope(normalizedQuery);
+      const { filter } = resolved;
       const records = await Inventory.find(applyTestScanMode({ ...filter }, normalizedQuery.testScanMode || 'real'))
         .sort({ timestamp: -1, createdAt: -1 })
         .limit(limit)
         .lean();
       const masterLookup = await masterLookupForScans(records);
       return { success: true, records: records.map((record) => publicScanWithMaster(record, masterLookup)) };
-    });
+    }, { tags: [dashboardCacheUserTag(req)] });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -5724,6 +5917,7 @@ module.exports.normalizeDealerCode = normalizeDealerCode;
 module.exports.findMasterPart = findMasterPart;
 module.exports.numberValue = numberValue;
 module.exports.dashboardStats = dashboardStats;
+module.exports.dashboardValuationRows = dashboardValuationRows;
 module.exports.dashboardAggregateSummary = dashboardAggregateSummary;
 module.exports.dashboardRecentRows = dashboardRecentRows;
 module.exports.publicScan = publicScan;
@@ -5737,5 +5931,6 @@ module.exports.prepareFittedScan = prepareFittedScan;
 module.exports.availableInwardStock = availableInwardStock;
 module.exports.buildScanHistoryOutwardMovement = buildScanHistoryOutwardMovement;
 module.exports.verifyPartOnly = verifyPartOnly;
+module.exports.resolveScanBin = resolveScanBin;
 
 module.exports.scanInventorySummary = scanInventorySummary;

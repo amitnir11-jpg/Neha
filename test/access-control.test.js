@@ -50,8 +50,30 @@ test('new-part report has separate view, export, print and verification permissi
   }
 });
 
-test('audit pack access uses Reports permission before checking selected sheets', () => {
-  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/reports', path: '/download-complete-audit-pack', method: 'POST', query: {} }), { resourceId: 'tab:reports', action: 'view' });
+test('audit pack access requires its explicit export permission', () => {
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/reports', path: '/download-complete-audit-pack', method: 'POST', query: {} }), { resourceId: 'report:download-complete-audit-pack', action: 'export' });
+});
+
+test('audit report role baseline remains usable while explicit action grants restrict access', () => {
+  const user = { id: 'yash', role: 'audit_user' };
+  const key = 'report:bin-wise-stock';
+  assert.equal(control.effectivePermissions({}, user, key).view, true);
+  const policy = { roles: { audit_user: { [key]: { show: true, view: true, export: false, print: false } } } };
+  const permissions = control.effectivePermissions(policy, user, key);
+  assert.equal(permissions.view, true);
+  assert.equal(permissions.export, false);
+  assert.equal(permissions.print, false);
+});
+
+test('Audit Users can read scan history while scan writes keep separate grants', () => {
+  const user = { id: 'yash', role: 'audit_user' };
+  const permissions = control.effectivePermissions({}, user, 'function:scan-history');
+  assert.equal(permissions.show, true);
+  assert.equal(permissions.view, true);
+  assert.equal(permissions.delete, false);
+  assert.equal(permissions.export, false);
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/history', method: 'GET', query: {} }),
+    { resourceId: 'function:scan-history', action: 'view' });
 });
 
 test('bin label preview is read access and printing requires print access', () => {
@@ -125,6 +147,10 @@ test('mobile bin selection uses scan access while bin creation requires its own 
     { resourceId: 'function:scan-manual-entry', action: 'view' });
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/set-bin', method: 'POST', query: {} }),
     { resourceId: 'function:scan-barcode', action: 'view' });
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/resolve-bin', method: 'POST', query: {}, body: { source: 'scanner' } }),
+    { resourceId: 'function:scan-barcode', action: 'view' });
+  assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/resolve-bin', method: 'POST', query: {}, body: { source: 'manual' } }),
+    { resourceId: 'function:scan-manual-entry', action: 'view' });
   assert.deepEqual(control.requestRequirement({ baseUrl: '/api/scans', path: '/create-bin', method: 'POST', query: {} }),
     { resourceId: 'function:scan-bin-create', action: 'create' });
   assert.equal(control.effectivePermissions(policy, user, 'function:scan-barcode').view, true);

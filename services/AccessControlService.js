@@ -9,7 +9,7 @@ const fn = (key, name, parent, actions) => define(`function:${key}`, name, `tab:
 const NAVIGATION = [['dashboard','Dashboard'],['scan','Scan'],['reports','Reports'],['binTransfer','Bin Transfer'],['reconciliation','Reconciliation'],['quotations','Quotation Management'],['master','Master Data'],['validator','Validator'],['qr','QR / Barcode'],['devices','Device Control'],['syncCenter','Sync Report'],['archiveRestore','Archive & Restore Center'],['accessControl','Access Control']].map(([key,name]) => tab(key,name));
 // Discovered UI/API operations. Keys are deliberately stable even if labels change.
 const FUNCTION_SPEC = [
- ['scan-manual-entry','Manual Entry','scan',['show','view']],['scan-regular-part','Regular Part','scan',['show','view','create','edit']],['scan-local-part','Local Part','scan',['show','view','create','edit','delete','export','print']],['scan-excel-upload','Excel Stock Upload','scan',['show','view','import','approve','delete']],['scan-save-manual','Save Manual Scan','scan',['create']],['scan-barcode','Barcode / QR Scan','scan',['show','view','create']],['scan-bin-create','Create Bin from Scanner','scan',['create']],['scan-history','Recent Scan History','scan',['show','view','export','delete']],
+ ['scan-manual-entry','Manual Entry','scan',['show','view']],['scan-regular-part','Regular Part','scan',['show','view','create','edit','delete']],['scan-local-part','Local Part','scan',['show','view','create','edit','delete','export','print']],['scan-excel-upload','Excel Stock Upload','scan',['show','view','import','approve','delete']],['scan-save-manual','Save Manual Scan','scan',['create']],['scan-barcode','Barcode / QR Scan','scan',['show','view','create']],['scan-bin-create','Create Bin from Scanner','scan',['create']],['scan-history','Recent Scan History','scan',['show','view','export','delete']],
  ['bin-source','Source Bin','binTransfer',['show','view']],['bin-destination','Destination Bin','binTransfer',['show','view']],['bin-transfer-operation','Transfer','binTransfer',['show','view','create','approve']],['bin-transfer-history','Transfer History','binTransfer',['show','view','export','print']],['bin-label-print','Print Bin Label','binTransfer',['show','view','print','export']],['bin-master-sequence','Bin Master / Sequence','binTransfer',['show','view','create','edit','delete']],
  ['recon-manual-upload','Manual Upload','reconciliation',['show','view','create','edit']],['recon-excel-upload','Upload Dealer Stock (Excel/CSV)','reconciliation',['show','view','import']],['recon-wrong-part','Wrong Part','reconciliation',['show','view','edit','delete']],['recon-duplicate-part','Duplicate Part','reconciliation',['show','view','edit','delete']],['recon-approve','Approve Reconciliation','reconciliation',['approve']],['recon-final-summary','Final Summary','reconciliation',['show','view','export','print']],
  ['part-master','Part Master','master',['show','view','create','edit','delete']],['part-master-import','Part Master Import','master',['import']],['part-master-export','Complete Part Master Export','master',['export']],['part-master-price','Protected MRP / DLC Price Edit','master',['price']],['dealer-master','Dealer Master / Audit Setup','master',['show','view','create','edit','delete']],['user-management','User Login Approval','master',['show','view','create','edit','delete','approve']],['admin-delete-manager','Admin Delete Manager','master',['show','view','delete']],['scan-modification-history','Scan Modification History','master',['show','view']],['master-backup','Backup','master',['show','view','create','export']],['master-tools','Tools','master',['show','view','create']],
@@ -41,7 +41,16 @@ const AUDIT_FUNCTIONS = new Set([
 ]);
 function roleDefaultPermissions(resource, current) {
   if (!['audit_user', 'mobile_user'].includes(current)) return blank(resource);
-  if (OPERATOR_TABS.has(resource.id)) return permitted(resource, ['show', 'view']);
+  if (resource.id === 'tab:reports') return permitted(resource, ['show', 'view']);
+  // Keep backward-compatible role baseline for existing audit accounts;
+  // explicit role/user false grants still override it per action below.
+  // Reports are available only when explicitly granted in the role or user
+  // policy. An Audit User role grant therefore acts as a report allowlist.
+  if (resource.kind === 'report') return current === 'audit_user' ? blank(resource) : permitted(resource, ['show', 'view']);
+  if (resource.kind === 'module') return OPERATOR_TABS.has(resource.id) ? permitted(resource, ['show', 'view']) : blank(resource);
+  if (resource.id === 'function:scan-bin-create' && current === 'mobile_user') return blank(resource);
+  if (current === 'audit_user' && resource.id === 'function:scan-history') return permitted(resource, ['show', 'view']);
+  if (OPERATOR_TABS.has(resource.id) && resource.id !== 'tab:reports') return permitted(resource, ['show', 'view']);
   if (AUDIT_FUNCTIONS.has(resource.id)) {
     const actions = ['show', 'view'];
     if (resource.id === 'function:scan-regular-part' || resource.id === 'function:scan-local-part') actions.push('create', 'edit');
@@ -49,7 +58,6 @@ function roleDefaultPermissions(resource, current) {
     if (resource.id === 'function:bin-label-print') actions.push('print');
     return permitted(resource, actions);
   }
-  if (resource.kind === 'report') return permitted(resource, current === 'audit_user' ? ['show', 'view', 'export', 'print'] : ['show', 'view']);
   return blank(resource);
 }
 function normalizePolicy(policy) { const value = policy && typeof policy === 'object' ? policy : {}; return { version: 2, roles: value.roles && typeof value.roles === 'object' ? value.roles : {}, users: value.users && typeof value.users === 'object' ? value.users : {} }; }
@@ -58,7 +66,17 @@ function normalizedOverride(input = {}) { return Object.fromEntries(ACTIONS.map(
 function effectivePermissions(policy, user, resourceId) {
  const resource = resourceById(resourceId); if (!resource) return blank({}); if (role(user?.role) === 'super_admin') return Object.fromEntries(ACTIONS.map(action => [action,true]));
  const canonicalId = LEGACY_RESOURCE_IDS[resourceId] || resourceId;
- const current = role(user?.role), result = roleDefaultPermissions(resource, current), overrides = [policy?.roles?.[current]?.[canonicalId] || policy?.roles?.[current]?.[resourceId],policy?.users?.[String(user?.id || user?._id || '')]?.[canonicalId] || policy?.users?.[String(user?.id || user?._id || '')]?.[resourceId]];
+ const current = role(user?.role), result = roleDefaultPermissions(resource, current);
+ const rolePolicy = policy?.roles?.[current] || {};
+ const roleOverride = rolePolicy[canonicalId] || rolePolicy[resourceId] || {};
+ const userPolicy = policy?.users?.[String(user?.id || user?._id || '')] || {};
+ const userOverride = userPolicy[canonicalId] || userPolicy[resourceId] || {};
+ const roleHasReportPolicy = Object.keys(rolePolicy).some(key => key.startsWith('report:'));
+ const userHasReportPolicy = Object.keys(userPolicy).some(key => key.startsWith('report:'));
+ const reportAllowlist = resource.kind === 'report' && (roleHasReportPolicy || userHasReportPolicy);
+ // Admin, Audit User, and Mobile User report access is configured through
+ // the Report Permissions matrix. Do not expose every report by role default.
+ if (resource.kind === 'report' && ['admin', 'audit_user', 'mobile_user'].includes(current)) Object.assign(result, blank(resource));
  // Admin may find parts by default. Changes require an explicit grant.
  if (current === 'admin' && canonicalId === 'function:part-master') Object.assign(result, permitted(resource, ['show','view']));
  if (current === 'admin' && canonicalId === 'function:scan-history') Object.assign(result, permitted(resource, ['show','view']));
@@ -66,7 +84,21 @@ function effectivePermissions(policy, user, resourceId) {
  // Existing Admin accounts operate the Bin Transfer workspace. Keep its
  // established controls usable when no explicit role/user override exists.
  if (current === 'admin' && resource.parentId === 'tab:binTransfer') Object.assign(result, permitted(resource, resource.actions));
- overrides.filter(Boolean).forEach(override => resource.actions.forEach(action => { if (typeof override[action] === 'boolean') result[action] = override[action]; }));
+ // Explicit role actions govern every user tagged with that role. Individual
+ // overrides apply only where the role leaves an action unspecified.
+ resource.actions.forEach(action => {
+   const roleReportOverride = resource.kind === 'report' && resource.id === 'report:invalid-scan-report'
+     ? (rolePolicy['report:wrong-not-found-master'] || {})[action]
+     : undefined;
+   const userReportOverride = resource.kind === 'report' && resource.id === 'report:invalid-scan-report'
+     ? (userPolicy['report:wrong-not-found-master'] || {})[action]
+     : undefined;
+   if (typeof roleOverride[action] === 'boolean') result[action] = roleOverride[action];
+   else if (typeof roleReportOverride === 'boolean') result[action] = roleReportOverride;
+   else if (typeof userOverride[action] === 'boolean' && !(resource.kind === 'report' && roleHasReportPolicy)) result[action] = userOverride[action];
+   else if (typeof userReportOverride === 'boolean' && !(resource.kind === 'report' && roleHasReportPolicy)) result[action] = userReportOverride;
+   if (resource.kind === 'report' && reportAllowlist && !Object.hasOwn(roleOverride, action) && !Object.hasOwn(userOverride, action) && !Object.hasOwn(rolePolicy['report:wrong-not-found-master'] || {}, action) && !Object.hasOwn(userPolicy['report:wrong-not-found-master'] || {}, action)) result[action] = false;
+ });
  // Import is the grant for the whole dealer-stock upload workflow, including
  // opening its panel, downloading its template and reviewing uploaded stock.
  if (canonicalId === 'function:recon-excel-upload' && result.import) { result.show = true; result.view = true; }
@@ -78,7 +110,7 @@ const methodAction = method => method === 'GET' ? 'view' : method === 'DELETE' ?
 const requirement = (key,action) => ({ resourceId: `function:${key}`,action });
 function requestRequirement(req) {
  const base=String(req.baseUrl||'').toLowerCase(), path=String(req.path||'').toLowerCase(), method=String(req.method||'GET').toUpperCase(), format=String(req.query?.format||'').toLowerCase();
- if (base === '/api/reports') { const raw=path.replace(/^\//,'').split('/')[0]; if (raw === 'download-complete-audit-pack') return {resourceId:'tab:reports',action:'view'}; const key=({'bin-wise':'bin-wise-stock','bin-stock':'bin-wise-stock','wrong-not-found-master':'invalid-scan-report','duplicate-scans':'scan-register','valid-scans':'scan-register','device-wise':'scan-register'})[raw]||raw; return {resourceId:`report:${key}`,action:raw === 'new-part-identification' && method === 'POST' ? 'approve' : format?(format==='pdf'?'print':'export'):'view'}; }
+ if (base === '/api/reports') { const raw=path.replace(/^\//,'').split('/')[0]; if (raw === 'download-complete-audit-pack') return {resourceId:'report:download-complete-audit-pack',action:'export'}; const key=({'bin-wise':'bin-wise-stock','bin-stock':'bin-wise-stock','wrong-not-found-master':'invalid-scan-report','duplicate-scans':'scan-register','valid-scans':'scan-register','device-wise':'scan-register'})[raw]||raw; return {resourceId:`report:${key}`,action:raw === 'new-part-identification' && method === 'POST' ? 'approve' : format?(format==='pdf'?'print':'export'):'view'}; }
  if (base === '/api/local-parts') return requirement('scan-local-part',methodAction(method));
  if (base === '/api/excel-stock-upload') return requirement('scan-excel-upload',method==='GET'?'view':method==='DELETE'?'delete':/approve|save|commit/.test(path)?'approve':'import');
  if (['/api/master','/api/master-parts','/api/master-catalogue'].includes(base)) return requirement(/export|download/.test(path)?'part-master-export':/price|mrp|dlc/.test(path)?'part-master-price':/upload|import/.test(path)?'part-master-import':'part-master',/export|download/.test(path)?'export':/price|mrp|dlc/.test(path)?'price':/upload|import/.test(path)?'import':methodAction(method));
@@ -87,7 +119,7 @@ function requestRequirement(req) {
     String(req.body?.captureMode || '').toUpperCase() === 'SNAPSHOT' ? 'scan-save-manual' : 'scan-barcode',
     'create'
    );
-   if (base === '/api/scans' && ['/validate-bin','/set-bin'].includes(path)) {
+   if (base === '/api/scans' && ['/validate-bin','/set-bin','/resolve-bin'].includes(path)) {
     const source = req.query?.source || req.body?.source;
     return requirement(source === 'manual' ? 'scan-manual-entry' : 'scan-barcode', 'view');
    }
@@ -98,6 +130,9 @@ function requestRequirement(req) {
   if (/^\/labels\/logs(?:\/|$)/.test(path)) return requirement('bin-label-print',format?'export':'view');
   if (/^\/labels\/log(?:\/|$)/.test(path)) return requirement('bin-label-print','print');
   if (/^\/labels\/preview(?:\/|$)/.test(path)||/^\/(?:label-parts|source-bins)(?:\/|$)/.test(path)) return requirement('bin-label-print','view');
+  if (method === 'GET' && /^\/(?:bins|source-bins|destination-bins|to-bins)(?:\/|$)/.test(path)) return requirement('bin-source','view');
+  if (method === 'GET' && /^\/parts(?:\/|$)/.test(path)) return requirement('bin-transfer-operation','view');
+  if (method === 'GET' && /^\/history(?:\/|$)/.test(path)) return requirement('bin-transfer-history','view');
   return requirement(/history/.test(path)?'bin-transfer-history':/label/.test(path)?'bin-label-print':'bin-transfer-operation',/export/.test(path)?'export':/print/.test(path)?'print':methodAction(method));
  }
  if (base === '/api/reconciliation'||base === '/api/dealer-stock') {
@@ -113,5 +148,5 @@ function requestRequirement(req) {
  if (base === '/api/qr') return requirement('qr-barcode-operation',methodAction(method)); return null;
 }
 async function logAccess(req, item, success, reason='') { try { await ScanAuditLog.create({action:success?'ACCESS_ALLOWED':'ACCESS_DENIED',reason:reason||item.action,remarks:item.resourceId,dealerCode:req.activeDealerId||'',auditId:req.authorizedAuditId||'',performedByUserId:req.user?.id||'',performedByUsername:req.user?.username||'',performedByName:req.user?.name||'',performedByRole:req.user?.role||'',ipAddress:req.ip||'',userAgent:req.get?.('user-agent')||'',timestamp:new Date()}); } catch (_) {} }
-async function enforceRequestAccess(req,res,next) { if (String(req.baseUrl||'') === '/api/access-control') return next(); const item=requestRequirement(req); if (!item||role(req.user?.role)==='super_admin') return next(); const resource=resourceById(item.resourceId), policy=await loadPolicy(), moduleAccess=resource?.parentId ? effectivePermissions(policy,req.user,resource.parentId) : null; if (!resource||!resource.actions.includes(item.action)||!effectivePermissions(policy,req.user,item.resourceId)[item.action]||(moduleAccess && (!moduleAccess.show||!moduleAccess.view))) { await logAccess(req,item,false,`Permission denied by Access Control: ${req.method} ${req.path}`); return res.status(403).json({success:false,code:'ACCESS_CONTROL_DENIED',message:'This action is not permitted for your account.'}); } return next(); }
+async function enforceRequestAccess(req,res,next) { if (String(req.baseUrl||'') === '/api/access-control') return next(); const item=requestRequirement(req); if (!item||role(req.user?.role)==='super_admin') return next(); const resource=resourceById(item.resourceId), policy=await loadPolicy(), moduleAccess=resource?.parentId ? effectivePermissions(policy,req.user,resource.parentId) : null; const auditReportWorkspace = role(req.user?.role)==='audit_user' && String(req.baseUrl||'').toLowerCase()==='/api/reports'; if (!resource||!resource.actions.includes(item.action)||!effectivePermissions(policy,req.user,item.resourceId)[item.action]||(moduleAccess && !auditReportWorkspace && (!moduleAccess.show||!moduleAccess.view))) { await logAccess(req,item,false,`Permission denied by Access Control: ${req.method} ${req.path}`); return res.status(403).json({success:false,code:'ACCESS_CONTROL_DENIED',message:'This action is not permitted for your account.'}); } return next(); }
 module.exports={POLICY_KEY,ACTIONS,NAVIGATION,FUNCTIONS,REPORTS,RESOURCES,loadPolicy,normalizePolicy,normalizedOverride,effectivePermissions,effectiveAccess,requestRequirement,enforceRequestAccess,logAccess};

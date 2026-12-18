@@ -15,6 +15,27 @@ const MIRROR_FIELDS = [
   'approvedByUserId',
   'approvedByUsername',
   'approvedAt',
+  'tokenHash',
+  'usedAt',
+  'userAgent',
+  'requestIp',
+  'appEnv',
+  'adminTriggered',
+  'challengeHash',
+  'settingKey',
+  'answerHash',
+  'purpose',
+  'username',
+  'codeHash',
+  'codeExpiresAt',
+  'attemptCount',
+  'lockedUntil',
+  'expiresAt',
+  'emailVerifiedAt',
+  'questionKey',
+  'grantHash',
+  'grantExpiresAt',
+  'verifiedUserIds',
   'action',
   'partNumber',
   'normalizedPartNumber',
@@ -131,6 +152,12 @@ const DATE_FIELDS = new Set([
   'auditClosedDate',
   'approvedAt',
   'resetExpiresAt',
+  'usedAt',
+  'expiresAt',
+  'lockedUntil',
+  'codeExpiresAt',
+  'emailVerifiedAt',
+  'grantExpiresAt',
   'resetRequestedAt',
   'printedAt',
   'transferredAt',
@@ -235,10 +262,14 @@ function buildRow(data, id, mirrorFields, mirrorFieldTypes = new Map()) {
   clean.updatedAt = updatedAt.toISOString();
   const row = {
     id,
-    data: clean,
-    createdAt,
-    updatedAt
+    data: clean
   };
+  // Generic documents are stored in `data`, but only expose timestamps that
+  // exist in the model's Prisma schema as top-level columns. RecoverySettings
+  // has updatedAt without createdAt; including an undeclared createdAt in its
+  // upsert makes the shared recovery question impossible to save.
+  if (!mirrorFieldTypes?.size || mirrorFieldTypes.has('createdAt')) row.createdAt = createdAt;
+  if (!mirrorFieldTypes?.size || mirrorFieldTypes.has('updatedAt')) row.updatedAt = updatedAt;
   fields.forEach((field) => {
     row[field] = valueForMirror(clean, field, mirrorFieldTypes.get(field));
   });
@@ -1042,6 +1073,25 @@ function createModel(config) {
     }
 
     static async __findRows(filter = {}, options = {}) {
+      // Bin validation runs for each selected location. Use the normalized
+      // dealer/code index and return only the status fields needed by callers.
+      const binKeyFields = Object.keys(filter || {}).filter((field) => field !== 'active');
+      if (config.name === 'Bin'
+        && typeof filter.dealerCode === 'string'
+        && typeof filter.binCode === 'string'
+        && binKeyFields.length === 2
+        && (!Object.prototype.hasOwnProperty.call(filter, 'active')
+          || (isPlainObject(filter.active) && filter.active.$ne === false))) {
+        const limit = options.single ? Prisma.sql` LIMIT 1` : Prisma.empty;
+        const records = await getPrismaClient().$queryRaw(Prisma.sql`
+          SELECT id, "dealerCode", data, "createdAt", "updatedAt" FROM ${Prisma.raw(quoteIdent(tableName))}
+          WHERE upper(btrim("dealerCode")) = upper(btrim(${filter.dealerCode}))
+            AND upper(btrim("data"->>'binCode')) = upper(btrim(${filter.binCode}))
+            ${Object.prototype.hasOwnProperty.call(filter, 'active') ? Prisma.sql`AND COALESCE("data"->>'active', 'true') <> 'false'` : Prisma.empty}
+          ${limit}
+        `);
+        return records.map((record) => publicRow(record, resolvedMirrorFields));
+      }
       const where = predicateSql(filter, resolvedMirrorFields);
       const limit = Number(options.limit || 0);
       const skip = Number(options.skip || 0);

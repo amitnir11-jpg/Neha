@@ -69,6 +69,18 @@ function applyResolvedDatabaseUrl(env = process.env) {
   return resolved;
 }
 
+function configurePrismaPool(url, env = process.env) {
+  if (!url) return '';
+  const target = new URL(url);
+  // Prisma 6 otherwise sizes this pool from CPU count, which can exceed the
+  // small connection budget on Railway when the service has several replicas.
+  const requested = Number(env.DAKSH_DATABASE_CONNECTION_LIMIT || 5);
+  const connectionLimit = Number.isInteger(requested) && requested > 0 ? requested : 5;
+  if (!target.searchParams.has('connection_limit')) target.searchParams.set('connection_limit', String(connectionLimit));
+  if (!target.searchParams.has('connect_timeout')) target.searchParams.set('connect_timeout', '5');
+  return target.toString();
+}
+
 function maskDatabaseUrl(url = '') {
   return clean(url).replace(/\/\/([^:@/?#]+):([^@/?#]+)@/, '//***:***@');
 }
@@ -79,6 +91,7 @@ module.exports = {
   acceptedDatabaseEnvVars,
   applyResolvedDatabaseUrl,
   buildDatabaseUrlFromPgVars,
+  configurePrismaPool,
   maskDatabaseUrl,
   resolveDatabaseUrl
 };

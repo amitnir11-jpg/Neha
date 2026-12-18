@@ -5,6 +5,7 @@ const path = require('path');
 const { jsPDF } = require('jspdf');
 const autoTableModule = require('jspdf-autotable');
 const nodemailer = require('nodemailer');
+const { performance } = require('perf_hooks');
 const reportModule = require('./report');
 const reconciliationRoute = require('./reconciliation');
 const localPartsRoute = require('./localParts');
@@ -57,6 +58,8 @@ const categoryResolver = require('../utils/categoryResolver');
 const DuplicateScanLog = require('../models/DuplicateScanLog');
 const VerificationLog = require('../models/VerificationLog');
 const { formatDateLikeFields, formatIstDateTime, parseIstFilterDate } = require('../utils/time');
+const { isDatabaseConnectionError, DATABASE_UNAVAILABLE_MESSAGE } = require('../utils/databaseErrors');
+const { markDatabaseUnavailable } = require('../services/prisma');
 const { scanValueRow } = require('../utils/inventoryValueEngine');
 const { normalizePartNumber } = require('../utils/normalize');
 const { buildMultipleBinLocationAlertRows } = require('../utils/smartBinSuggestion');
@@ -75,6 +78,11 @@ const DAKSH_REPORT_LOGO_BUFFER = fs.readFileSync(DAKSH_REPORT_LOGO_PNG);
 const workbookLogoIds = new WeakMap();
 
 function reportErrorStatus(error) {
+  if (isDatabaseConnectionError(error)) {
+    markDatabaseUnavailable(error);
+    console.error('Report database query failed:', error.message);
+    return 503;
+  }
   const status = Number(error && (error.statusCode || error.status));
   return Number.isFinite(status) && status >= 400 ? status : 500;
 }
@@ -3547,6 +3555,7 @@ function buildPdfBuffer(title, rows, type, query = {}) {
 }
 
 async function handleReport(req, res, type, title) {
+  const perfStart = performance.now();
   try {
     const query = { ...req.query };
     if (type === 'scan-register' && /\/valid-scans$/i.test(req.path)) query.scanStatus = 'Accepted';
@@ -3556,6 +3565,9 @@ async function handleReport(req, res, type, title) {
       const report = await multipleBinLocationAlertRows(query);
       if (!report) return requireDealerSelection(res);
       const rows = report.rows || [];
+      if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
+        type, durationMs: Math.round(performance.now() - perfStart), rowCount: rows.length, reconciliation: false
+      }));
       if (query.format === 'excel') return sendExcel(res, report.title, rows, type, query);
       if (query.format === 'pdf') return sendPdf(res, report.title, rows, type, query);
       const paged = pageRows(rows, query);
@@ -3572,7 +3584,6 @@ async function handleReport(req, res, type, title) {
         message: report.message || (rows.length ? '' : 'No multiple bin location alerts found for selected filter')
       });
     }
-    const reconciliation = await reportModule.validateValuationReports(query);
     if (type === 'scan-register') {
       const rows = await scanRegisterRows(query);
       const statuses = rows.map((row) => normalizeRegisterStatus(row.scanStatus || row.syncStatus || row.reason));
@@ -3586,6 +3597,10 @@ async function handleReport(req, res, type, title) {
       totals.unknownUniqueParts = new Set(rejectedRows.map((row) => normalizePartNumber(row.partNumber)).filter(Boolean)).size;
       totals.rejectedCount = rejectedRows.length;
       totals.failedCount = failedCount;
+      if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
+        type, durationMs: Math.round(performance.now() - perfStart), rowCount: rows.length,
+        cache: 'builder-managed', reconciliation: false
+      }));
       if (query.format === 'excel') return sendExcel(res, title, rows, type, query);
       if (query.format === 'pdf') return sendPdf(res, title, rows, type, query);
       const paged = pageRows(rows, query);
@@ -3594,7 +3609,7 @@ async function handleReport(req, res, type, title) {
         type,
         title,
         summary: { ...totals, totalRows: rows.length, visibleRows: rows.length, pageRows: paged.rows.length },
-        reconciliation,
+        reconciliation: null,
         columns: columnsForReport(type, paged.rows.length ? paged.rows : rows).map(({ header, key }) => ({ header, key })),
         rows: paged.rows,
         totalRows: rows.length,
@@ -3602,6 +3617,7 @@ async function handleReport(req, res, type, title) {
         message: rows.length ? '' : 'No scan register data found for selected filter'
       });
     }
+    const reconciliation = await reportModule.validateValuationReports(query);
     const rowOriented = ['valid-scans', 'raw-upi'].includes(type);
     const data = await reportModule.buildReportData(rowOriented ? { ...query, ...rowReportScanWindow(query) } : query);
     if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
@@ -3615,6 +3631,9 @@ async function handleReport(req, res, type, title) {
     }
     const rows = selectRows(data, type);
     const totals = reportTotals(data.scans || [], { visibleRows: rows.length });
+    if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
+      type, durationMs: Math.round(performance.now() - perfStart), rowCount: rows.length, reconciliation: true
+    }));
     if (query.format === 'excel') return sendExcel(res, title, rows, type, query);
     if (query.format === 'pdf') return sendPdf(res, title, rows, type, query);
     const paged = pageRows(rows, query);
@@ -3631,7 +3650,14 @@ async function handleReport(req, res, type, title) {
       message: rows.length ? '' : 'No report data found for selected filter'
     });
   } catch (error) {
-    return res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    const status = reportErrorStatus(error);
+    if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
+      type, durationMs: Math.round(performance.now() - perfStart), status,
+      errorCode: error.code || ''
+    }));
+    return res.status(status).json({ success: false,
+      message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message,
+      reconciliation: error.reconciliation });
   }
 }
 
@@ -3725,7 +3751,7 @@ async function emailReport(req, res, type, title) {
 
     return res.json({ success: true, message: 'Report email sent' });
   } catch (error) {
-    return res.status(error.statusCode || 500).json({ success: false, message: error.message, reconciliation: error.reconciliation });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message, reconciliation: error.reconciliation });
   }
 }
 
@@ -3775,7 +3801,7 @@ async function handleInvalidScanReport(req, res) {
       message: rows.length ? '' : 'No invalid scans found for selected filter'
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(reportErrorStatus(error)).json({ success: false, message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message });
   }
 }
 
@@ -3870,7 +3896,7 @@ router.get('/historical-audit-data', auth.requireAuth, async (req, res) => {
     return res.json({ success: true, title, type: 'historical-audit-data', columns: HISTORICAL_AUDIT_COLUMNS,
       rows, totalRows: rows.length, summary: data.summary,
       message: 'Historical inward values use saved transaction DLC. Current physical stock reflects recorded movements.' });
-  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message }); }
 });
 router.get('/new-part-identification', auth.requireAuth, async (req, res) => {
   try {
@@ -3898,7 +3924,7 @@ router.get('/new-part-identification', auth.requireAuth, async (req, res) => {
       columns: NEW_PART_IDENTIFICATION_COLUMNS.concat([{ header: 'Entry History', key: 'history' }, { header: 'Verify', key: 'verificationAction' }]),
       rows: report.rows.slice((page - 1) * limit, page * limit), totalRows: report.rows.length,
       message: report.rows.length ? '' : 'No potential new parts found. If no dealer stock is uploaded, parts remain Not Yet Checked.' });
-  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message }); }
 });
 router.post('/new-part-identification/verify', auth.requireAuth, async (req, res) => {
   try {
@@ -3918,7 +3944,7 @@ router.post('/new-part-identification/verify', auth.requireAuth, async (req, res
       oldData: { verificationStatus: target.verificationStatus, reconciliationStatus: target.reconciliationStatus },
       newData: { verificationStatus: decision, auditId: target.auditId }, timestamp: new Date() });
     return res.json({ success: true, message: 'Verification decision recorded.', status: decision });
-  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: error.message }); }
+  } catch (error) { return res.status(reportErrorStatus(error)).json({ success: false, message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message }); }
 });
 router.get('/wrong-not-found-master', auth.requireAuth, handleInvalidScanReport);
 router.get('/local-parts', auth.requireAuth, localPartsRoute.reportHandler);

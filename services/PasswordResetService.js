@@ -138,7 +138,7 @@ async function requestReset(identifier, req, { admin = false } = {}) {
       await PasswordResetToken.updateMany({ userId: user._id, appEnv: appEnv(), usedAt: null }, { usedAt: new Date() });
       await PasswordResetToken.create({
         userId: user._id, tokenHash, expiresAt, usedAt: null, createdAt: new Date(), requestIp: ipOf(req),
-        userAgent: String(req.headers['user-agent'] || '').slice(0, 500), appEnv: appEnv()
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 500), appEnv: appEnv(), adminTriggered: admin === true
       });
     });
   } catch (error) {
@@ -164,7 +164,7 @@ async function completeReset(token, password, req) {
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const now = new Date();
   const candidate = await PasswordResetToken.findOne({ tokenHash, appEnv: appEnv(), usedAt: null, expiresAt: { $gt: now } }).lean();
-  if (!candidate) {
+  if (!candidate || candidate.adminTriggered !== true) {
     await recordAudit('PASSWORD_RESET_TOKEN_REJECTED', null, req, 'INVALID_OR_EXPIRED');
     return { ok: false, status: 400, message: INVALID_RESPONSE };
   }
@@ -187,7 +187,11 @@ async function completeReset(token, password, req) {
       const consumedAt = new Date();
       const consumed = await PasswordResetToken.updateOne({ _id: reset._id, usedAt: null, expiresAt: { $gt: consumedAt } }, { usedAt: consumedAt });
       if (!consumed || consumed.matchedCount !== 1) return null;
-      await User.findByIdAndUpdate(target._id, { passwordHash: hash, password: hash, forcePasswordChange: false, passwordChangedAt: consumedAt });
+      await User.findByIdAndUpdate(target._id, {
+        passwordHash: hash, password: hash, forcePasswordChange: false, passwordChangedAt: consumedAt,
+        activeSessionId: '', activeSessionStartedAt: null, activeSessionLastActivityAt: null,
+        activeSessionDeviceId: '', activeSessionDeviceType: '', activeSessionDealerCode: ''
+      });
       await PasswordResetToken.updateMany({ userId: target._id, appEnv: appEnv(), usedAt: null }, { usedAt: consumedAt });
       return target;
     });

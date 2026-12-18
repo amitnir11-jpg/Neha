@@ -39,9 +39,10 @@ const {
   remainingQtyValue,
   upiCodeValue
 } = require('../utils/inventoryMovementState');
-const { getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
+const { Prisma, getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
 const { invalidateCache } = require('../utils/safeCache');
 const scanModification = require('../services/ScanModificationService');
+const { defaultQuantityFromMoq } = require('../utils/partMoq');
 
 const pendingUpiStateRefreshes = new Map();
 let activeUpiStateRefreshes = 0;
@@ -147,6 +148,21 @@ const NO_OUTWARD_STOCK_MESSAGE = 'Part is not available in the selected source b
 
 function clean(value) {
   return String(value || '').trim();
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const values = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Math.min(values.length || 1, Number(concurrency) || 1));
+  const results = new Array(values.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (nextIndex < values.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(values[index], index);
+    }
+  }));
+  return results;
 }
 
 function upper(value) {
@@ -1566,6 +1582,10 @@ function isManualEntry(scan = {}) {
   return normalizeSource(scan.scanSource || scan.source?.source || scan.source?.scanSource || scan.source, 'mobile') === 'manual';
 }
 
+function shouldReuseManualBinPrompt(scan = {}, manualEntry = false) {
+  return Boolean(manualEntry && upper(scan.scanType || scan.type) === 'INWARD' && !upiCodeValue(scan));
+}
+
 async function logDuplicateScan(scan = {}, existing = {}, reason = 'Duplicate scan skipped') {
   try {
     const duplicateTime = scan.timestamp instanceof Date && !Number.isNaN(scan.timestamp.getTime()) ? scan.timestamp : new Date();
@@ -1622,46 +1642,15 @@ async function logDuplicateScan(scan = {}, existing = {}, reason = 'Duplicate sc
   }
 }
 
-async function emitEnterpriseRealtime(io, scans = []) {
+function emitEnterpriseRealtime(io, scans = []) {
   if (!io) return;
   const publicScans = scans.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
   publicScans.slice(-20).forEach((scan) => {
     io.emit('scan:saved', scan);
     io.emit('scan:new', scan);
-    io.emit('scanData', scan);
   });
-  let stats = null;
-  let recent = [];
-  try {
-    [stats, recent] = await Promise.all([
-      inventory.dashboardStats ? inventory.dashboardStats({}) : null,
-      Inventory.find(inventory.applyTransactionScanFilter ? inventory.applyTransactionScanFilter({}) : {})
-        .sort({ timestamp: -1, createdAt: -1 })
-        .limit(10)
-        .lean()
-    ]);
-  } catch (error) {
-    logSync('realtime aggregate refresh failed', { message: error.message });
-  }
-  const recentPublic = recent.map((scan) => inventory.publicScan ? inventory.publicScan(scan) : scan);
-  const realtimePayload = {
-    source: 'sync-api',
-    count: publicScans.length,
-    scans: publicScans,
-    stats,
-    recent: recentPublic,
-    at: new Date()
-  };
-  io.emit('reports:update', realtimePayload);
-  io.emit('warehouse:feed', realtimePayload);
-  // Mobile/APK scans need the same aggregate notifications as browser scans.
-  // The individual event updates history; these refresh stock-dependent views.
-  io.emit('inventory:update', { ...realtimePayload, scans: publicScans });
-  io.emit('stats:update', stats || realtimePayload);
-  io.emit('dashboard:update', realtimePayload);
-  io.emit('scan:last10:update', recentPublic);
-  io.emit('syncData', realtimePayload);
-  logSync('socket broadcast success', { count: Math.min(publicScans.length, 20), events: ['scan:saved', 'inventory:update', 'stats:update', 'dashboard:update', 'reports:update', 'warehouse:feed', 'syncData'] });
+  // Keep scan acknowledgements lightweight. Dashboard and report aggregates
+  // refresh on their own schedule or when the operator requests a refresh.
 }
 
 async function findManualPartBinDuplicate(scan = {}) {
@@ -1801,6 +1790,18 @@ async function findLegacyHeroBarcodeDuplicate(scan = {}) {
     : null;
 }
 
+function applyMasterDefaultScanQuantity(scan = {}, validation = {}) {
+  if (scan.source?.useMasterDefaultQuantity !== true
+    || scan.barcodeIdentityKind !== 'SKU'
+    || scan.parsed?.quantityProvided === true) return scan.quantity;
+  const master = validation.master || {};
+  const price = validation.price || {};
+  scan.quantity = defaultQuantityFromMoq(
+    master.moq ?? price.moq ?? price.masterRecord?.moq ?? price.sourceRecord?.moq
+  );
+  return scan.quantity;
+}
+
 async function saveNormalizedScan(scan, req, options = {}) {
   // The server and authenticated session own transaction identity and time.
   // Preserve client time separately for offline diagnostics.
@@ -1817,12 +1818,10 @@ async function saveNormalizedScan(scan, req, options = {}) {
   };
   const logPerf = (status) => {
     if (perfEnabled) console.info('[SCAN_PERF]', JSON.stringify({
+      scanRequestId: clean(req.scanRequestId),
       totalMs: Math.round(performance.now() - perfStart),
       stagesMs: perfStages,
-      status,
-      scanType: scan.scanType,
-      source: scan.source,
-      scanId: scan.uniqueScanId
+      outcome: status === 'synced' ? 'SUCCESS' : status === 'duplicate' ? 'DUPLICATE' : 'FAILED'
     }));
   };
   if (scan.barcodeError) {
@@ -1947,6 +1946,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
     resolveScanUserContext(req, scan),
     validationPromise
   ]);
+  applyMasterDefaultScanQuantity(scan, validation);
   applyUserContext(scan, userContext);
   markPerf('userContextAndPartMaster');
   const trustedUser = req.user || {};
@@ -2069,8 +2069,11 @@ async function saveNormalizedScan(scan, req, options = {}) {
     scan.stockDeductedFromBin = '';
   }
 
-  const manualBinPrompt = manualEntry && scan.scanType === 'INWARD' && !upiCodeValue(scan)
+  const reuseManualBinPrompt = shouldReuseManualBinPrompt(scan, manualEntry);
+  if (reuseManualBinPrompt) markPerf('beforeManualBinWarning');
+  const manualBinPrompt = reuseManualBinPrompt
     ? await smartBinWarningForScan(scan) : null;
+  if (reuseManualBinPrompt) markPerf('manualBinWarning');
   if (manualBinPrompt) {
     const action = smartBinDecisionAction(scan);
     if (!smartBinDecisionUsesExisting(action) && !smartBinDecisionAllowsNewLocation(action)) return manualBinPrompt;
@@ -2145,9 +2148,16 @@ async function saveNormalizedScan(scan, req, options = {}) {
   }
   // A manual inward confirmation above already loaded and validated its
   // suggestion. Do not repeat that lookup and policy work on the retry.
-  const smartBinState = scan._confirmedManualBinChoice || skuMovement || (upiCodeValue(scan) && ['OUTWARD', 'FITTED'].includes(scan.scanType))
-    ? null
-    : await smartBinWarningForScan(scan);
+  let smartBinState = null;
+  if (!scan._confirmedManualBinChoice && !skuMovement && !(upiCodeValue(scan) && ['OUTWARD', 'FITTED'].includes(scan.scanType))) {
+    if (reuseManualBinPrompt) {
+      smartBinState = manualBinPrompt;
+    } else {
+      markPerf('beforeSmartBinWarning');
+      smartBinState = await smartBinWarningForScan(scan);
+      markPerf('smartBinWarning');
+    }
+  }
   if (smartBinState) {
     // If the client has already made a decision, apply it and proceed.
     // Otherwise, return the warning to the client to prompt the user.
@@ -2227,6 +2237,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
   } catch (e) {}
 
   let doc;
+  const transactionStartedAt = performance.now();
   try {
     doc = await withDatabaseTransaction(async () => {
       if (scan.scanType === 'INWARD' && scan.binLocation) {
@@ -2250,13 +2261,28 @@ async function saveNormalizedScan(scan, req, options = {}) {
       if (scan.barcodeIdentityKind === 'SKU' || manualEntry) {
         const lockKey = manualEntry ? `daksh-manual-request:${scan.dealerCode}:${scan.auditId}:${scan.uniqueScanId}`
           : `daksh-sku:${scan.dealerCode}:${scan.auditId}:${scan.partNumber}`;
+        const requestLockStartedAt = performance.now();
         await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0)) IS NULL AS locked`;
+        if (perfEnabled) console.info('[SCAN_LOCK_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), lock: 'request_id', waitMs: Math.round(performance.now() - requestLockStartedAt) }));
         const replay = await Inventory.findOne(scanIdentityScope({ uniqueScanId: scan.uniqueScanId }, scan)).lean();
         if (replay) {
           const error = new Error('Scan request already committed');
           error.code = 'SCAN_REQUEST_REPLAY';
           error.existing = replay;
           throw error;
+        }
+        if (manualEntry && scan.scanType === 'INWARD' && !scan._confirmedManualBinChoice) {
+          const duplicateKey = `daksh-manual-part-bin:${scan.dealerCode}:${scan.auditId}:${normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part)}:${upper(scan.binLocation || scan.bin)}`;
+          const duplicateLockStartedAt = performance.now();
+          await getPrismaClient().$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${duplicateKey}, 0)) IS NULL AS locked`;
+          if (perfEnabled) console.info('[SCAN_LOCK_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), lock: 'manual_part_bin', waitMs: Math.round(performance.now() - duplicateLockStartedAt) }));
+          const existingManual = await findManualPartBinDuplicate(scan);
+          if (existingManual) {
+            const error = new Error('Manual part already exists in this bin.');
+            error.code = 'DUPLICATE_MANUAL_PART_BIN';
+            error.existing = existingManual;
+            throw error;
+          }
         }
         const legacyBarcodeDuplicate = await findLegacyHeroBarcodeDuplicate(scan);
         if (legacyBarcodeDuplicate) {
@@ -2445,10 +2471,16 @@ async function saveNormalizedScan(scan, req, options = {}) {
     masterMatch: Boolean(master),
     isMasterMatched: Boolean(master)
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     markPerf('transactionSave');
+    if (perfEnabled) console.info('[SCAN_TRANSACTION_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), durationMs: Math.round(performance.now() - transactionStartedAt), outcome: 'COMMIT' }));
     } catch (error) {
+      if (perfEnabled) console.info('[SCAN_TRANSACTION_TIMING]', JSON.stringify({ scanRequestId: clean(req.scanRequestId), durationMs: Math.round(performance.now() - transactionStartedAt), outcome: 'FAILED', code: error.code || '' }));
       if (error.code === 'SCAN_REQUEST_REPLAY') return { status: 'synced', scan: error.existing, error: '', alreadyApplied: true };
+      if (error.code === 'DUPLICATE_MANUAL_PART_BIN') {
+        return duplicateResult({ status: 'duplicate', existing: error.existing,
+          ...manualDuplicatePayload(error.existing, requestedQuantity(scan, 1)) }, scan);
+      }
       if (error.code === 'DUPLICATE_UPI_SCAN') {
         const policy = {
           status: 'duplicate',
@@ -2485,7 +2517,7 @@ async function saveNormalizedScan(scan, req, options = {}) {
       if (retryExisting) {
         await refreshInventoryUpiState(retryExisting).catch(() => undefined);
         await recordPartBinLocationFromScan(retryExisting).catch(() => undefined);
-        await emitEnterpriseRealtime(req.io || req.app.get('io'), [retryExisting]).catch(() => undefined);
+        emitEnterpriseRealtime(req.io || req.app.get('io'), [retryExisting]);
         return {
           status: 'synced',
           scan: retryExisting,
@@ -2768,34 +2800,42 @@ async function pushHandler(req, res) {
       let insertedCount = 0;
       let duplicateCount = 0;
       let failedCount = 0;
-      for (let index = 0; index < incoming.length; index += 1) {
-        const normalized = normalizeScan(incoming[index]);
+      const configuredConcurrency = Number(process.env.SCAN_SYNC_CONCURRENCY || 4);
+      const concurrency = Math.max(1, Math.min(8, Number.isFinite(configuredConcurrency) ? configuredConcurrency : 4));
+      const processedRows = await mapWithConcurrency(incoming, concurrency, async (item, index) => {
+        const normalized = normalizeScan(item);
         const ack = ackMetaFromScan(normalized, index + 1);
         try {
-          const result = await saveNormalizedScan(normalized, req);
-          const status = clean(result.status).toLowerCase();
-          if (status === 'synced' || status === 'verification') {
-            const logStatus = result.updated ? 'synced' : 'inserted';
-            logs.push(syncLogFromAck(result.scan || normalized, ack, logStatus));
-            if (logStatus === 'inserted') insertedCount += 1;
-            if (result.scan && !result.updated) insertedRecords.push(publicScanRow(result.scan));
-          } else if (status === 'duplicate') {
-            duplicateCount += 1;
-            logs.push(syncLogFromAck(result.scan || normalized, ack, 'duplicate', result.message || result.error || 'Duplicate scan skipped'));
-          } else {
-            failedCount += 1;
-            const reason = result.message || result.error || 'Scan could not be saved';
-            failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
-            logs.push(syncLogFromAck(result.scan || normalized, ack, 'failed', reason));
-          }
+          return { index, normalized, ack, result: await saveNormalizedScan(normalized, req) };
         } catch (error) {
+          return { index, normalized, ack, error };
+        }
+      });
+      processedRows.forEach(({ index, normalized, ack, result, error }) => {
+        if (error) {
           failedCount += 1;
           const reason = error.message || 'Scan could not be saved';
           failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
           logs.push(syncLogFromAck(normalized, ack, 'failed', reason));
+          return;
         }
-      }
-      markBatchPerf('sequentialUpiSave');
+        const status = clean(result.status).toLowerCase();
+        if (status === 'synced' || status === 'verification') {
+          const logStatus = result.updated ? 'synced' : 'inserted';
+          logs.push(syncLogFromAck(result.scan || normalized, ack, logStatus));
+          if (logStatus === 'inserted') insertedCount += 1;
+          if (result.scan && !result.updated) insertedRecords.push(publicScanRow(result.scan));
+        } else if (status === 'duplicate') {
+          duplicateCount += 1;
+          logs.push(syncLogFromAck(result.scan || normalized, ack, 'duplicate', result.message || result.error || 'Duplicate scan skipped'));
+        } else {
+          failedCount += 1;
+          const reason = result.message || result.error || 'Scan could not be saved';
+          failedRows.push({ row: index + 1, scanId: ack.scanId, partNumber: normalized.partNumber, reason, status: 'failed' });
+          logs.push(syncLogFromAck(result.scan || normalized, ack, 'failed', reason));
+        }
+      });
+      markBatchPerf('concurrentUpiSave');
       const syncedCount = insertedCount + logs.filter((item) => item.status === 'synced').length;
       logBatchPerf('completed');
       return res.json({
@@ -3700,7 +3740,9 @@ router.post('/retry', auth.requireAuth, async (req, res) => {
 router.pushHandler = pushHandler;
 router.syncSummary = syncSummary;
 router.normalizeScan = normalizeScan;
+router.applyMasterDefaultScanQuantity = applyMasterDefaultScanQuantity;
 router.saveNormalizedScan = saveNormalizedScan;
 router.emitEnterpriseRealtime = emitEnterpriseRealtime;
+router.mapWithConcurrency = mapWithConcurrency;
 
 module.exports = router;

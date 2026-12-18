@@ -17,6 +17,10 @@ async function lockDealer(db, dealerCode) {
   if (!dealerCode || dealerCode === 'ALL') throw fail('Select one dealer.', 'DEALER_REQUIRED', 400);
   await db.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `central-bins:${dealerCode}`);
 }
+async function lockBinIdentity(db, dealerCode, binCode) {
+  if (!dealerCode || dealerCode === 'ALL') throw fail('Select one dealer.', 'DEALER_REQUIRED', 400);
+  await db.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', `central-bin:${dealerCode}:${binCode}`);
+}
 async function stock(dealerCode) { return require('./QrAvailableStockService').getAvailableQrStock(dealerCode); }
 async function recoverStockBins(dealerCode) {
   const dealer = normalize(dealerCode);
@@ -99,7 +103,9 @@ async function create(dealerCode, binCode, input = {}) {
   const dealer = normalize(dealerCode), code = normalize(binCode);
   if (!valid(code)) throw fail('Enter a valid bin code.', 'INVALID_BIN', 400);
   return withDatabaseTransaction(async db => {
-    await lockDealer(db, dealer);
+    // Serialize only creation/reactivation attempts for the same bin identity.
+    // Distinct bins under the same dealer can be created concurrently.
+    await lockBinIdentity(db, dealer, code);
     const existing = await Bin.findOne({ dealerCode: dealer, binCode: code }).lean();
     if (existing) {
       if (existing.active === false || existing.isArchived) {

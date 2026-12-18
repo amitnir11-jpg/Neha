@@ -6346,6 +6346,8 @@ body:not(.dashboard-view-active) .topbar {
 
 .bin-transfer-source-field { min-width: 0; color: #344054; font-size: 12px; font-weight: 600; }
 .bin-transfer-source-field > span { display: block; margin-bottom: 4px; }
+.bin-transfer-bin-count { float: right; color: #475467; font-size: 12px; font-weight: 700; }
+.bin-transfer-source-menu-count { margin-left: auto; }
 .bin-transfer-source-picker { position: relative; }
 .bin-transfer-source-trigger { position: relative; width: 100%; min-height: 36px; padding: 8px 34px 8px 12px; border: 1px solid #cfd8e3; border-radius: 4px; background: #fff; color: #101828; text-align: left; font: inherit; cursor: pointer; }
 .bin-transfer-source-value { min-width: 0; flex: 1; text-align: left; }

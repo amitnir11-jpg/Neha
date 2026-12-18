@@ -26,13 +26,13 @@
   <link rel="stylesheet" href="/professional-theme.css?v=20261009-source-bin-multiselect-v2">
   <link rel="stylesheet" href="/css/select-system.css?v=20261002-bin-select-all-v1">
   <link rel="stylesheet" href="/horizontal-shell.css?v=20261102-compact-dashboard-v1">
-  <link rel="stylesheet" href="/css/app-controls.css?v=20260908-enterprise-controls-v2">
-  <link rel="stylesheet" href="/dashboard-layout.css?v=20261121-reference-layout-v2">
+  <link rel="stylesheet" href="/css/app-controls.css?v=20261214-auth-recovery-v1">
+  <link rel="stylesheet" href="/dashboard-layout.css?v=2.0.140-dashboard-cache-v1">
   <link rel="stylesheet" href="/compact-layout.css?v=20260921-global-density-v2">
   <link rel="stylesheet" href="/barcode-workspace.css?v=20261109-part-field-width-v2">
   <link rel="stylesheet" href="/excel-stock-upload.css?v=20261019-review-v1">
   <link rel="stylesheet" href="/excel-upload-history.css?v=20261012-compact-v1">
-  <link rel="stylesheet" href="/dashboard-redesign.css?v=20261117-dashboard-v1">
+  <link rel="stylesheet" href="/dashboard-redesign.css?v=20261126-dashboard-compact-v2">
   <link rel="stylesheet" href="/device-control.css?v=20261118-device-control-v5">
 </head>
 <body class="app-booting">
@@ -156,7 +156,7 @@
             <button class="header-icon-btn" type="button" title="Notifications" aria-label="Notifications">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <button class="header-icon-btn" type="button" title="Settings" aria-label="Settings">
+            <button id="headerSettingsBtn" class="header-icon-btn" type="button" title="Settings" aria-label="Settings">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m19.4 15 .1.1 1.3 1.1-2 3.4-1.6-.6a7.7 7.7 0 0 1-2.1 1.2L14.9 22h-3.8l-.3-1.8a7.7 7.7 0 0 1-2.1-1.2l-1.6.6-2-3.4 1.3-1.1.1-.1a7.4 7.4 0 0 1 0-2l-.1-.1-1.3-1.1 2-3.4 1.6.6a7.7 7.7 0 0 1 2.1-1.2l.3-1.8h3.8l.3 1.8a7.7 7.7 0 0 1 2.1 1.2l1.6-.6 2 3.4-1.3 1.1-.1.1a7.4 7.4 0 0 1 0 2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
             </button>
             <div class="topbar-user-meta">
@@ -189,6 +189,7 @@
             </label>
             <span id="dashboardScopeSummary" class="dashboard-scope-summary" role="status">Select a dealer</span>
             <button id="dashboardRefreshButton" class="dashboard-refresh-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg><span id="dashboardRefreshLabel">Refresh</span></button>
+            <span class="dashboard-refresh-meta"><span>Auto refresh: 5 min</span><span id="dashboardLastRefreshed">Last refreshed: —</span><small id="dashboardRefreshMessage" role="status" aria-live="polite"></small></span>
             <span id="dashboardPageStatus" class="dashboard-page-status is-checking"><i aria-hidden="true"></i><span id="dashboardPageStatusText">Checking system</span><small>Last Sync: <b id="homeLastSync">Not synced</b></small></span>
           </div>
         </header>
@@ -213,7 +214,7 @@
             </div>
             <div class="dashboard-audit-overview">
               <div id="dashboardCompletionRing" class="dashboard-completion-ring" role="progressbar" aria-label="Audit completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <div><strong id="dashboardCompletionPercent">0%</strong><span>Completed</span></div>
+                <div><strong id="dashboardCompletionPercent">—</strong><span>Completed</span></div>
               </div>
               <div class="dashboard-overview-legend dashboard-audit-legend">
                 <div class="dashboard-overview-item"><span class="dashboard-overview-dot connected"></span><div><strong>Matched</strong><span id="auditMatched">—</span></div></div>
@@ -352,7 +353,7 @@
               <input name="id" type="hidden">
               <label id="localPartDealerField" hidden>Dealer<select name="dealerCode" class="dealerSelect" required></select></label>
               <input name="referenceAuditId" id="localPartReferenceAuditId" type="hidden">
-              <label>Bin Location <span class="required-mark">*</span><input name="binLocation" autocomplete="off" maxlength="120" required placeholder="Enter bin location first"></label>
+              <label>Bin Location <span class="required-mark">*</span><input name="binLocation" autocomplete="off" maxlength="8" required placeholder="Enter bin location first"><small>Maximum 8 characters.</small></label>
               <input name="enteredByName" id="localPartEnteredBy" type="hidden">
               <label>Part Number <span class="required-mark">*</span><input name="partNumber" autocomplete="off" maxlength="120" required placeholder="Enter part number"></label>
               <label>Part Description <span class="required-mark">*</span><input name="partDescription" maxlength="500" autocomplete="off" required placeholder="Enter part description"></label>
@@ -421,7 +422,7 @@
             <form id="barcodeScanForm" class="barcode-workspace-form" novalidate>
               <div class="barcode-context-row">
                 <label>Dealer <span class="required-mark">*</span><select name="dealerCode" class="dealerSelect" required></select></label>
-                <label id="barcodeBinLabel">Source Bin Location <span class="required-mark">*</span><div class="inline-field"><input name="binLocation" id="barcodeBinLocation" list="barcodeBinOptions" autocomplete="off" placeholder="Select, type or scan bin" required><button class="btn light icon-btn" id="clearBarcodeBin" type="button" title="Clear Bin Location" aria-label="Clear Bin Location">×</button></div><datalist id="barcodeBinOptions"></datalist><small>Enter / Scan bin first <b>(Mandatory)</b></small></label>
+                <label id="barcodeBinLabel">Source Bin Location <span class="required-mark">*</span><div class="inline-field"><input name="binLocation" id="barcodeBinLocation" list="barcodeBinOptions" autocomplete="off" maxlength="8" placeholder="Select, type or scan bin" required><button class="btn light icon-btn" id="clearBarcodeBin" type="button" title="Clear Bin Location" aria-label="Clear Bin Location">×</button></div><datalist id="barcodeBinOptions"></datalist><small>Maximum 8 characters. Enter / Scan bin first <b>(Mandatory)</b></small></label>
                 <label class="scan-type-field">Scan Type <span class="required-mark">*</span>
                   <span class="scan-type-switch" role="group" aria-label="Scan Type">
                     <button class="scan-type-button active" type="button" data-scan-type="INWARD" aria-pressed="true">↑ &nbsp; INWARD</button>
@@ -724,8 +725,8 @@
             </div>
             <form id="binTransferForm" class="filter-grid compact-filter">
               <label>Dealer Code<select name="dealerCode" id="binTransferDealer" class="dealerSelect bin-transfer-dealer" required></select></label>
-              <div class="bin-transfer-source-field"><span>Source Bin</span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All</label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
-              <label>Destination Bin<select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
+              <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
+              <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
               <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Enter part number to find bin"></label>
               <button id="binTransferShowPartsBtn" class="btn primary" type="button">Show Parts</button>
             </form>
@@ -1013,7 +1014,7 @@
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="adminDeleteMasterTab" data-master-tab="adminDeleteMasterTab">Admin Delete Manager</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="scanModificationHistoryTab" data-master-tab="scanModificationHistoryTab">Scan Modification History</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="backupTab" data-master-tab="backupTab">Backup</button>
-          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="toolsTab" data-master-tab="toolsTab">Tools</button>
+          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="toolsTab" data-master-tab="toolsTab">Settings</button>
         </div>
 
         <div class="master-tab-panels">
@@ -1324,6 +1325,11 @@
                 <span id="smartBinSettingsStatus" class="muted smart-bin-settings-status">ON · Reason required</span>
               </div>
               <p class="muted smart-bin-settings-note">This affects interactive scan confirmations only. Default: ON, multiple locations allowed, with reason required.</p>
+              <h3>Account Recovery</h3>
+              <div class="toolbar super-admin-only">
+                <button id="recoverySecurityBtn" class="btn light" type="button">Recovery Question</button>
+                <span class="muted">Set the shared security question used to verify accounts during password recovery.</span>
+              </div>
               <h3>System Settings - Session Recovery</h3>
               <div class="toolbar session-recovery-settings super-admin-only">
                 <label class="toggle"><input id="sessionRecoveryEnabled" type="checkbox" checked disabled>Automatic Session Recovery</label>
@@ -1337,20 +1343,9 @@
                     <option value="60">60 seconds</option>
                   </select>
                 </label>
-                <label>Session Expiry Timeout
-                  <select id="sessionExpiryTimeout">
-                    <option value="60">60 seconds</option>
-                    <option value="90">90 seconds</option>
-                    <option value="120">120 seconds</option>
-                    <option value="180">180 seconds</option>
-                    <option value="300">5 minutes</option>
-                    <option value="600">10 minutes</option>
-                    <option value="1800">30 minutes</option>
-                    <option value="3600">60 minutes</option>
-                  </select>
-                </label>
+                <span>Session remains active until the user logs out or an administrator revokes it.</span>
                 <label class="toggle"><input id="sessionActivityMonitoring" type="checkbox" checked disabled>Session Activity Monitoring</label>
-                <span id="sessionSettingsStatus" class="muted" role="status" aria-live="polite">Automatic recovery enabled · 15 second heartbeat · 60 second timeout</span>
+                <span id="sessionSettingsStatus" class="muted" role="status" aria-live="polite">Automatic recovery enabled · 15 second heartbeat · session stays active until logout</span>
               </div>
               <p class="muted smart-bin-settings-note super-admin-only">Sessions expire after inactivity. Browser-close notices are best-effort; page refresh does not end a session.</p>
             </section>
@@ -1635,6 +1630,17 @@
         <section id="quoteTemplate" class="quotation-panel"><form id="quoteTemplateForm" class="card grid-form"><h3 class="span-all">Company Profile &amp; PDF Template Settings</h3><label>Company Name<input name="companyName" required></label><label>Authorized Signatory<input name="signatoryName" required></label><label>Signatory Title<input name="signatoryTitle" required></label><label class="span-all">Registered Address<textarea name="companyAddress" rows="3" required></textarea></label><p class="span-all muted">The master two-page quotation template uses the approved company seal and stores this profile with every new quotation.</p><button class="btn primary" type="submit">Save Company Profile</button></form></section>
       </section>
     </main>
+
+  <dialog id="recoverySecurityDialog" class="recovery-security-dialog">
+    <form id="recoverySecurityForm" class="recovery-security-form">
+      <h2>Shared Recovery Security Question</h2>
+      <p class="muted">Choose a question and save an answer. The answer is stored as an Argon2id hash.</p>
+      <label>Security question<select id="recoverySecurityQuestion" name="questionKey" required></select></label>
+      <label>Answer<input name="answer" type="password" minlength="3" maxlength="200" autocomplete="new-password" required></label>
+      <div class="recovery-security-actions"><button class="btn light" type="button" id="recoverySecurityCancel">Cancel</button><button class="btn primary" type="submit">Save Question</button></div>
+      <small id="recoverySecurityStatus" role="status" aria-live="polite"></small>
+    </form>
+  </dialog>
   </div>
 
   <div id="scanPopup" class="scan-popup" aria-live="polite"></div>
@@ -1808,7 +1814,7 @@
 
   <script src="/config.js"></script>
   <script src="/js/scan-parser.js?v=20261104-paste-autosave-validator-v2"></script>
-  <script src="/js/runtime.js?v=20261106-session-preservation-v1"></script>
+  <script src="/js/runtime.js?v=2.0.140-dashboard-cache-v1"></script>
   <script src="/socket.io/socket.io.js"></script>
   <link rel="stylesheet" href="/sku-bin-picker.css?v=20261008-sku-v10">
   <script src="/js/sku-bin-picker.js?v=20261008-sku-v10"></script>
@@ -1819,7 +1825,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=2.0.75-central-bins"></script>
+  <script src="/ui.js?v=20261214-auth-recovery-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

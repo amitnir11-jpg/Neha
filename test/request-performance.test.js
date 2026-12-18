@@ -23,7 +23,7 @@ function apiHarness(fetch) {
   const end = source.indexOf('  function sanitizeDownloadFileName', start);
   let timer;
   const context = {
-    state: { token: 'user-a' }, dealerContextVersion: 0,
+    state: { token: 'user-a' }, window: { DAKSH_NAV: null }, dealerContextVersion: 0,
     activeDealerId: () => '11688', shouldAttachDealerScope: () => false,
     Map, FormData, AbortController, fetch,
     apiUrl: (path) => path, withActiveDealerQuery: (path) => `${path}${path.includes('?') ? '&' : '?'}activeDealerId=11688`,

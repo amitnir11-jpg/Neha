@@ -88,6 +88,7 @@ function corsOriginAllowed(origin) {
 }
 
 const User = require('./models/User');
+const { missingDefaultCredentials } = require('./services/DefaultAdminBootstrapService');
 const Device = require('./models/Device');
 const Inventory = require('./models/Inventory');
 const SyncLog = require('./models/SyncLog');
@@ -149,12 +150,11 @@ const PORT = Number(process.env.PORT || process.env.APP_PORT || 3000);
 const HOST = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 const RELEASE_BUILD = require('./utils/buildInfo').readBuildInfo();
 const APP_VERSION = RELEASE_BUILD.appVersion || RELEASE_BUILD.version;
-const WEB_SCANNER_BUILD = '20261112-moq-v1';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.37';
+const WEB_SCANNER_BUILD = '20261213-bin-transfer-retry-v1';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.40';
 const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
 const DEFAULT_ADMIN_PIN = String(process.env.DEFAULT_ADMIN_PIN ?? '1234').trim();
-const ENSURE_DEFAULT_ADMIN_LOGIN = String(process.env.DAKSH_ENSURE_DEFAULT_ADMIN_LOGIN || 'false').trim().toLowerCase() === 'true';
 const IS_PRODUCTION = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
 const DEPLOY_TARGET = String(process.env.DAKSH_DEPLOY_TARGET || process.env.DEPLOY_TARGET || '').trim().toLowerCase();
 const IS_RENDER = DEPLOY_TARGET === 'render' ||
@@ -756,6 +756,17 @@ app.use('/api/auth', (error, req, res, next) => {
   return res.status(503).json({ success: false, message: DATABASE_UNAVAILABLE_MESSAGE });
 });
 
+app.use('/api', (error, req, res, next) => {
+  if (!isDatabaseConnectionError(error)) return next(error);
+  markDatabaseUnavailable(error);
+  applicationInitializationState.status = 'failed';
+  databaseStartupState.status = 'retrying';
+  console.error('API database connection failed:', error.message);
+  scheduleDatabaseInitialization(DATABASE_INIT_RETRY_MS);
+  res.setHeader('Retry-After', '15');
+  return res.status(503).json({ success: false, message: DATABASE_UNAVAILABLE_MESSAGE });
+});
+
 app.use('/api', (req, res, next) => {
   if (req.path === '/mobile/version') return next();
   return licenseService.middleware()(req, res, next);
@@ -1094,15 +1105,9 @@ async function createDefaultAdmin() {
     if (!existingAdmin.name) update.name = 'Administrator';
     if (!Array.isArray(existingAdmin.dealerAccess) || !existingAdmin.dealerAccess.includes('ALL')) update.dealerAccess = ['ALL'];
     update.permissions = { ...(existingAdmin.permissions || {}), ...ADMIN_PERMISSIONS };
-    if (ENSURE_DEFAULT_ADMIN_LOGIN || (!existingAdmin.passwordHash && !existingAdmin.password)) {
-      update.passwordHash = passwordHash;
-      update.password = passwordHash;
-      update.forcePasswordChange = false;
-    }
-    if (defaultPinEnabled && (ENSURE_DEFAULT_ADMIN_LOGIN || (!existingAdmin.pinHash && !existingAdmin.pin))) {
-      update.pinHash = pinHash;
-      update.pin = pinHash;
-    }
+    // Bootstrap credentials only when the account has none; restarts must
+    // never undo a password or PIN changed through the application.
+    Object.assign(update, missingDefaultCredentials(existingAdmin, { passwordHash, pinHash, defaultPinEnabled }));
     if (!existingAdmin.email) {
       const emailOwner = await User.findOne({ email: defaultEmail, _id: { $ne: existingAdmin._id } }).lean();
       if (!emailOwner) update.email = defaultEmail;
@@ -1284,13 +1289,18 @@ async function initializeDatabaseInBackground() {
       applicationInitializationState.lastError = '';
       return true;
     } catch (error) {
-      markDatabaseUnavailable(error);
-      databaseStartupState.status = 'retrying';
+      // Startup owns recovery here; avoid racing a second Prisma probe against
+      // migrations, schema verification, and seeding.
+      markDatabaseUnavailable(error, { reconnect: false });
+      const canRetry = isDatabaseConnectionError(error);
+      databaseStartupState.status = canRetry ? 'retrying' : 'failed';
       databaseStartupState.lastError = error.message || String(error);
       applicationInitializationState.status = 'failed';
       applicationInitializationState.lastError = error.message || String(error);
       console.error(`PostgreSQL startup attempt ${databaseStartupState.attempts} failed: ${databaseStartupState.lastError}`);
-      retryDelayMs = DATABASE_INIT_RETRY_MS;
+      retryDelayMs = canRetry
+        ? Math.min(60000, DATABASE_INIT_RETRY_MS * (2 ** Math.min(databaseStartupState.attempts - 1, 2)))
+        : 0;
       return false;
     } finally {
       databaseStartupState.initializing = false;
