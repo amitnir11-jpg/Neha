@@ -5074,6 +5074,19 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   async function loadDashboard(options = {}) {
     const force = options.force === true;
+    const scopedDealerCode = dashboardScopeDealerCode();
+    if (!scopedDealerCode || scopedDealerCode === '__NO_DEALER_SELECTED__') {
+      if (state.dashboardAbortController) state.dashboardAbortController.abort();
+      if (state.dashboardTopBinsAbortController) state.dashboardTopBinsAbortController.abort();
+      state.dashboardLoaded = false;
+      updateDashboardScopeSummary();
+      setDashboardLoading(false);
+      setDashboardRefreshState(false);
+      setText('dashboardReconciliationStatus', 'Select a dealer to see reconciliation.');
+      setText('dashboardEntrySourceDistribution', 'Select a dealer to see entry sources.');
+      setDashboardKpiValue('dashActiveBins', '—');
+      return null;
+    }
     const scopeBaseKey = dashboardViewScopeBaseKey();
     const scopeKey = dashboardViewScopeKey();
     const preserveOnFailure = state.dashboardLoaded && state.dashboardLoadedScopeKey === scopeKey;
