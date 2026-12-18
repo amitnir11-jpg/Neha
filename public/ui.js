@@ -1072,12 +1072,16 @@
       error.status = 409;
       throw error;
     }
-    const statusRead = (options.method || 'GET').toUpperCase() === 'GET'
+    const requestMethod = (options.method || 'GET').toUpperCase();
+    const statusRead = requestMethod === 'GET'
       && /^\/api\/(?:health|devices|scans\/history|sync\/status)(?:\?|$)/.test(path);
-    const dashboardRead = (options.method || 'GET').toUpperCase() === 'GET'
+    const dashboardRead = requestMethod === 'GET'
       && /^\/api\/scans\/(?:dashboard(?:\/product-group-summary(?:\/details)?)?|live|recent)(?:\?|$)/.test(path);
     const binValidationRequest = /^\/api\/scans\/(?:validate-bin|resolve-bin)(?:\?|$)/.test(path);
-    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : binValidationRequest ? 8000 : 0, ...fetchOptions } = options;
+    // Every read must settle so a stalled endpoint cannot leave a view loading forever.
+    // Explicit per-request timeouts still override these safe defaults.
+    const defaultReadTimeout = requestMethod === 'GET' ? 20000 : 0;
+    const { timeoutMs = dashboardRead ? 30000 : statusRead ? 15000 : binValidationRequest ? 8000 : defaultReadTimeout, ...fetchOptions } = options;
     const headers = fetchOptions.headers ? { ...fetchOptions.headers } : {};
     const requestBody = fetchOptions.body ? withActiveDealerBody(fetchOptions.body, path) : fetchOptions.body;
     const requestPath = apiUrl(withActiveDealerQuery(path, requestBody));
@@ -1521,8 +1525,13 @@
   }
 
   function selectedDashboardDealerCode() {
-    const select = $('#dashboardAuditDealerSelect') || $('#dashboardDealerSelect');
-    const dealerCode = cleanDealerCode(select ? select.value : (state.dashboardDealerCode || activeDealerId() || state.activeAudit?.dealerCode || ''));
+    // The audit-specific selector can exist but remain empty while the main
+    // dashboard dealer selector already has the active dealer selected.
+    const auditDealer = cleanDealerCode($('#dashboardAuditDealerSelect')?.value || '');
+    const dashboardDealer = cleanDealerCode($('#dashboardDealerSelect')?.value || '');
+    const dealerCode = auditDealer && auditDealer !== 'ALL'
+      ? auditDealer
+      : dashboardDealer || cleanDealerCode(state.dashboardDealerCode || activeDealerId() || state.activeAudit?.dealerCode || '');
     return dealerCode === 'ALL' ? '' : dealerCode;
   }
 
@@ -1571,20 +1580,20 @@
   }
 
   function appendDashboardScopeQuery(params = new URLSearchParams()) {
-    const dealerSelect = $('#dashboardAuditDealerSelect') || $('#dashboardDealerSelect');
-    if (isAdminUser() && dealerSelect && !cleanDealerCode(dealerSelect.value)) {
-      // The selector starts empty until the dealer list arrives. The session
-      // already resolved the assigned dealer, so use it during that interval.
-      if (!state.dealersLoadedAt && activeDealerId()) {
-        params.set('dealerCode', activeDealerId());
-        return params;
-      }
-      params.set('dealerCode', '__NO_DEALER_SELECTED__');
+    const dealerCode = selectedDashboardDealerCode() || cleanDealerCode(state.activeAudit?.dealerCode || '');
+    if (dealerCode && dealerCode !== 'ALL') {
+      params.set('dealerCode', dealerCode);
+      params.set('activeDealerId', dealerCode);
+      const auditId = state.activeAudit && cleanDealerCode(state.activeAudit.dealerCode) === dealerCode
+        ? String(state.activeAudit.auditId || '').trim()
+        : '';
+      if (auditId) params.set('auditId', auditId);
       return params;
     }
-    const dealerCode = selectedDashboardDealerCode();
-    if (dealerCode) params.set('dealerCode', dealerCode);
-    else appendActiveAuditQuery(params);
+    // Do not send a fabricated dealer code: callers can show a selection prompt.
+    params.delete('dealerCode');
+    params.delete('activeDealerId');
+    params.delete('auditId');
     return params;
   }
 
@@ -11323,8 +11332,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   async function loadBinTransferHistory() {
     const form = $('#binTransferHistoryFilters');
-    const query = form ? queryFromForm(form) : ($('.bin-transfer-dealer')?.value ? `dealerCode=${encodeURIComponent(cleanDealerCode($('.bin-transfer-dealer')?.value || ''))}` : '');
-    const data = await api(`/api/bin-transfer/history${query ? `?${query}` : ''}`);
+    const params = new URLSearchParams(form ? queryFromForm(form) : '');
+    let dealerCode = cleanDealerCode(params.get('dealerCode') || '');
+    if (!dealerCode || dealerCode === 'ALL') {
+      dealerCode = cleanDealerCode($('.bin-transfer-dealer')?.value || currentDealerCode() || state.activeAudit?.dealerCode || '');
+      if (dealerCode) params.set('dealerCode', dealerCode);
+    }
+    if (!dealerCode || dealerCode === 'ALL') {
+      const rows = $('#binTransferHistoryRows');
+      if (rows) rows.innerHTML = '<tr><td colspan="9" class="muted">Select a dealer to view transfer history.</td></tr>';
+      return;
+    }
+    const activeAudit = state.activeAudit;
+    if (activeAudit && cleanDealerCode(activeAudit.dealerCode) === dealerCode && activeAudit.auditId && !params.has('auditId')) {
+      params.set('auditId', String(activeAudit.auditId));
+    }
+    const data = await api(`/api/bin-transfer/history?${params.toString()}`, { timeoutMs: 20000 });
     $('#binTransferHistoryRows').innerHTML = (data.history || []).map((item) => `
       <tr>
         <td>${escapeHtml(dateTime(item.transferredAt))}</td>
