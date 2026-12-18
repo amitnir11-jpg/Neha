@@ -503,7 +503,44 @@ body[class*="view-active-"] .side button.side-link.hidden {
   display: none !important;
 }
 
-@media (max-width: 1100px) {
+@media (min-width: 901px) and (max-width: 1100px) {
+  /*
+   * The horizontal fixed-height shell is enabled only above 1100px.
+   * At intermediate desktop widths (often caused by docked DevTools or
+   * browser zoom), restore normal document scrolling instead of leaving
+   * the 100vh/overflow-hidden rules from the legacy shell in control.
+   */
+  html,
+  body,
+  body[class*="view-active-"] {
+    height: auto !important;
+    min-height: 100% !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+  }
+
+  body[class*="view-active-"] .app.app-layout,
+  body[class*="view-active-"] .app {
+    height: auto !important;
+    min-height: 100vh !important;
+    overflow: visible !important;
+  }
+
+  body[class*="view-active-"] .main.app-main,
+  body[class*="view-active-"] .main {
+    height: auto !important;
+    min-height: 100vh !important;
+    overflow: visible !important;
+  }
+
+  body[class*="view-active-"] .view.active {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+}
+
+@media (max-width: 900px) {
   body:has(#dashboard.view.active) .app.app-layout,
   body[class*="view-active-"] .app.app-layout,
   body:has(#dashboard.view.active) .app,
