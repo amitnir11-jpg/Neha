@@ -1775,7 +1775,11 @@
     const current = activeDealerId();
     if (current && dealers.some((dealer) => cleanDealerCode(dealer.dealerCode || dealer.code || dealer.id || '') === current)) return;
     if (current) setActiveDealerId('', { persistAssigned: true });
-    if (dealers.length === 1) setActiveDealerId(dealers[0].dealerCode || dealers[0].code || dealers[0].id || '');
+    // Super Admin starts on the first available dealer so dealer-specific
+    // screens never inherit the dashboard's All Dealers option by default.
+    if (dealers.length === 1 || normalizeUiRole(state.user?.role) === 'super_admin') {
+      setActiveDealerId(dealers[0]?.dealerCode || dealers[0]?.code || dealers[0]?.id || '');
+    }
   }
 
   function renderActiveDealerSwitch() {
@@ -15800,7 +15804,18 @@ if (expectedBin && expectedDealer &&
       const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a');
       link.href = url; link.download = fileName; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
     };
-    const excelSelectedDealer = () => cleanDealerCode(selectedScanDealerCode() || activeDealerId() || currentDealerCode());
+    const excelSelectedDealer = () => {
+      const role = normalizeUiRole(state.user?.role);
+      const assigned = state.assignedDealers || [];
+      const assignedDealer = assigned.length === 1
+        ? cleanDealerCode(assigned[0].dealerCode || assigned[0].code || assigned[0].id || '')
+        : '';
+      const dashboardDealer = cleanDealerCode($('#dashboardDealerSelect')?.value || state.dashboardDealerCode || '');
+      const firstDealer = cleanDealerCode((state.dealers || []).find(dealer => dealer.active !== false && !isTestDealer(dealer))?.dealerCode || '');
+      if (role === 'audit_user') return cleanDealerCode(activeDealerId() || assignedDealer || selectedScanDealerCode());
+      if (role === 'super_admin') return cleanDealerCode(dashboardDealer || activeDealerId() || firstDealer || selectedScanDealerCode());
+      return cleanDealerCode(selectedScanDealerCode() || activeDealerId() || currentDealerCode());
+    };
     const excelStockNotice = (message, error = false) => {
       const node = $('#excelStockMessage'); if (!node) return;
       node.textContent = message; node.className = error ? 'form-message error' : 'form-message';
