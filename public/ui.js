@@ -15811,9 +15811,11 @@ if (expectedBin && expectedDealer &&
         ? cleanDealerCode(assigned[0].dealerCode || assigned[0].code || assigned[0].id || '')
         : '';
       const dashboardDealer = cleanDealerCode($('#dashboardDealerSelect')?.value || state.dashboardDealerCode || '');
+      const selectedDashboardDealer = dashboardDealer && dashboardDealer !== 'ALL' ? dashboardDealer : '';
+      const currentDealer = cleanDealerCode(activeDealerId());
       const firstDealer = cleanDealerCode((state.dealers || []).find(dealer => dealer.active !== false && !isTestDealer(dealer))?.dealerCode || '');
       if (role === 'audit_user') return cleanDealerCode(activeDealerId() || assignedDealer || selectedScanDealerCode());
-      if (role === 'super_admin') return cleanDealerCode(dashboardDealer || activeDealerId() || firstDealer || selectedScanDealerCode());
+      if (role === 'super_admin') return cleanDealerCode(selectedDashboardDealer || (currentDealer !== 'ALL' ? currentDealer : '') || firstDealer || selectedScanDealerCode());
       return cleanDealerCode(selectedScanDealerCode() || activeDealerId() || currentDealerCode());
     };
     const excelStockNotice = (message, error = false) => {
