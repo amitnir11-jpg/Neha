@@ -3583,6 +3583,12 @@ function buildPdfBuffer(title, rows, type, query = {}) {
   return Buffer.from(doc.output('arraybuffer'));
 }
 
+const RECONCILIATION_METADATA_REPORT_TYPES = new Set([
+  'bin-wise-stock', 'stock-summary', 'partwise-inventory-audit',
+  'category-wise-variance-summary', 'short', 'excess',
+  'movement_wise_stock_analysis', 'damage'
+]);
+
 async function handleReport(req, res, type, title) {
   const perfStart = performance.now();
   try {
@@ -3646,7 +3652,14 @@ async function handleReport(req, res, type, title) {
         message: rows.length ? '' : 'No scan register data found for selected filter'
       });
     }
-    const reconciliation = await reportModule.validateValuationReports(query);
+    // Reconciliation builds the full partwise valuation, stock summary, and
+    // category summary. Those totals are useful on inventory valuation
+    // reports, but unrelated user/scan activity reports do not display them.
+    // Avoid running several full-ledger calculations just to return a user
+    // and dealer grouping (the default report on the Reports screen).
+    const reconciliation = RECONCILIATION_METADATA_REPORT_TYPES.has(type)
+      ? await reportModule.validateValuationReports(query)
+      : null;
     const rowOriented = ['valid-scans', 'raw-upi'].includes(type);
     const data = await reportModule.buildReportData(rowOriented ? { ...query, ...rowReportScanWindow(query) } : query);
     if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
