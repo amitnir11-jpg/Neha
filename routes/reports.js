@@ -1063,7 +1063,9 @@ async function refreshUserDealerWiseIdentity(rows = []) {
     .map((value) => String(value || '').trim()).filter(Boolean)));
   if (!identities.length) return rows;
   const users = await User.find({ $or: [
-    { _id: { $in: identities.filter((value) => /^[a-f\d]{24}$/i.test(value)) } },
+    // User IDs are stored as arbitrary strings by the PostgreSQL model. They
+    // can be UUIDs or CUIDs, so do not filter to Mongo-style ObjectIds here.
+    { _id: { $in: identities } },
     { username: { $in: identities } },
     { email: { $in: identities.map((value) => value.toLowerCase()) } }
   ] }).select('_id username email name').lean();
