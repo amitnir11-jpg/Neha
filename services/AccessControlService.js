@@ -40,6 +40,12 @@ const AUDIT_FUNCTIONS = new Set([
   'function:bin-transfer-history', 'function:bin-label-print', 'function:part-master'
 ]);
 function roleDefaultPermissions(resource, current) {
+  // The existing Admin shell exposes application navigation. Keep those tabs
+  // visible when no explicit role/user policy overrides them; child actions
+  // remain independently permissioned below.
+  if (current === 'admin' && resource.kind === 'module' && resource.id !== 'tab:accessControl') {
+    return permitted(resource, ['show', 'view']);
+  }
   if (!['audit_user', 'mobile_user'].includes(current)) return blank(resource);
   if (resource.id === 'tab:reports') return permitted(resource, ['show', 'view']);
   // Keep backward-compatible role baseline for existing audit accounts;

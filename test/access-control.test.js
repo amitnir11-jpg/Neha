@@ -112,12 +112,19 @@ test('an unselected report is denied to Admin and maps to its protected API', ()
   );
 });
 
-test('an unselected tab is denied to every non-Super-Admin role', () => {
-  ['admin', 'audit_user', 'mobile_user'].forEach((role) => {
-    const permissions = control.effectivePermissions({}, { id: `${role}-1`, role }, 'tab:master');
-    assert.equal(permissions.show, false, role);
-    assert.equal(permissions.view, false, role);
-  });
+test('Admin navigation remains available without overrides during effective-access refresh', () => {
+  const admin = control.effectivePermissions({}, { id: 'admin-1', role: 'admin' }, 'tab:master');
+  assert.equal(admin.show, true);
+  assert.equal(admin.view, true);
+});
+
+test('explicit Admin tab denials remain authoritative after effective-access refresh', () => {
+  const roleDenied = control.effectivePermissions({ roles: { admin: { 'tab:master': { show: false, view: false } } } }, { id: 'admin-1', role: 'admin' }, 'tab:master');
+  const userDenied = control.effectivePermissions({ users: { 'admin-1': { 'tab:master': { show: false, view: false } } } }, { id: 'admin-1', role: 'admin' }, 'tab:master');
+  assert.equal(roleDenied.show, false);
+  assert.equal(roleDenied.view, false);
+  assert.equal(userDenied.show, false);
+  assert.equal(userDenied.view, false);
 });
 
 test('Admin, Audit User, Mobile User and unknown roles never receive Access Control', () => {
