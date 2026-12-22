@@ -435,6 +435,13 @@
                 <label>Device ID<input name="deviceId" id="barcodeDeviceId" readonly></label>
                 <label class="barcode-beep"><span aria-hidden="true">◖))</span><span id="barcodeBeepLabel">Beep: ON</span><input id="barcodeBeep" type="checkbox" role="switch" aria-label="Scan beep" checked></label>
               </div>
+              <div class="barcode-bin-override-row">
+                <label for="barcodeBinOverride">One-time bin override <span class="muted">(optional)</span>
+                  <div class="inline-field"><input name="binOverride" id="barcodeBinOverride" list="barcodeBinOptions" autocomplete="off" maxlength="8" placeholder="Leave blank to use active bin"><button class="btn light icon-btn" id="clearBarcodeBinOverride" type="button" title="Clear one-time override" aria-label="Clear one-time override">×</button></div>
+                </label>
+                <button class="btn light barcode-bin-override-rearm" id="barcodeBinOverrideRearm" type="button" hidden>Use override for next scan</button>
+                <small id="barcodeBinOverrideStatus" role="status" aria-live="polite">Validate before scanning; blank keeps the active bin.</small>
+              </div>
             </form>
               <div class="barcode-entry-panels">
                 <section class="barcode-input-panel" aria-labelledby="barcodeInputTitle">

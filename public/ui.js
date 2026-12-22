@@ -166,6 +166,11 @@
     barcodeBinValidationError: '',
     barcodeBinValidationPending: false,
     barcodeBinValidationPendingKey: '',
+    validatedBarcodeBinOverride: '',
+    barcodeBinOverridePendingKey: '',
+    barcodeBinOverrideClaim: null,
+    barcodeBinOverrideRequiresRearm: false,
+    barcodeBinOverrideLookupRequestId: 0,
     deviceRefreshTimer: null,
     lastRealtimeAt: 0,
     dashboardFallbackBusy: false,
@@ -4811,6 +4816,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (!activeAuditMatchesScan(scan)) {
       return;
     }
+    completeBarcodeBinOverride(scan);
     const realtimeId = scan.scanId || scan.uniqueScanId || scan._id || scan.syncKey || '';
     if (realtimeId) {
       if (state.recentRealtimeScanIds.has(realtimeId)) return;
@@ -6496,7 +6502,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           clientScanId: record.clientScanId || record.localId || record.scanId,
           clientSyncKey: record.clientSyncKey || record.syncKey
         }));
-        const smartBinEligibleScan = ['INWARD', 'DAMAGE', 'AUDIT'].includes(outbound.scanType);
+        const smartBinEligibleScan = outbound.scanBinOverrideApplied !== true
+          && ['INWARD', 'DAMAGE', 'AUDIT'].includes(outbound.scanType);
         if (state.smartBinSettings?.enabled !== false && smartBinEligibleScan && outbound.dealerCode && outbound.auditId && outbound.partNumber && outbound.binLocation) {
           try {
             let suggestion = localSmartBinSuggestion(outbound);
@@ -14089,6 +14096,117 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return validateScanBinForForm(form, 'binLocation', 'validatedBarcodeBin', updateBarcodeWorkspace);
   }
 
+  function barcodeBinOverrideKey(dealerCode, binLocation) {
+    return scanBinValidationScopeKey(dealerCode, binLocation, 'INWARD', 'barcode-override');
+  }
+
+  function setBarcodeBinOverrideStatus(message, isError = false) {
+    const status = $('#barcodeBinOverrideStatus');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error-text', Boolean(isError));
+  }
+
+  async function validateBarcodeBinOverride(form = $('#barcodeScanForm')) {
+    const input = form?.elements.binOverride;
+    if (!input || state.barcodeBinOverrideClaim) return false;
+    input.value = cleanDealerCode(input.value);
+    const binLocation = input.value;
+    const dealerCode = cleanDealerCode(form.elements.dealerCode.value || currentDealerCode());
+    state.validatedBarcodeBinOverride = '';
+    state.barcodeBinOverrideRequiresRearm = false;
+    $('#barcodeBinOverrideRearm').hidden = true;
+    if (!binLocation) {
+      setBarcodeBinOverrideStatus(`Leave blank to keep using active bin ${cleanDealerCode(form.elements.binLocation.value) || '—'}.`);
+      return true;
+    }
+    if (!dealerCode || binLocation.length > 8 || /[\r\n\t]/.test(binLocation) || ['NULL', 'UNDEFINED'].includes(binLocation)) {
+      setBarcodeBinOverrideStatus('Enter a valid bin location of 1–8 characters.', true);
+      return false;
+    }
+    const key = barcodeBinOverrideKey(dealerCode, binLocation);
+    state.barcodeBinOverridePendingKey = key;
+    setBarcodeBinOverrideStatus(`Validating ${binLocation}…`);
+    try {
+      const result = await ensureScanBinReady(dealerCode, binLocation, 'INWARD', 'barcode-override');
+      if (state.barcodeBinOverridePendingKey !== key
+        || barcodeBinOverrideKey(form.elements.dealerCode.value || currentDealerCode(), input.value) !== key) return false;
+      state.validatedBarcodeBinOverride = result?.valid ? key : '';
+      if (!result?.valid) {
+        setBarcodeBinOverrideStatus(result?.message || `Bin ${binLocation} is not available.`, true);
+        return false;
+      }
+      const binOptions = $('#barcodeBinOptions');
+      if (binOptions && !Array.from(binOptions.options || []).some(option => cleanDealerCode(option.value) === binLocation)) {
+        const option = document.createElement('option');
+        option.value = binLocation;
+        binOptions.append(option);
+      }
+      const activeBin = cleanDealerCode(form.elements.binLocation.value) || '—';
+      setBarcodeBinOverrideStatus(`Bin ${binLocation} validated for one scan. Active bin ${activeBin} stays unchanged.`);
+      if (String($('#barcodeRaw')?.value || '').trim()) scheduleBarcodeAutosave(0);
+      return true;
+    } catch (error) {
+      if (barcodeBinOverrideKey(form.elements.dealerCode.value || currentDealerCode(), input.value) === key) {
+        state.validatedBarcodeBinOverride = '';
+        setBarcodeBinOverrideStatus(error.message || `Could not validate bin ${binLocation}.`, true);
+      }
+      return false;
+    } finally {
+      if (state.barcodeBinOverridePendingKey === key) state.barcodeBinOverridePendingKey = '';
+    }
+  }
+
+  function completeBarcodeBinOverride(scan = {}) {
+    const claim = state.barcodeBinOverrideClaim;
+    const scanId = clean(scan.uniqueScanId || scan.scanId || scan._id || '');
+    const savedBin = cleanDealerCode(scan.binLocation || scan.bin || '');
+    if (!claim || !scanId || scanId !== claim.scanId || savedBin !== claim.binLocation) return false;
+    state.barcodeBinOverrideClaim = null;
+    state.validatedBarcodeBinOverride = '';
+    state.barcodeBinOverrideRequiresRearm = false;
+    const input = $('#barcodeBinOverride');
+    if (input) {
+      input.disabled = false;
+      if (cleanDealerCode(input.value) === claim.binLocation) input.value = '';
+    }
+    $('#barcodeBinOverrideRearm').hidden = true;
+    setBarcodeBinOverrideStatus(`Saved ${scan.partNumber || scan.part || 'scan'} in ${claim.binLocation}. Active bin ${cleanDealerCode($('#barcodeBinLocation')?.value) || '—'} is unchanged.`);
+    return true;
+  }
+
+  function releaseBarcodeBinOverride(capture) {
+    const claim = state.barcodeBinOverrideClaim;
+    if (!claim || !capture?.binOverrideClaim || claim.scanId !== capture.binOverrideClaim.scanId) return;
+    const scanId = claim.scanId;
+    const stillPending = getSyncQueue().some((row) => clean(row.uniqueScanId || row.scanId || row.localId || '') === scanId);
+    if (stillPending) return;
+    state.barcodeBinOverrideClaim = null;
+    state.barcodeBinOverrideRequiresRearm = true;
+    const input = $('#barcodeBinOverride');
+    if (input) input.disabled = false;
+    $('#barcodeBinOverrideRearm').hidden = false;
+    setBarcodeBinOverrideStatus(`Bin ${claim.binLocation} is retained. Rescan the same part, then choose “Use override for next scan” to retry.`, true);
+  }
+
+  async function loadBarcodeExistingBinsForOverride(partNumber, activeBin, dealerCode, auditId) {
+    const status = $('#barcodePartLocationStatus');
+    if (!status || !partNumber || !dealerCode) return [];
+    const requestId = ++state.barcodeBinOverrideLookupRequestId;
+    status.textContent = 'Checking existing bin locations…';
+    try {
+      const data = await api('/api/scans/smart-bin-check', { method: 'POST', timeoutMs: 5000,
+        body: { dealerCode, auditId, partNumber, binLocation: activeBin, scanType: 'INWARD' } });
+      if (requestId !== state.barcodeBinOverrideLookupRequestId) return [];
+      const bins = Array.from(new Set((data.existingBins || []).map((row) => cleanDealerCode(row.binLocation)).filter(Boolean)));
+      status.textContent = bins.length ? `Existing locations for ${partNumber}: ${bins.join(' · ')}` : `No existing bin locations found for ${partNumber}.`;
+      return bins;
+    } catch (error) {
+      if (requestId === state.barcodeBinOverrideLookupRequestId) status.textContent = `Existing locations unavailable: ${error.message}`;
+      return [];
+    }
+  }
+
   function updateBarcodeWorkspace(form = $('#barcodeScanForm')) {
     if (!form) return;
     syncScanTypeButtons(form.elements.type.value);
@@ -14105,6 +14223,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     form.elements.binLocation.required = !autoOutward;
     form.elements.binLocation.disabled = autoOutward;
     const inward = form.elements.type.value === 'INWARD';
+    const overrideRow = $('.barcode-bin-override-row');
+    const overrideInput = form.elements.binOverride;
+    if (overrideRow) overrideRow.hidden = !inward;
+    if (overrideInput) overrideInput.disabled = !inward || Boolean(state.barcodeBinOverrideClaim);
     const binReady = Boolean(bin) && state.validatedBarcodeBin === binValidationKey(form.elements.dealerCode.value, bin, 'barcode');
     form.elements.rawScan.disabled = inward && !binReady;
     form.elements.part.disabled = inward ? !binReady : !bin && !autoOutward;
@@ -14494,8 +14616,42 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       }
       fillBarcodePartFromRaw();
       const payload = formObject(form);
+      const overrideInput = form.elements.binOverride;
+      const overrideBin = cleanDealerCode(overrideInput?.value || '');
+      const dealerCode = cleanDealerCode(payload.dealerCode || currentDealerCode());
+      const overrideKey = overrideBin ? barcodeBinOverrideKey(dealerCode, overrideBin) : '';
+      if (form.elements.type.value === 'INWARD' && overrideBin && state.barcodeBinOverrideRequiresRearm) {
+        setBarcodeBinOverrideStatus(`Bin ${overrideBin} is retained after the previous save failed. Review it, then click “Use override for next scan” before rescanning.`, true);
+        return;
+      }
+      if (form.elements.type.value === 'INWARD' && overrideBin && !state.barcodeBinOverrideClaim
+        && state.validatedBarcodeBinOverride !== overrideKey) {
+        setLivePill('barcodeReadyStatus', 'Validate one-time bin override first', false);
+        setBarcodeBinOverrideStatus(`Press Enter in the override field to validate ${overrideBin} before scanning.`, true);
+        overrideInput?.focus();
+        return;
+      }
+      const useOverrideForThisCapture = form.elements.type.value === 'INWARD' && Boolean(overrideBin) && !state.barcodeBinOverrideClaim;
+      const savedBin = useOverrideForThisCapture ? overrideBin : bin;
+      delete payload.binOverride;
+      payload.binLocation = savedBin;
+      payload.bin = savedBin;
+      if (useOverrideForThisCapture) {
+        payload.binSelectionMode = 'ONE_TIME_OVERRIDE';
+        payload.scanBinOverrideApplied = true;
+      }
+      const capturePayload = normalizeScanPayload(payload);
+      capturePayload.uniqueScanId = capturePayload.uniqueScanId || capturePayload.syncKey;
+      capturePayload.scanId = capturePayload.scanId || capturePayload.uniqueScanId;
+      const binOverrideClaim = useOverrideForThisCapture ? {
+        scanId: capturePayload.uniqueScanId,
+        binLocation: overrideBin,
+        dealerCode,
+        auditId: cleanDealerCode(payload.auditId || activeAuditIdForDealer(dealerCode)),
+        partNumber: capturePayload.partNumber || capturePayload.part || ''
+      } : null;
       const normalizedRaw = normalizePartText(capturedRaw);
-      const key = [payload.dealerCode, bin, payload.type, normalizedRaw].join('|');
+      const key = [dealerCode, savedBin, payload.type, normalizedRaw].join('|');
       if (state.barcodeLastCaptureKey === key && Date.now() - state.barcodeLastAt < 3000) {
         setLivePill('barcodeReadyStatus', 'Duplicate blocked', false);
         playScanTone('error');
@@ -14503,10 +14659,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         resetBarcodeScanFields(form);
         return;
       }
+      if (binOverrideClaim) {
+        state.barcodeBinOverrideClaim = binOverrideClaim;
+        overrideInput.disabled = true;
+        setBarcodeBinOverrideStatus(`${overrideBin} assigned to ${binOverrideClaim.partNumber || 'this scan'}; active bin ${bin} stays unchanged.`);
+        loadBarcodeExistingBinsForOverride(binOverrideClaim.partNumber, bin, dealerCode, binOverrideClaim.auditId).catch(() => undefined);
+      }
       state.barcodeLastCaptureKey = key;
       state.barcodeLastRaw = normalizedRaw;
       state.barcodeLastAt = Date.now();
-      state.barcodeCaptureQueue.push({ payload, raw: capturedRaw });
+      state.barcodeCaptureQueue.push({ payload: capturePayload, raw: capturedRaw, binOverrideClaim });
       // Free the physical input immediately, so the next USB capture cannot be
       // appended to an in-flight scan. Each snapshot still uses submitScan.
       input.value = '';
@@ -14526,9 +14688,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       state.barcodeAutoSaving = true;
       setStatusPill('barcodeReadyStatus', state.barcodeCaptureQueue.length ? 'Saving · queued scans pending' : 'Saving...', 'yellow');
       Promise.resolve(submitScan(form, { backgroundRefresh: true, expectedRaw: capture.raw, payload: capture.payload }))
+        .then((result) => {
+          if (result?.status === 'synced' && result?.scan) completeBarcodeBinOverride(result.scan);
+          else releaseBarcodeBinOverride(capture);
+          return result;
+        })
         .catch((error) => {
           // submitScan persists barcode captures locally before the network
           // request. Keep draining the in-memory queue if one capture fails.
+          releaseBarcodeBinOverride(capture);
           setLivePill('barcodeReadyStatus', 'Pending / Failed — check sync queue', false);
           playScanTone('error');
           toast(error.message || 'Scan is pending and will retry', 'error');
@@ -15459,6 +15627,42 @@ if (expectedBin && expectedDealer &&
             .catch(console.warn);
     }, 500);
 }
+    });
+    $('#barcodeBinOverride')?.addEventListener('input', (event) => {
+      event.target.value = cleanDealerCode(event.target.value);
+      state.validatedBarcodeBinOverride = '';
+      state.barcodeBinOverrideRequiresRearm = false;
+      $('#barcodeBinOverrideRearm').hidden = true;
+      const value = event.target.value;
+      setBarcodeBinOverrideStatus(value
+        ? `Press Enter to validate ${value}; it will apply to one scan only.`
+        : `Leave blank to keep using active bin ${cleanDealerCode($('#barcodeBinLocation')?.value) || '—'}.`);
+    });
+    $('#barcodeBinOverride')?.addEventListener('change', () => validateBarcodeBinOverride().catch(console.warn));
+    $('#barcodeBinOverride')?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      validateBarcodeBinOverride().catch(console.warn);
+    });
+    $('#clearBarcodeBinOverride')?.addEventListener('click', () => {
+      if (state.barcodeBinOverrideClaim) return;
+      $('#barcodeBinOverride').value = '';
+      state.validatedBarcodeBinOverride = '';
+      state.barcodeBinOverrideRequiresRearm = false;
+      $('#barcodeBinOverrideRearm').hidden = true;
+      setBarcodeBinOverrideStatus(`Leave blank to keep using active bin ${cleanDealerCode($('#barcodeBinLocation')?.value) || '—'}.`);
+      $('#barcodeBinOverride').focus();
+    });
+    $('#barcodeBinOverrideRearm')?.addEventListener('click', () => {
+      const input = $('#barcodeBinOverride');
+      const key = barcodeBinOverrideKey($('#barcodeScanForm').elements.dealerCode.value, input.value);
+      if (state.validatedBarcodeBinOverride !== key) {
+        validateBarcodeBinOverride().catch(console.warn);
+        return;
+      }
+      state.barcodeBinOverrideRequiresRearm = false;
+      $('#barcodeBinOverrideRearm').hidden = true;
+      setBarcodeBinOverrideStatus(`Bin ${cleanDealerCode(input.value)} is ready for one scan. Active bin ${cleanDealerCode($('#barcodeBinLocation').value) || '—'} stays unchanged.`);
     });
     $('#barcodePartNumber')?.addEventListener('input', () => {
       const form = $('#barcodeScanForm');

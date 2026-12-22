@@ -8,6 +8,7 @@ function scannerHarness(options = {}) {
   const timers = new Map();
   const nodes = new Map();
   const saves = [];
+  const submissions = [];
   let clock = 10000;
   let timerId = 0;
   const node = (selector) => {
@@ -21,12 +22,26 @@ function scannerHarness(options = {}) {
   node('[name="binLocation"]').value = 'A1';
   node('#barcodeScanForm').elements = {
     type: node('[name="type"]'), binLocation: node('[name="binLocation"]'),
+    binOverride: node('#barcodeBinOverride'),
     part: node('[name="part"]'), qty: node('[name="qty"]'),
     regdNo: node('#barcodeScanForm [name="regdNo"]'), jobCardNo: node('#barcodeScanForm [name="jobCardNo"]')
   };
   const context = {
-    $: node, $$: () => [], state: { barcodeCaptureQueue: [], barcodeAutoSaving: false, barcodeSaveActiveCount: 0, barcodeLastRaw: '', barcodeLastAt: 0 },
+    $: node, $$: () => [], state: { barcodeCaptureQueue: [], barcodeAutoSaving: false, barcodeSaveActiveCount: 0,
+      barcodeBinOverrideClaim: null, barcodeBinOverrideRequiresRearm: false, barcodeBinOverrideLookupRequestId: 0,
+      validatedBarcodeBinOverride: '', barcodeLastRaw: '', barcodeLastAt: 0 },
     normalizePartText: value => String(value).trim().toUpperCase(),
+    clean: value => String(value ?? '').trim(),
+    cleanDealerCode: value => String(value ?? '').trim().toUpperCase(),
+    parseRawScanText: () => ({}),
+    scanBinValidationScopeKey: (dealer, bin, _type, source) => `${dealer}|${bin}|${source}`,
+    barcodeBinOverrideKey: (dealer, bin) => `${dealer}|${bin}|barcode-override`,
+    normalizeScanPayload: payload => ({ ...payload, syncKey: payload.syncKey || `SYNC-${payload.rawScan}`,
+      uniqueScanId: payload.uniqueScanId || payload.syncKey || `SYNC-${payload.rawScan}` }),
+    setBarcodeBinOverrideStatus: () => {},
+    getSyncQueue: () => [],
+    api: async () => ({ existingBins: [] }),
+    activeAuditIdForDealer: () => 'AUD1',
     Date: { now: () => clock },
     window: { DakshScanParser: { validateScannerSequence: () => ({ valid: true, requiresIdentityLookup: false }) } },
     setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, at: clock + delay }); return id; },
@@ -35,18 +50,24 @@ function scannerHarness(options = {}) {
     lockBarcodeDuplicateNotice: () => false, setLivePill: () => {}, setStatusPill: () => {},
     playScanTone: () => {}, toast: () => {}, fillBarcodePartFromRaw: () => {}, focusNextBarcodeField: () => {},
     acceptBarcodeBinQr: () => false,
-    formObject: () => ({ dealerCode: '11646', binLocation: node('[name="binLocation"]').value, type: node('[name="type"]').value, rawScan: node('#barcodeRaw').value }),
-    submitScan: async (_form, saveOptions) => { saves.push(saveOptions.expectedRaw); if (options.waitForSave) await options.waitForSave(saveOptions.expectedRaw); }
+    formObject: () => ({ dealerCode: '11646', binLocation: node('[name="binLocation"]').value,
+      type: node('[name="type"]').value, rawScan: node('#barcodeRaw').value, partNumber: node('[name="part"]').value }),
+    submitScan: async (_form, saveOptions) => {
+      saves.push(saveOptions.expectedRaw);
+      submissions.push(saveOptions.payload);
+      if (options.waitForSave) await options.waitForSave(saveOptions.expectedRaw);
+      return { success: true, status: 'synced', scan: { ...saveOptions.payload } };
+    }
   };
   vm.createContext(context);
-  const start = source.indexOf('  function scheduleBarcodeAutosave(');
+  const start = source.indexOf('  function completeBarcodeBinOverride(');
   const end = source.indexOf('  function labelEndpoint(', start);
   vm.runInContext(source.slice(start, end), context);
   const handlersStart = source.indexOf("    $('#barcodeScanForm').addEventListener('submit'");
   const handlersEnd = source.indexOf("    $$('#manualScanForm", handlersStart);
   vm.runInContext(source.slice(handlersStart, handlersEnd), context);
   return {
-    context, saves, node,
+    context, saves, submissions, node,
     async advance(ms) {
       clock += ms;
       for (const [id, timer] of Array.from(timers)) {
@@ -121,6 +142,60 @@ test('scanner accepts later captures while two bounded saves are in flight', asy
   assert.equal(h.context.state.barcodeCaptureQueue.length, 0);
   assert.equal(h.context.state.barcodeSaveActiveCount, 0);
   assert.deepEqual(h.saves, ['PART111', 'PART222', 'PART333']);
+});
+
+test('one-time bin override changes only its scan and clears after the saved confirmation', async () => {
+  let releaseOverride;
+  const h = scannerHarness({ waitForSave: raw => raw === 'PART111'
+    ? new Promise(resolve => { releaseOverride = resolve; })
+    : Promise.resolve() });
+  h.node('#barcodeBinOverride').value = 'A5';
+  h.context.state.validatedBarcodeBinOverride = '11646|A5|barcode-override';
+
+  h.input('PART111');
+  await h.advance(200);
+  assert.equal(h.submissions[0].binLocation, 'A5');
+  assert.equal(h.node('[name="binLocation"]').value, 'A1', 'active bin remains unchanged while override saves');
+  assert.equal(h.context.state.barcodeBinOverrideClaim.binLocation, 'A5');
+  assert.equal(h.node('#barcodeBinOverride').disabled, true);
+
+  h.input('PART222');
+  await h.advance(200);
+  assert.equal(h.submissions[1].binLocation, 'A1', 'next scan uses the active bin');
+  releaseOverride();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.context.state.barcodeBinOverrideClaim, null);
+  assert.equal(h.node('#barcodeBinOverride').value, '');
+  assert.equal(h.node('[name="binLocation"]').value, 'A1');
+});
+
+test('unvalidated one-time bin override blocks the scan without clearing its capture', async () => {
+  const h = scannerHarness();
+  h.node('#barcodeBinOverride').value = 'A5';
+  h.input('PART111');
+  await h.advance(200);
+  assert.equal(h.saves.length, 0);
+  assert.equal(h.context.state.barcodeCaptureQueue.length, 0);
+  assert.equal(h.node('#barcodeRaw').value, 'PART111');
+  assert.equal(h.node('[name="binLocation"]').value, 'A1');
+});
+
+test('failed one-time override stays visible and does not spill to the next part', async () => {
+  const h = scannerHarness();
+  const claim = { scanId: 'override-1', binLocation: 'A5' };
+  h.node('#barcodeBinOverride').value = 'A5';
+  h.node('#barcodeBinOverride').disabled = true;
+  h.context.state.barcodeBinOverrideClaim = claim;
+  h.context.releaseBarcodeBinOverride({ binOverrideClaim: claim });
+  assert.equal(h.context.state.barcodeBinOverrideRequiresRearm, true);
+  assert.equal(h.node('#barcodeBinOverride').disabled, false);
+  assert.equal(h.node('#barcodeBinOverride').value, 'A5');
+  h.context.state.validatedBarcodeBinOverride = '11646|A5|barcode-override';
+  h.input('PART333');
+  await h.advance(200);
+  assert.equal(h.saves.length, 0, 'a failed override must be deliberately re-armed before another scan can use it');
+  assert.equal(h.node('#barcodeRaw').value, 'PART333');
 });
 
 test('audit users do not poll the admin-only devices endpoint', async () => {

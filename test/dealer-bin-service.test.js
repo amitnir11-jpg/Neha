@@ -60,6 +60,26 @@ test('an explicit inward entry creates a missing bin only for the requested deal
   assert.equal(Bin.records.size, 1);
 });
 
+test('simultaneous explicit inward requests for one bin converge on one dealer bin', async () => {
+  const Bin = binModel();
+  Bin.create = async row => {
+    const key = `${row.dealerCode}:${row.binCode}`;
+    if (Bin.records.has(key)) throw Object.assign(new Error('unique dealer/bin key'), { code: 'P2002' });
+    await Promise.resolve();
+    if (Bin.records.has(key)) throw Object.assign(new Error('unique dealer/bin key'), { code: 'P2002' });
+    const value = { ...row };
+    Bin.records.set(key, value);
+    return value;
+  };
+  const results = await Promise.all([
+    ensureActiveDealerBin('11646', 'A5', { Bin, createForInward: true }),
+    ensureActiveDealerBin('11646', 'A5', { Bin, createForInward: true })
+  ]);
+  assert.equal(Bin.records.size, 1);
+  assert.ok(results.every(result => result.bin.binCode === 'A5'));
+  assert.equal(results.filter(result => result.created).length, 1);
+});
+
 test('non-explicit callers cannot create bins from scanner input', async () => {
   const Bin = binModel();
   await assert.rejects(() => ensureActiveDealerBin('11646', ' 2 ', { Bin }), {
