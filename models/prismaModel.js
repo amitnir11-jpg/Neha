@@ -1023,6 +1023,16 @@ function filterSeed(filter = {}) {
 function createModel(config) {
   const delegateName = config.delegate;
   const tableName = config.tableName;
+  const defaultWriteIsolationLevel = config.writeIsolationLevel
+    || (['user', 'device'].includes(String(delegateName || '').toLowerCase())
+      ? Prisma.TransactionIsolationLevel.ReadCommitted
+      : undefined);
+  const writeTransactionOptions = (options = {}) => ({
+    ...options,
+    ...(options.isolationLevel || !defaultWriteIsolationLevel
+      ? {}
+      : { isolationLevel: defaultWriteIsolationLevel })
+  });
   const indexes = config.indexes || [];
   const defaults = config.defaults || {};
   const resolvedMirrorFields = modelMirrorFields(config.name);
@@ -1056,7 +1066,7 @@ function createModel(config) {
       // updates. Retry the complete upsert on Prisma's retryable write conflict,
       // using the same transaction policy as updateOne/findOneAndUpdate.
       if (!inDatabaseTransaction()) {
-        return withDatabaseTransaction(() => this.__save(input, options));
+        return withDatabaseTransaction(() => this.__save(input, options), writeTransactionOptions(options));
       }
       const rawId = input._id || input.id || randomUUID();
       const id = String(rawId);
@@ -1171,7 +1181,7 @@ function createModel(config) {
     }
 
     static async updateOne(filter = {}, update = {}, options = {}) {
-      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.updateOne(filter, update, options));
+      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.updateOne(filter, update, options), writeTransactionOptions(options));
       const existing = await this.findOne(filter).lean();
       if (!existing) {
         if (!options.upsert) return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 };
@@ -1185,14 +1195,14 @@ function createModel(config) {
     }
 
     static async updateMany(filter = {}, update = {}) {
-      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.updateMany(filter, update));
+      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.updateMany(filter, update), writeTransactionOptions());
       const rows = await this.find(filter).lean();
       for (const row of rows) await this.__save(applyUpdate(row, update), { isNew: false });
       return { matchedCount: rows.length, modifiedCount: rows.length };
     }
 
     static async __findOneAndUpdate(filter = {}, update = {}, options = {}) {
-      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.__findOneAndUpdate(filter, update, options));
+      if (!inDatabaseTransaction()) return withDatabaseTransaction(() => this.__findOneAndUpdate(filter, update, options), writeTransactionOptions(options));
       const existing = await this.findOne(filter).lean();
       if (!existing) {
         if (!options.upsert) return null;
@@ -1300,9 +1310,9 @@ function createModel(config) {
     // Callers choose a small batch size so parameter counts stay bounded.
     static async bulkUpsertBy(records = [], keyFields = [], options = {}) {
       if (!inDatabaseTransaction()) {
-        return withDatabaseTransaction(() => this.bulkUpsertBy(records, keyFields, options), {
+        return withDatabaseTransaction(() => this.bulkUpsertBy(records, keyFields, options), writeTransactionOptions({
           timeout: options.timeout || 60000
-        });
+        }));
       }
       if (!records.length) return { insertedCount: 0, updatedCount: 0 };
       const keys = keyFields.filter((field) => resolvedMirrorFields.includes(field));
