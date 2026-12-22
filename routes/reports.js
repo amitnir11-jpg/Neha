@@ -14,6 +14,7 @@ const { calculateInventoryLedger } = require('../services/InventoryCalculationSe
 const { summarizeAuditValuation } = require('../utils/auditValuation');
 const Inventory = require('../models/Inventory');
 const Dealer = require('../models/Dealer');
+const User = require('../models/User');
 const router = reportModule;
 const getDakshReportLogoId = typeof reportModule.getDakshReportLogoId === 'function'
   ? reportModule.getDakshReportLogoId
@@ -3997,3 +3998,4 @@ module.exports = router;
 module.exports.handleReport = handleReport;
 module.exports.emailReport = emailReport;
 module.exports.applyCurrentUserDetails = applyCurrentUserDetails;
+module.exports.refreshUserDealerWiseIdentity = refreshUserDealerWiseIdentity;
