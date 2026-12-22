@@ -10976,14 +10976,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   function binTransferCriteria(form = activeBinTransferForm()) {
     const sourceSelect = $('[name="sourceBin"], [name="fromBin"]', form);
     const selectedBins = sourceSelect?.multiple ? Array.from(sourceSelect.selectedOptions).map((option) => option.value).filter(Boolean) : [];
-    const selectAll = selectedBins.includes('ALL');
     const validBins = sourceSelect ? Array.from(sourceSelect.options).filter((option) => option.value && option.value !== 'ALL').map((option) => option.value) : [];
-    const fromBins = selectAll ? validBins : selectedBins.filter((bin) => bin !== 'ALL');
+    const allSourceBins = selectedBins.includes('ALL')
+      || (validBins.length > 0 && validBins.every((bin) => selectedBins.includes(bin)));
+    const fromBins = allSourceBins ? validBins : selectedBins.filter((bin) => bin !== 'ALL');
     return {
       dealerCode: cleanDealerCode($('[name="dealerCode"]', form)?.value || ''),
       fromBins,
-      allSourceBins: selectAll,
-      fromBin: selectAll ? 'ALL' : fromBins.length === 1 ? fromBins[0] : fromBins.join(','),
+      allSourceBins,
+      fromBin: allSourceBins ? 'ALL' : fromBins.length === 1 ? fromBins[0] : fromBins.join(','),
       toBin: $('[name="destinationBin"], [name="toBin"]', form)?.value || ''
     };
   }
@@ -11319,7 +11320,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     binTransferPartsRequested = true;
     $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
     setText('binTransferPartsCount', 'Loading...');
-    await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
+    if (allSourceBins) {
+      // There is no existing destination outside an all-bin source selection.
+      // Avoid recomputing the whole stock ledger before the all-bin parts read;
+      // an explicitly created empty destination is still added by the normal
+      // destination option renderer.
+      applyDestinationBinOptions({ bins: [], message: 'All active bins are selected as sources. Create a new destination bin to transfer stock.' }, selectedMainDestinationBin());
+    } else {
+      await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
+    }
     const query = new URLSearchParams({ dealerCode });
     if (allSourceBins) query.set('sourceBin', 'ALL');
     else fromBins.forEach((bin) => query.append('sourceBins', bin));
@@ -16326,11 +16335,7 @@ if (expectedBin && expectedDealer &&
           else next.delete(event.target.dataset.sourceBin);
           setSourceBins(select, Array.from(next));
         }
-        const { dealerCode, fromBins, toBin } = binTransferCriteria(activeBinTransferForm());
-        const destinationLoad = loadBinTransferDestinationBins(dealerCode, fromBins, toBin);
-        destinationLoad
-          .then(() => loadBinTransferParts(activeBinTransferForm()))
-          .catch((error) => toast(error.message, 'error'));
+        loadBinTransferParts(activeBinTransferForm()).catch((error) => toast(error.message, 'error'));
       });
     });
     document.addEventListener('pointerdown', (event) => {

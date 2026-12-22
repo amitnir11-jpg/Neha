@@ -1,6 +1,7 @@
 const Inventory = require('../models/Inventory');
 const { resolveCurrentAudit, calculateInventoryLedger } = require('./InventoryCalculationService');
 const { getPrismaClient } = require('./prisma');
+const { getCachedResponse } = require('../utils/safeCache');
 
 function availablePartsFromLedger(ledger) {
   const details = new Map(ledger.parts.map(part => [part.partNumber, part]));
@@ -17,6 +18,7 @@ async function getAvailableQrStock(dealerCode, dependencies = {}) {
   if (!dealer || dealer === 'ALL') return { parts: [], bins: new Map() };
   const scope = await (dependencies.resolveCurrentAudit || resolveCurrentAudit)(dealer, { auditMode: 'current' });
   if (!['ACTIVE','IN_PROGRESS'].includes(scope.auditStatus)) return { scope, parts: [], bins: new Map() };
+  const buildSnapshot = async () => {
   // Use the same accepted transaction scope and movement calculation as the
   // Bin Transfer / bin-wise stock workflow, never raw history or master stock.
   const loadRows = dependencies.loadRows || (async filter => Inventory.find(
@@ -53,6 +55,21 @@ async function getAvailableQrStock(dealerCode, dependencies = {}) {
   const bins = new Map();
   parts.forEach(part => bins.set(part.binLocation, (bins.get(part.binLocation) || 0) + part.qty));
   return { scope, parts, bins };
+  };
+
+  // Fixture-backed callers must remain isolated. Production callers share a
+  // short lived snapshot across bin pickers and the all-bin parts list; stock
+  // writes invalidate these tags and dealer/audit scope versions immediately.
+  if (Object.keys(dependencies).length) return buildSnapshot();
+  const cached = await getCachedResponse('available-qr-stock', {
+    dealerCode: scope.dealerCode,
+    auditId: scope.auditId
+  }, buildSnapshot, {
+    ttlMs: 15_000,
+    tags: ['inventory', 'scans', 'bins', 'master', 'catalogue'],
+    scope: { dealerCode: scope.dealerCode, auditId: scope.auditId }
+  });
+  return cached.data;
 }
 
 module.exports = { getAvailableQrStock, availablePartsFromLedger };

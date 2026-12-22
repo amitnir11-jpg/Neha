@@ -149,6 +149,59 @@ function publicPart(row) {
   };
 }
 
+async function groupedPartsFromAvailableStock(scope, options = {}) {
+  const snapshot = await require('../services/QrAvailableStockService').getAvailableQrStock(scope.dealerCode);
+  // Historical audits are intentionally handled by the normal query path.
+  if (clean(snapshot?.scope?.auditId) !== clean(scope.auditId)) return null;
+  const sourceBins = (options.sourceBins || []).map(upper).filter(Boolean);
+  const partNeedle = options.partNumber ? normalizePart(options.partNumber) : '';
+  const byBinPart = new Map();
+  for (const part of snapshot.parts || []) {
+    const bin = upper(part.binLocation);
+    const partNumber = part.partNumber || '';
+    const normalizedPart = normalizePart(partNumber);
+    const quantity = Number(part.qty || 0);
+    if (!(quantity > 0) || !bin || !normalizedPart) continue;
+    if (sourceBins.length && !sourceBins.includes(bin)) continue;
+    if (partNeedle && !normalizedPart.includes(partNeedle)) continue;
+    const key = `${bin}::${normalizedPart}`;
+    const existing = byBinPart.get(key);
+    if (existing) existing.availableQty += quantity;
+    else byBinPart.set(key, {
+      partNumber,
+      partDescription: part.partDescription || '',
+      category: part.category || '',
+      currentBin: bin,
+      availableQty: quantity,
+      dealerCode: scope.dealerCode
+    });
+  }
+  const rows = Array.from(byBinPart.values());
+  if (options.includeMasterFields && rows.length) {
+    const partNumbers = Array.from(new Set(rows.filter(row => !row.partDescription || !row.category)
+      .map(row => normalizePart(row.partNumber)).filter(Boolean)));
+    if (partNumbers.length) {
+      const [catalogueRows, partMasterRows] = await Promise.all([
+        MasterCatalogue.find({ normalizedPartNumber: { $in: partNumbers } })
+          .select('normalizedPartNumber partNumber partDescription partName productCategory category').lean(),
+        MasterPart.find({ normalizedPartNumber: { $in: partNumbers } })
+          .select('normalizedPartNumber partNumber partDescription partName productCategory category').lean()
+      ]);
+      const byPart = new Map();
+      [...catalogueRows, ...partMasterRows].forEach((master) => {
+        const key = normalizePart(master.normalizedPartNumber || master.partNumber);
+        if (key) byPart.set(key, master);
+      });
+      rows.forEach((row) => {
+        const master = byPart.get(normalizePart(row.partNumber)) || {};
+        row.partDescription ||= master.partDescription || master.partName || '';
+        row.category ||= master.productCategory || master.category || '';
+      });
+    }
+  }
+  return rows.map(publicPart);
+}
+
 async function resolveTransferAuditId(dealerCode, requestedAuditId = '') {
   const requested = clean(requestedAuditId);
   if (requested && requested.toLowerCase() !== 'active') return requested;
@@ -163,6 +216,10 @@ async function groupedParts(dealerCode, fromBin = '', auditId = '', options = {}
   const currentAuditId = clean(auditId) || await resolveTransferAuditId(dealerCode);
   if (!currentAuditId) return [];
   const scope = { dealerCode: upper(dealerCode), auditId: currentAuditId };
+  if (options.useAvailableStockSnapshot) {
+    const cachedParts = await groupedPartsFromAvailableStock(scope, options);
+    if (cachedParts) return cachedParts;
+  }
   const filter = applyTransactionScanFilter({ dealerCode: scope.dealerCode, auditId: scope.auditId });
   const clauses = [];
   if (sourceBins.length) {
@@ -767,7 +824,10 @@ router.get('/parts', auth.requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Select one or more Source Bins first' });
     }
     const auditId = await resolveTransferAuditId(dealerCode, req.query.auditId);
-    const parts = await groupedParts(dealerCode, '', auditId, { sourceBins: fromBins, partNumber, includeMasterFields: true });
+    const parts = await groupedParts(dealerCode, '', auditId, {
+      sourceBins: fromBins, partNumber, includeMasterFields: true,
+      useAvailableStockSnapshot: fromBins.length === 0
+    });
     if (req.query.format === 'excel') {
       const workbook = new ExcelJS.Workbook();
       const sheet = workbook.addWorksheet('Available Scanned Parts');
