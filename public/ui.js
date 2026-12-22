@@ -270,6 +270,7 @@
     plainBinSelectedBins: new Set(),
     binMasterRows: [],
     barcodeAutoSaving: false,
+    barcodeSaveActiveCount: 0,
     barcodeCaptureQueue: [],
     barcodeLastCaptureKey: '',
     scanHistoryPage: 1,
@@ -14516,20 +14517,31 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function drainBarcodeCaptures() {
-    if (state.barcodeAutoSaving) return;
+    const maxInFlight = 2;
+    if (!Number.isFinite(Number(state.barcodeSaveActiveCount))) state.barcodeSaveActiveCount = state.barcodeAutoSaving ? 1 : 0;
     const form = $('#barcodeScanForm');
-    state.barcodeAutoSaving = true;
-    try {
-      while (state.barcodeCaptureQueue.length) {
-        const capture = state.barcodeCaptureQueue.shift();
-        setStatusPill('barcodeReadyStatus', 'Saving...', 'yellow');
-        await submitScan(form, { backgroundRefresh: true, expectedRaw: capture.raw, payload: capture.payload });
-      }
-    } catch (error) {
-      playScanTone('error');
-      toast(error.message || 'Scan could not be saved', 'error');
-    } finally {
-      state.barcodeAutoSaving = false;
+    while (state.barcodeCaptureQueue.length && state.barcodeSaveActiveCount < maxInFlight) {
+      const capture = state.barcodeCaptureQueue.shift();
+      state.barcodeSaveActiveCount += 1;
+      state.barcodeAutoSaving = true;
+      setStatusPill('barcodeReadyStatus', state.barcodeCaptureQueue.length ? 'Saving · queued scans pending' : 'Saving...', 'yellow');
+      Promise.resolve(submitScan(form, { backgroundRefresh: true, expectedRaw: capture.raw, payload: capture.payload }))
+        .catch((error) => {
+          // submitScan persists barcode captures locally before the network
+          // request. Keep draining the in-memory queue if one capture fails.
+          setLivePill('barcodeReadyStatus', 'Pending / Failed — check sync queue', false);
+          playScanTone('error');
+          toast(error.message || 'Scan is pending and will retry', 'error');
+        })
+        .finally(() => {
+          state.barcodeSaveActiveCount = Math.max(0, state.barcodeSaveActiveCount - 1);
+          state.barcodeAutoSaving = state.barcodeSaveActiveCount > 0;
+          if (state.barcodeCaptureQueue.length) drainBarcodeCaptures();
+          else if (state.barcodeSaveActiveCount > 0) {
+            const count = state.barcodeSaveActiveCount;
+            setStatusPill('barcodeReadyStatus', `Saving · ${count} other scan${count === 1 ? '' : 's'} pending`, 'yellow');
+          }
+        });
     }
   }
 
@@ -15297,7 +15309,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     });
     window.DAKSH_NAV?.registerSave('manualScanForm', form => submitScan(form, { confirmBeforeSave: false }));
     window.DAKSH_NAV?.registerSave('localPartForm', form => saveLocalPart(form));
-    window.DAKSH_NAV?.registerPending?.($('#barcodeScanForm'), () => state.barcodeAutoSaving || state.barcodeCaptureQueue.length > 0);
+    window.DAKSH_NAV?.registerPending?.($('#barcodeScanForm'), () => state.barcodeAutoSaving || state.barcodeSaveActiveCount > 0 || state.barcodeCaptureQueue.length > 0);
     window.DAKSH_NAV?.registerSave('binTransferForm', () => submitUnifiedBinTransfer());
     window.DAKSH_NAV?.registerSave('binTransferPartsRows', () => submitUnifiedBinTransfer());
     $('#clearCacheReloadBtn')?.addEventListener('click', () => clearDashboardCacheAndReload().catch((error) => toast(error.message, 'error')));

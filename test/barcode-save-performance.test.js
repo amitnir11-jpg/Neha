@@ -25,7 +25,7 @@ function scannerHarness(options = {}) {
     regdNo: node('#barcodeScanForm [name="regdNo"]'), jobCardNo: node('#barcodeScanForm [name="jobCardNo"]')
   };
   const context = {
-    $: node, $$: () => [], state: { barcodeCaptureQueue: [], barcodeAutoSaving: false, barcodeLastRaw: '', barcodeLastAt: 0 },
+    $: node, $$: () => [], state: { barcodeCaptureQueue: [], barcodeAutoSaving: false, barcodeSaveActiveCount: 0, barcodeLastRaw: '', barcodeLastAt: 0 },
     normalizePartText: value => String(value).trim().toUpperCase(),
     Date: { now: () => clock },
     window: { DakshScanParser: { validateScannerSequence: () => ({ valid: true, requiresIdentityLookup: false }) } },
@@ -36,7 +36,7 @@ function scannerHarness(options = {}) {
     playScanTone: () => {}, toast: () => {}, fillBarcodePartFromRaw: () => {}, focusNextBarcodeField: () => {},
     acceptBarcodeBinQr: () => false,
     formObject: () => ({ dealerCode: '11646', binLocation: node('[name="binLocation"]').value, type: node('[name="type"]').value, rawScan: node('#barcodeRaw').value }),
-    submitScan: async (_form, saveOptions) => { saves.push(saveOptions.expectedRaw); if (options.waitForSave) await options.waitForSave(); }
+    submitScan: async (_form, saveOptions) => { saves.push(saveOptions.expectedRaw); if (options.waitForSave) await options.waitForSave(saveOptions.expectedRaw); }
   };
   vm.createContext(context);
   const start = source.indexOf('  function scheduleBarcodeAutosave(');
@@ -95,27 +95,32 @@ test('Save Web Scan uses the same autosave guard as scanner events', async () =>
   assert.deepEqual(h.saves, ['35010ACK00099S']);
 });
 
-test('consecutive scanner captures are preserved while a prior save is in flight', async () => {
-  let release;
-  let first = true;
-  const h = scannerHarness({ waitForSave: () => {
-    if (!first) return Promise.resolve();
-    first = false;
-    return new Promise(resolve => { release = resolve; });
+test('scanner accepts later captures while two bounded saves are in flight', async () => {
+  const started = [];
+  const releases = new Map();
+  const h = scannerHarness({ waitForSave: raw => {
+    started.push(raw);
+    return new Promise(resolve => releases.set(raw, resolve));
   } });
   h.input('PART111');
   await h.advance(200);
+  assert.deepEqual(started, ['PART111']);
   assert.equal(h.node('#barcodeRaw').value, '', 'next physical scan starts with an empty input');
   h.input('PART222');
   await h.advance(200);
+  assert.deepEqual(started, ['PART111', 'PART222'], 'a second scan starts before the first save completes');
   h.input('PART333');
   await h.advance(200);
-  assert.deepEqual(h.saves, ['PART111']);
-  assert.equal(h.context.state.barcodeCaptureQueue.length, 2);
-  release();
+  assert.deepEqual(started, ['PART111', 'PART222'], 'in-flight saves are bounded at two');
+  assert.equal(h.context.state.barcodeCaptureQueue.length, 1);
+  releases.get('PART111')();
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['PART111', 'PART222', 'PART333'], 'a queued scan starts when a slot is released');
+  for (const release of releases.values()) release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.context.state.barcodeCaptureQueue.length, 0);
+  assert.equal(h.context.state.barcodeSaveActiveCount, 0);
   assert.deepEqual(h.saves, ['PART111', 'PART222', 'PART333']);
-  assert.equal(h.context.state.barcodeAutoSaving, false);
 });
 
 test('audit users do not poll the admin-only devices endpoint', async () => {
