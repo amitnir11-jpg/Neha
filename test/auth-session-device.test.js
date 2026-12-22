@@ -8,6 +8,7 @@ const {
   end,
   browserCloseNotice,
   sessionInfo,
+  canForceLogoutRole,
   normalizeSessionSettings,
   DEFAULT_SESSION_SETTINGS
 } = require('../services/AuthSessionService');
@@ -269,6 +270,14 @@ test('force logout revokes the active session and records the administrator acti
     AuditLog.create = original.auditCreate;
     prisma.$transaction = original.transaction;
   }
+});
+
+test('admin session management can end non-super-admin sessions only', () => {
+  assert.equal(canForceLogoutRole('admin', 'admin'), true);
+  assert.equal(canForceLogoutRole('admin', 'audit_user'), true);
+  assert.equal(canForceLogoutRole('admin', 'super_admin'), false);
+  assert.equal(canForceLogoutRole('super_admin', 'super_admin'), true);
+  assert.equal(canForceLogoutRole('audit_user', 'audit_user'), false);
 });
 
 test('pagehide notices do not revoke the current browser session', async () => {

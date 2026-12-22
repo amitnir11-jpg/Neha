@@ -119,6 +119,12 @@ function sessionInfo(user = {}, settings = DEFAULT_SESSION_SETTINGS, now = Date.
   };
 }
 
+function canForceLogoutRole(actorRole, targetRole) {
+  const actor = String(actorRole || '').trim().toLowerCase();
+  const target = String(targetRole || '').trim().toLowerCase();
+  return actor === 'super_admin' || (actor === 'admin' && target !== 'super_admin');
+}
+
 async function audit(eventType, user, req, extras = {}) {
   return AuditLog.create({
     eventType,
@@ -280,7 +286,7 @@ async function end(userId, sessionId, req, eventType = 'auth.logout', reason = '
       sessionId: sid,
       dealerCode: user.activeSessionDealerCode,
       reason,
-      message: eventType === 'auth.force_logout' ? 'Super Admin force logout.' : 'Logout.'
+      message: eventType === 'auth.force_logout' ? 'Administrator force logout.' : 'Logout.'
     });
     return true;
   });
@@ -304,6 +310,7 @@ module.exports = {
   current,
   deviceType,
   sessionInfo,
+  canForceLogoutRole,
   getSettings,
   saveSettings,
   normalizeSessionSettings,

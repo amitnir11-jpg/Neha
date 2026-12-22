@@ -1119,13 +1119,19 @@ router.post('/heartbeat', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/force-logout', requireAuth, requireSuperAdmin, async (req, res) => {
+router.post('/force-logout', requireAuth, requireAdmin, async (req, res) => {
   try {
     const userId = String(req.body.userId || '').trim();
     const reason = String(req.body.reason || '').trim();
     if (!userId || !reason) return res.status(400).json({ success: false, message: 'User ID and reason are required.' });
     const target = await User.findOne({ _id: userId }).lean();
     if (!target) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!authSessions.canForceLogoutRole(req.user.role, target.role)) {
+      return res.status(403).json({ success: false, message: 'Admins cannot terminate a Super Admin session.' });
+    }
+    if (normalizeRole(req.user.role) === 'admin' && String(req.user.id || req.user._id || '') === String(target._id || target.id || '')) {
+      return res.status(403).json({ success: false, message: 'Admins cannot terminate their own session here.' });
+    }
     const ended = await authSessions.end(userId, target.activeSessionId, req, 'auth.force_logout', reason);
     return res.json({ success: true, ended, message: ended ? 'Active session ended.' : 'User has no active session.' });
   } catch (error) { return res.status(500).json({ success: false, message: error.message }); }

@@ -13249,15 +13249,19 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function renderUsers() {
-    const canForceLogout = normalizeUiRole(state.user?.role) === 'super_admin';
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const canForceLogout = ['admin', 'super_admin'].includes(viewerRole);
     $('#userRows').innerHTML = state.users.map((user) => {
       const session = user.session || { status: 'Offline' };
       const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
+      const canEndSession = canForceLogout
+        && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+        && (viewerRole === 'super_admin' || String(user.id) !== String(state.user?.id || state.user?._id || ''));
       return `
       <tr>
         <td>${escapeHtml(user.name)}</td>
         <td>
-          ${canForceLogout ? `<button class="btn light forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${session.status === 'Active' ? '' : 'disabled'}>Force Logout</button>` : ''}
+          ${canEndSession ? `<button class="btn light forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${session.status === 'Active' ? '' : 'disabled'}>Force Logout</button>` : ''}
           ${escapeHtml(user.username)}
         </td>
         <td>${escapeHtml(user.email)}</td>
