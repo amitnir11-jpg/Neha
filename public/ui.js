@@ -7046,6 +7046,27 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return state.sessionSettings;
   }
 
+  async function loadManagedSessions() {
+    const status = $('#managedSessionsStatus');
+    const rows = $('#managedSessionsRows');
+    if (!rows || !isAdmin()) return;
+    if (status) status.textContent = 'Loading sessions...';
+    try {
+      const data = await api('/api/auth/sessions');
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      rows.innerHTML = sessions.map((session) => {
+        const canEnd = session.status === 'Active'
+          && String(session.id) !== String(state.user?.id || state.user?._id || '')
+          && (normalizeUiRole(state.user?.role) === 'super_admin' || normalizeUiRole(session.role) !== 'super_admin');
+        return `<tr><td>${escapeHtml(session.name || session.username || '-')}</td><td>${escapeHtml(session.username || '-')}</td><td>${escapeHtml(roleDisplayName(session.role))}</td><td>${escapeHtml(session.status || 'Offline')}</td><td>${escapeHtml(session.deviceType || session.deviceId || '-')}</td><td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td><td>${canEnd ? `<button class="btn light managedSessionLogoutBtn" type="button" data-id="${escapeHtml(session.id)}" data-username="${escapeHtml(session.username)}">Force Logout</button>` : '-'}</td></tr>`;
+      }).join('') || '<tr><td colspan="7" class="muted">No user sessions found.</td></tr>';
+      if (status) status.textContent = `${sessions.length} account session(s) loaded.`;
+    } catch (error) {
+      if (status) status.textContent = error.message || 'Could not load user sessions.';
+      rows.innerHTML = '<tr><td colspan="7" class="muted">Session list could not be loaded.</td></tr>';
+    }
+  }
+
   function smartBinPromptNodes() {
     return {
       modal: $('#smartBinSuggestionModal'),
@@ -17627,6 +17648,23 @@ if (expectedBin && expectedDealer &&
     $('#sessionRecoveryEnabled')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#sessionHeartbeatInterval')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
     $('#sessionActivityMonitoring')?.addEventListener('change', () => saveAuthSessionSettings().catch((error) => toast(error.message, 'error')));
+    $('#managedSessionsRefreshBtn')?.addEventListener('click', () => loadManagedSessions());
+    $('#managedSessionsRows')?.addEventListener('click', async (event) => {
+      const button = event.target.closest('.managedSessionLogoutBtn');
+      if (!button) return;
+      const username = button.dataset.username || 'this user';
+      if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
+      try {
+        const result = await api('/api/auth/force-logout', {
+          method: 'POST',
+          body: { userId: button.dataset.id, reason: 'Force logout from User Session Management' }
+        });
+        toast(result.ended ? `${username} was logged out.` : result.message);
+        await loadManagedSessions();
+      } catch (error) {
+        toast(error.message || 'Could not end the user session.', 'error');
+      }
+    });
     $('#smartBinExistingBinSelect')?.addEventListener('change', () => refreshSmartBinActionLabels(smartBinPromptPayload || {}));
     $('#smartBinUseExistingBtn')?.addEventListener('click', () => resolveSmartBinSuggestionAction('USE_EXISTING_BIN', smartBinPromptPayload || {}).catch((error) => toast(error.message, 'error')));
     $('#smartBinSaveNewBtn')?.addEventListener('click', () => resolveSmartBinSuggestionAction('SAVE_NEW_BIN', smartBinPromptPayload || {}).catch((error) => toast(error.message, 'error')));

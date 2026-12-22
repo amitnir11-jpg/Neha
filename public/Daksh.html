@@ -1325,6 +1325,10 @@
                 <span id="smartBinSettingsStatus" class="muted smart-bin-settings-status">ON · Reason required</span>
               </div>
               <p class="muted smart-bin-settings-note">This affects interactive scan confirmations only. Default: ON, multiple locations allowed, with reason required.</p>
+              <h3>User Session Management</h3>
+              <p class="muted">Review signed-in accounts and end an old device session. Admins cannot end their own session or a Super Admin session.</p>
+              <div class="toolbar"><button id="managedSessionsRefreshBtn" class="btn light" type="button">Refresh Sessions</button><span id="managedSessionsStatus" class="muted" role="status" aria-live="polite">Click Refresh Sessions to load current sign-ins.</span></div>
+              <div class="table-wrap"><table><thead><tr><th>Name</th><th>User ID</th><th>Role</th><th>Status</th><th>Device</th><th>Last Activity</th><th>Action</th></tr></thead><tbody id="managedSessionsRows"><tr><td colspan="7" class="muted">Session list has not been loaded.</td></tr></tbody></table></div>
               <h3>Account Recovery</h3>
               <div class="toolbar super-admin-only">
                 <button id="recoverySecurityBtn" class="btn light" type="button">Recovery Question</button>

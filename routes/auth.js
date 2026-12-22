@@ -1119,6 +1119,28 @@ router.post('/heartbeat', requireAuth, async (req, res) => {
   }
 });
 
+router.get('/sessions', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const viewerRole = normalizeRole(req.user.role);
+    const [users, settings] = await Promise.all([
+      User.find({}).select('_id username name role activeSessionId activeSessionLastActivityAt activeSessionStartedAt activeSessionDeviceId activeSessionDeviceType').lean(),
+      authSessions.getSettings()
+    ]);
+    const sessions = users
+      .filter((user) => viewerRole === 'super_admin' || normalizeRole(user.role) !== 'super_admin')
+      .map((user) => ({
+        id: String(user._id || user.id || ''),
+        username: String(user.username || ''),
+        name: String(user.name || ''),
+        role: normalizeRole(user.role),
+        ...authSessions.sessionInfo(user, settings)
+      }));
+    return res.json({ success: true, sessions });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.post('/force-logout', requireAuth, requireAdmin, async (req, res) => {
   try {
     const userId = String(req.body.userId || '').trim();
