@@ -87,6 +87,13 @@
     license: null
   };
 
+  let lastUserActivityAt = Date.now();
+  const markUserActivity = () => { lastUserActivityAt = Date.now(); };
+  ['pointerdown', 'keydown', 'touchstart', 'wheel', 'input', 'change'].forEach((eventName) => {
+    document.addEventListener(eventName, markUserActivity, { passive: true, capture: true });
+  });
+  const hasRecentUserActivity = () => Date.now() - lastUserActivityAt < 60000;
+
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   function clean(value) {
@@ -341,6 +348,7 @@
     const isFormData = options.body instanceof FormData;
     if (!isFormData) headers['Content-Type'] = 'application/json';
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (state.token) headers['X-Daksh-User-Active'] = hasRecentUserActivity() ? '1' : '0';
 
     const response = await fetch(apiUrl(path), {
       ...options,
@@ -524,7 +532,8 @@
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.token}`
+          Authorization: `Bearer ${state.token}`,
+          'X-Daksh-User-Active': hasRecentUserActivity() ? '1' : '0'
         },
         body: '{}'
       });

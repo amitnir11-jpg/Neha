@@ -122,6 +122,12 @@
   const storedUser = readStoredJson('dakshUser');
   const storedRole = String(storedUser?.role || '').trim().toLowerCase().replace(/[\\s-]+/g, '_');
   const storedUserIsAdmin = ['admin', 'super_admin'].includes(storedRole);
+  let lastUserActivityAt = Date.now();
+  const markUserActivity = () => { lastUserActivityAt = Date.now(); };
+  ['pointerdown', 'keydown', 'touchstart', 'wheel', 'input', 'change'].forEach((eventName) => {
+    document.addEventListener(eventName, markUserActivity, { passive: true, capture: true });
+  });
+  const hasRecentUserActivity = () => Date.now() - lastUserActivityAt < 60000;
 
   const state = {
     token: storageGet('dakshToken') || '',
@@ -215,7 +221,7 @@
     smartBinSettings: { enabled: true, allowMultipleLocations: true, requireReason: true, maxAllowedLocationsPerPart: 3 },
     smartBinSettingsLoaded: false,
     smartBinSettingsSaving: false,
-    sessionSettings: { automaticRecoveryEnabled: true, heartbeatIntervalSeconds: 15, sessionExpiryTimeoutSeconds: 60, activityMonitoringEnabled: true },
+    sessionSettings: { automaticRecoveryEnabled: true, heartbeatIntervalSeconds: 15, sessionExpiryTimeoutSeconds: 900, activityMonitoringEnabled: true },
     sessionSettingsLoaded: false,
     reportSort: { reportType: '', key: '', direction: 'asc' },
     scanHistorySort: { key: 'time', direction: 'desc' },
@@ -1065,6 +1071,7 @@
     const isFormData = requestBody instanceof FormData;
     if (!isFormData) headers['Content-Type'] = 'application/json';
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (state.token) headers['X-Daksh-User-Active'] = hasRecentUserActivity() ? '1' : '0';
 
     const isMobileSyncRequest = /^\/api\/mobile\/|^\/api\/sync\//.test(path);
     let timeout = null;
@@ -6968,7 +6975,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return {
       automaticRecoveryEnabled: value.automaticRecoveryEnabled !== false,
       heartbeatIntervalSeconds,
-      sessionExpiryTimeoutSeconds: Math.max(minimumTimeout, Math.min(3600, Number.parseInt(value.sessionExpiryTimeoutSeconds, 10) || 60)),
+      sessionExpiryTimeoutSeconds: Math.max(minimumTimeout, Math.min(3600, Number.parseInt(value.sessionExpiryTimeoutSeconds, 10) || 900)),
       activityMonitoringEnabled: value.activityMonitoringEnabled !== false
     };
   }

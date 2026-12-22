@@ -8,10 +8,7 @@ const SESSION_SETTINGS_KEY = 'auth-session-management';
 const DEFAULT_SESSION_SETTINGS = {
   automaticRecoveryEnabled: true,
   heartbeatIntervalSeconds: 15,
-  // Retain authenticated sessions until explicit logout or administrative
-  // revocation. This value remains in settings for compatibility with older
-  // clients, but is no longer an automatic logout timer.
-  sessionExpiryTimeoutSeconds: 315360000,
+  sessionExpiryTimeoutSeconds: 900,
   activityMonitoringEnabled: true
 };
 const SETTINGS_CACHE_TTL_MS = 5000;
@@ -34,12 +31,8 @@ function normalizeSessionSettings(input = {}) {
   return {
     automaticRecoveryEnabled: true,
     heartbeatIntervalSeconds,
-    sessionExpiryTimeoutSeconds: boundedInteger(
-      source.sessionExpiryTimeoutSeconds,
-      DEFAULT_SESSION_SETTINGS.sessionExpiryTimeoutSeconds,
-      Math.max(30, heartbeatIntervalSeconds * 2),
-      3600
-    ),
+    // Session inactivity timeout is fixed at fifteen minutes for this release.
+    sessionExpiryTimeoutSeconds: DEFAULT_SESSION_SETTINGS.sessionExpiryTimeoutSeconds,
     activityMonitoringEnabled: true
   };
 }
@@ -90,7 +83,15 @@ async function saveSettings(input = {}, updatedBy = '') {
 }
 
 function timeoutMs(settings = DEFAULT_SESSION_SETTINGS) {
-  return Number.MAX_SAFE_INTEGER;
+  return boundedInteger(settings.sessionExpiryTimeoutSeconds, DEFAULT_SESSION_SETTINGS.sessionExpiryTimeoutSeconds, 30, 3600) * 1000;
+}
+
+function requestCountsAsUserActivity(req = {}) {
+  const reportedActivity = String(req.headers?.['x-daksh-user-active'] || '').trim();
+  if (reportedActivity === '0') return false;
+  if (reportedActivity === '1') return true;
+  const requestPath = String(req.originalUrl || req.url || req.path || '').split('?')[0];
+  return !/(?:^|\/)auth\/heartbeat$/.test(requestPath) && !/(?:^|\/)heartbeat$/.test(requestPath);
 }
 
 function deviceType(req = {}) {
@@ -256,7 +257,8 @@ async function validate(user, sessionId, req) {
   if (!Number.isFinite(last) || Date.now() - last >= timeoutMs(settings)) {
     return expire(user._id || user.id, sessionId, req, settings);
   }
-  const shouldTouch = Date.now() - last >= settings.heartbeatIntervalSeconds * 1000;
+  const shouldTouch = requestCountsAsUserActivity(req)
+    && Date.now() - last >= settings.heartbeatIntervalSeconds * 1000;
   if (shouldTouch) {
     await User.findOneAndUpdate(
       { _id: user._id || user.id, activeSessionId: sessionId },
