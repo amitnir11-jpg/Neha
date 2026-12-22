@@ -11225,17 +11225,23 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let binTransferStockRefreshTimer = null;
   let binTransferBinsPending = null;
+  let binTransferPartsRequested = false;
   function queueBinTransferStockRefresh() {
     clearTimeout(binTransferStockRefreshTimer);
     binTransferStockRefreshTimer = setTimeout(async () => {
       const form = activeBinTransferForm();
       const { dealerCode, fromBin, fromBins } = binTransferCriteria(form);
       if (!dealerCode) return;
+      const shouldReloadParts = binTransferPartsRequested;
       try {
         await loadBinTransferBins(dealerCode);
         const sourceSelect = $$('.bin-transfer-from')[0];
         if (sourceSelect) setSourceBins(sourceSelect, fromBin === 'ALL' ? ['ALL'] : fromBins);
-        await loadBinTransferParts(form);
+        // Realtime events can arrive immediately when the view opens. Loading
+        // every part across all selected bins here turns a passive bin refresh
+        // into an expensive full-ledger request before the operator asks to
+        // show stock. Refresh parts only after they have explicitly loaded.
+        if (shouldReloadParts) await loadBinTransferParts(form);
       } catch (error) {
         console.warn('BIN_TRANSFER_STOCK_REFRESH_FAILED', error);
       }
@@ -11310,6 +11316,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       renderBinTransferParts([], 'Select one or more Source Bins to view available parts.');
       return;
     }
+    binTransferPartsRequested = true;
     $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
     setText('binTransferPartsCount', 'Loading...');
     await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
@@ -16260,6 +16267,7 @@ if (expectedBin && expectedDealer &&
         }
         if (select.classList.contains('bin-transfer-dealer')) {
           const dealerCode = cleanDealerCode(select.value || '');
+          binTransferPartsRequested = false;
           $$('.bin-transfer-dealer').forEach((dealerSelect) => {
             if (dealerSelect !== select) dealerSelect.value = dealerCode;
           });
