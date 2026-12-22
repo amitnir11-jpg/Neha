@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const User = require('../models/User');
 const Setting = require('../models/Setting');
 const AuditLog = require('../models/AuditLog');
-const { withDatabaseTransaction } = require('./prisma');
+const { Prisma, withDatabaseTransaction } = require('./prisma');
 
 const SESSION_SETTINGS_KEY = 'auth-session-management';
 const DEFAULT_SESSION_SETTINGS = {
@@ -218,7 +218,8 @@ async function start(user, req, dealerCode = '') {
         : 'Login successful.'
     });
     return { sessionId, deviceType: kind, heartbeatIntervalSeconds: settings.heartbeatIntervalSeconds };
-  }).then(result => { if (result.blocked) throw result.error; return result; });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
+    .then(result => { if (result.blocked) throw result.error; return result; });
 }
 
 async function expire(userId, sessionId, req, settings) {
@@ -247,7 +248,7 @@ async function expire(userId, sessionId, req, settings) {
       message: 'Session expired after inactivity.'
     });
     return false;
-  });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
 async function validate(user, sessionId, req) {
@@ -291,7 +292,7 @@ async function end(userId, sessionId, req, eventType = 'auth.logout', reason = '
       message: eventType === 'auth.force_logout' ? 'Administrator force logout.' : 'Logout.'
     });
     return true;
-  });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
 async function browserCloseNotice(userId, sessionId, req) {
