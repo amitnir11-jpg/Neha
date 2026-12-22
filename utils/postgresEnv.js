@@ -72,12 +72,17 @@ function applyResolvedDatabaseUrl(env = process.env) {
 function configurePrismaPool(url, env = process.env) {
   if (!url) return '';
   const target = new URL(url);
-  // Prisma 6 otherwise sizes this pool from CPU count, which can exceed the
-  // small connection budget on Railway when the service has several replicas.
-  const requested = Number(env.DAKSH_DATABASE_CONNECTION_LIMIT || 5);
-  const connectionLimit = Number.isInteger(requested) && requested > 0 ? requested : 5;
-  if (!target.searchParams.has('connection_limit')) target.searchParams.set('connection_limit', String(connectionLimit));
-  if (!target.searchParams.has('connect_timeout')) target.searchParams.set('connect_timeout', '5');
+  // Keep a modest per-instance limit while leaving enough slots for report,
+  // scan, and device requests to run together on Railway.
+  const requested = Number(env.DAKSH_DATABASE_CONNECTION_LIMIT || 15);
+  const connectionLimit = Number.isInteger(requested) && requested >= 5 && requested <= 40 ? requested : 15;
+  const requestedPoolTimeout = Number(env.DAKSH_DATABASE_POOL_TIMEOUT || 20);
+  const poolTimeout = Number.isInteger(requestedPoolTimeout) && requestedPoolTimeout >= 10 && requestedPoolTimeout <= 60
+    ? requestedPoolTimeout
+    : 20;
+  target.searchParams.set('connection_limit', String(connectionLimit));
+  target.searchParams.set('pool_timeout', String(poolTimeout));
+  target.searchParams.set('connect_timeout', '10');
   return target.toString();
 }
 
