@@ -499,7 +499,6 @@
   }
 
   function logout() {
-    pageHideNoticeSent = true;
     fetch(apiUrl('/api/auth/logout'), {
       method: 'POST',
       credentials: 'include',
@@ -509,28 +508,6 @@
     clearSession();
     navigateTo('/', { replace: true });
   }
-
-  let pageHideNoticeSent = false;
-  function notifyPageHidden() {
-    if (pageHideNoticeSent || !state.token) return;
-    pageHideNoticeSent = true;
-    const url = apiUrl('/api/auth/logout');
-    const body = JSON.stringify({ token: state.token, browserCloseNotice: true });
-    try {
-      if (navigator.sendBeacon) {
-        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
-        return;
-      }
-      fetch(url, {
-        method: 'POST',
-        credentials: 'include',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-        body
-      }).catch(() => {});
-    } catch (_) {}
-  }
-  window.addEventListener('pagehide', notifyPageHidden);
 
   // Maintain the server-side single-login lease while this authenticated
   // browser page is open. The server expires the lease if these heartbeats
