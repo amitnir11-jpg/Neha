@@ -5182,7 +5182,12 @@ async function scanInventorySummary(query = {}, req = {}) {
     scope.auditId = clean(audit.auditId || audit._id);
   }
   const filter = applyScanVisibility(req, applyTestScanMode(buildListQuery(scope), query.testScanMode || 'real'));
-  const records = await Inventory.find(filter).select('partNumber normalizedPartNumber part qty quantity scanType type movementType fittedQty status fittedStatus isDeleted deletedAt isDuplicate masterFound masterMatch isMasterMatched scanStatus syncStatus timestamp uniqueScanId scanId upiNo upiId dealerCode auditId binLocation bin rawScanString').lean();
+  const records = await Inventory.findProjected(filter, [
+    'partNumber', 'normalizedPartNumber', 'part', 'qty', 'quantity', 'scanType', 'type', 'movementType',
+    'fittedQty', 'status', 'fittedStatus', 'isDeleted', 'deletedAt', 'isDuplicate', 'masterFound', 'masterMatch',
+    'isMasterMatched', 'scanStatus', 'syncStatus', 'timestamp', 'uniqueScanId', 'scanId', 'upiNo', 'upiId',
+    'dealerCode', 'auditId', 'binLocation', 'bin', 'rawScanString'
+  ]);
   const totals = reportTotals(applyMovementCountRules(uniqueReportScans(records)));
   return {
     scanRows: totals.scanRows,
@@ -5314,6 +5319,7 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
 });
 
 router.get('/history', auth.requireAuth, async (req, res) => {
+  const historyStartedAt = Date.now();
   try {
     const historyQuery = { ...req.query };
     if (historyQuery.dealerCode && !historyQuery.auditId) {
@@ -5358,39 +5364,18 @@ router.get('/history', auth.requireAuth, async (req, res) => {
       Inventory.find(filter).sort({ timestamp: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
       Inventory.countDocuments(filter),
       DuplicateScanLog.countDocuments(duplicateFilter),
-      Inventory.aggregate([
-        { $match: filter },
-        {
-          $group: {
-            _id: null,
-            totalQuantity: {
-              $sum: {
-                $cond: [
-                  { $ne: ['$qty', null] },
-                  '$qty',
-                  {
-                    $cond: [
-                      { $ne: ['$quantity', null] },
-                      '$quantity',
-                      1
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        }
-      ])
+      Inventory.sumScanQuantity(filter)
     ]);
-    let [records, totalRecords, duplicateCount, totals] = await loadHistoryResults();
+    const queryStartedAt = Date.now();
+    let [records, totalRecords, duplicateCount, databaseQuantity] = await loadHistoryResults();
     if (exactPartSearch && totalRecords === 0) {
       filter.$and[partSearchClauseIndex] = scanHistoryPartClause(partSearchValue, { exactPart: false });
-      [records, totalRecords, duplicateCount, totals] = await loadHistoryResults();
+      [records, totalRecords, duplicateCount, databaseQuantity] = await loadHistoryResults();
     }
+    const queryDurationMs = Date.now() - queryStartedAt;
     if (req.query.repair === '1' || req.query.repair === 'true') await repairParsedFields(records);
     const masterLookup = await masterLookupForScans(records);
     const publicRecords = records.map((record) => publicScanWithMaster(record, masterLookup));
-    const aggregateTotals = totals[0] || {};
     const normalizedRecords = applyMovementCountRules(uniqueReportScans(publicRecords));
     const visibleTotals = reportTotals(normalizedRecords, {
       visibleRows: normalizedRecords.length,
@@ -5413,6 +5398,13 @@ router.get('/history', auth.requireAuth, async (req, res) => {
     applyCacheHeaders(res, inventorySummaryResult);
     const inventorySummary = inventorySummaryResult.data;
     const partsScanned = Number(inventorySummary.netAvailableQuantity || 0);
+    if (process.env.DATABASE_PERF_LOGS === 'true') console.info('[SCAN_HISTORY_PERF]', JSON.stringify({
+      durationMs: Date.now() - historyStartedAt,
+      queryDurationMs,
+      summaryCacheHit: Boolean(inventorySummaryResult.cacheHit),
+      rowsReturned: publicRecords.length,
+      totalRows: totalRecords
+    }));
     res.json({
       success: true,
       records: publicRecords,
@@ -5434,7 +5426,7 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         visiblePartsScanned: visibleTotals.partsScanned,
         totalQuantity: partsScanned,
         netAvailableQuantity: inventorySummary.netAvailableQuantity,
-        databaseQuantity: Number(aggregateTotals.totalQuantity || 0),
+        databaseQuantity: Number(databaseQuantity || 0),
         duplicateCount,
         unknownPartsCount: visibleTotals.unknownPartsCount,
         inwardCount: visibleTotals.inwardCount,

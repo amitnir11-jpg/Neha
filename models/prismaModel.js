@@ -1156,6 +1156,83 @@ function createModel(config) {
       return (await this.find(filter).lean()).length;
     }
 
+    static async sumScanQuantity(filter = {}) {
+      if (config.name !== 'Inventory') throw new Error('Scan quantity aggregation is only available for inventory records.');
+      const where = predicateSql(filter, resolvedMirrorFields);
+      if (!where.supported) {
+        const rows = await this.find(filter).lean();
+        return rows.reduce((sum, row) => {
+          const value = row.qty !== undefined && row.qty !== null
+            ? row.qty
+            : row.quantity !== undefined && row.quantity !== null ? row.quantity : 1;
+          return sum + numberValue(value, 0);
+        }, 0);
+      }
+      const quantity = Prisma.sql`
+        CASE
+          WHEN "data"->>'qty' IS NOT NULL THEN
+            CASE WHEN "data"->>'qty' ~ '^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+              THEN ("data"->>'qty')::numeric ELSE 0 END
+          WHEN "data"->>'quantity' IS NOT NULL THEN
+            CASE WHEN "data"->>'quantity' ~ '^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+              THEN ("data"->>'quantity')::numeric ELSE 0 END
+          ELSE 1
+        END`;
+      const rows = await getPrismaClient().$queryRaw(Prisma.sql`
+        SELECT COALESCE(SUM(${quantity}), 0)::double precision AS total
+        FROM ${Prisma.raw(quoteIdent(tableName))}
+        WHERE ${where.sql}
+      `);
+      return Number(rows[0]?.total || 0);
+    }
+
+    static async findProjected(filter = {}, selectedFields = []) {
+      const fields = new Set((Array.isArray(selectedFields) ? selectedFields : []).map(String).filter(Boolean));
+      const addFilterFields = (value) => {
+        if (!isPlainObject(value)) return;
+        Object.entries(value).forEach(([key, child]) => {
+          if (key.startsWith('$')) {
+            if (Array.isArray(child)) child.forEach(addFilterFields);
+            else addFilterFields(child);
+            return;
+          }
+          fields.add(key);
+        });
+      };
+      addFilterFields(filter);
+      const mirrorColumns = new Map([
+        ['id', Prisma.raw('"id"')],
+        ['_id', Prisma.raw('"id"')],
+        ['createdAt', Prisma.raw('"createdAt"')],
+        ['updatedAt', Prisma.raw('"updatedAt"')]
+      ]);
+      resolvedMirrorFields.forEach((field) => mirrorColumns.set(field, Prisma.raw(quoteIdent(field))));
+      const columns = new Map([
+        ['id', Prisma.raw('"id"')],
+        ['createdAt', Prisma.raw('"createdAt"')],
+        ['updatedAt', Prisma.raw('"updatedAt"')]
+      ]);
+      const jsonFields = [];
+      fields.forEach((field) => {
+        if (field === '_id' || field === 'id' || field === 'data' || field === 'createdAt' || field === 'updatedAt') return;
+        const column = mirrorColumns.get(field);
+        if (column) columns.set(field, column);
+        else jsonFields.push(field);
+      });
+      const dataProjection = jsonFields.length
+        ? Prisma.sql`jsonb_build_object(${Prisma.join(jsonFields.flatMap((field) => [Prisma.sql`${field}`, Prisma.sql`"data"->${field}`]))}) AS "data"`
+        : Prisma.sql`'{}'::jsonb AS "data"`;
+      const where = predicateSql(filter, resolvedMirrorFields);
+      const records = await getPrismaClient().$queryRaw(Prisma.sql`
+        SELECT ${Prisma.join([...columns.values()])}, ${dataProjection}
+        FROM ${Prisma.raw(quoteIdent(tableName))}
+        WHERE ${where.sql}
+      `);
+      const membershipCache = new WeakMap();
+      return records.map((record) => publicRow(record, resolvedMirrorFields))
+        .filter((row) => matchesFilter(row, filter, membershipCache));
+    }
+
     static estimatedDocumentCount() {
       return this.__delegate.count();
     }

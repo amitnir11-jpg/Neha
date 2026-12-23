@@ -67,7 +67,7 @@ function summaryHarness(rows) {
     buildListQuery: scope => Object.fromEntries(Object.entries(scope).filter(([, value]) => value)),
     applyScanVisibility: (req, filter) => filter,
     getActiveAudit: async filter => { assert.equal(filter.dealerCode, 'D01'); return { auditId: 'AUD1' }; },
-    Inventory: { find: filter => { requested = filter; return { select: () => ({ lean: async () => rows.filter(row => matchesFilter(row, filter)) }) }; } },
+    Inventory: { findProjected: async filter => { requested = filter; return rows.filter(row => matchesFilter(row, filter)); } },
     uniqueReportScans, applyMovementCountRules, reportTotals
   });
   vm.runInContext(extract('routes/inventory.js', 'function testScanClause(', 'function applyRecentScanMode('), context);
