@@ -50,6 +50,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   final _defaultBinController = TextEditingController();
   final _scanAudioPlayer = AudioPlayer();
   final _cameraController = MobileScannerController(
+    autoStart: false,
     cameraResolution: const Size(1280, 720),
     detectionSpeed: DetectionSpeed.normal,
     detectionTimeoutMs: 120,
@@ -89,6 +90,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   bool _online = false;
   bool _serverConnected = false;
   bool _savingScan = false;
+  bool _scanReady = false;
   bool _syncInFlight = false;
   bool _syncRequested = false;
   Timer? _liveRefreshTimer;
@@ -225,7 +227,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       unawaited(_cameraController.stop());
     } else if (state == AppLifecycleState.resumed) {
       _appResumed = true;
-      unawaited(_cameraController.start());
+      if (_scanReady) unawaited(_cameraController.start());
       unawaited(_reconnectToServer().then((_) => _sendAuthHeartbeat()));
     }
   }
@@ -240,6 +242,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     try {
       final response = await ApiClient(_settings).authHeartbeat();
       if (!mounted) return;
+      final refreshedToken = (response['token'] ?? '').toString().trim();
+      if (refreshedToken.isNotEmpty) {
+        await _settings.updateSessionToken(refreshedToken);
+      }
       _authMonitoringEnabled = response['activityMonitoringEnabled'] != false;
       final configuredInterval = int.tryParse(
               (response['heartbeatIntervalSeconds'] ?? '').toString()) ??
@@ -282,6 +288,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     final dealerName = await _settings.dealerName;
     final deviceId = await _settings.deviceId;
     final savedAuditId = await _settings.auditContextForDealer(dealerCode);
+    final savedBin = await _settings.binLocationForDealer(dealerCode);
     if (!mounted) return;
     setState(() {
       _online = network != ConnectivityResult.none;
@@ -289,6 +296,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       _dealerName = dealerName;
       _deviceId = deviceId;
       _activeAuditId = savedAuditId;
+      _defaultBinController.text = savedBin;
       _userId = session['loginId'] ?? session['userId'] ?? '';
       _userName = session['userName'] ?? session['loginId'] ?? '';
       _role = session['role'] ?? '';
@@ -306,6 +314,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     if (_online) {
       await _testServer(silent: true);
       await _registerDevice();
+    }
+    if (savedBin.isNotEmpty && _requiresBinBeforeScan) {
+      await _activateBin(savedBin, persist: false);
+    } else if (_scanType == 'VERIFICATION') {
+      _scanReady = true;
+      await _startCamera();
     }
   }
 
@@ -528,7 +542,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       await _scanAudioPlayer.stop();
       await _scanAudioPlayer.play(
         AssetSource('sounds/scan_beep.wav'),
-        volume: duplicate ? 1.0 : 0.95,
+        volume: 1.0,
       );
     } catch (_) {
       try {
@@ -770,7 +784,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         (!_online ||
             DateTime.now().difference(_validatedBinAt!) <
                 const Duration(minutes: 5));
-    if (_scanType == 'INWARD' && _online && !binCacheValid) {
+    if (_scanType == 'INWARD' &&
+        _online &&
+        _serverConnected &&
+        !binCacheValid) {
       _setStatus(
           'Press Enter to validate and activate this bin', Colors.orange);
       return;
@@ -1042,9 +1059,6 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         },
       );
 
-      _showInstantScan(record);
-      unawaited(_playScanBeep());
-      unawaited(HapticFeedback.mediumImpact());
       unawaited(_saveScanLocally(record));
     } catch (error) {
       _setStatus(error.toString(), Colors.red);
@@ -1091,6 +1105,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   Future<void> _saveScanLocally(ScanRecord record) async {
     try {
       await _database.insertScan(record);
+      _showInstantScan(record);
+      unawaited(_playScanBeep());
+      unawaited(HapticFeedback.mediumImpact());
       // Start upload as soon as the durable local insert completes. Refreshing
       // the two status counters first adds extra SQLite round trips to every scan.
       if (!_online && mounted) {
@@ -1373,7 +1390,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 
   Future<void> _resolveInwardBinRequest(String bin) async {
-    if (!_online || _dealerCode.isEmpty) {
+    if (!_online || !_serverConnected || _dealerCode.isEmpty) {
       _setStatus('Offline: scans using this bin will be checked when they sync',
           Colors.orange);
       return;
@@ -1397,6 +1414,55 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       _validatedBin = '';
       _validatedBinAt = null;
       _setStatus('$error', Colors.red);
+    }
+  }
+
+  Future<void> _activateBin(String value, {bool persist = true}) async {
+    final bin = _upper(value);
+    if (bin.isEmpty || _dealerCode.isEmpty) {
+      _setStatus('Enter a bin location and select a dealer', Colors.red);
+      return;
+    }
+    _defaultBinController.value = TextEditingValue(
+      text: bin,
+      selection: TextSelection.collapsed(offset: bin.length),
+    );
+    if (persist) await _settings.saveBinLocation(_dealerCode, bin);
+    await _resolveInwardBin(bin);
+    final activated = !(_online && _serverConnected) || _validatedBin == bin;
+    if (!mounted) return;
+    if (!activated) {
+      _scanReady = false;
+      await _cameraController.stop();
+      return;
+    }
+    _scanReady = true;
+    await _startCamera();
+    _setStatus('Bin $bin saved · continuous scanning ready', Colors.green);
+  }
+
+  Future<void> _startCamera() async {
+    if (!_appResumed || !mounted) return;
+    try {
+      await _cameraController.start();
+    } catch (error) {
+      _setStatus('Camera could not start: $error', Colors.red);
+    }
+  }
+
+  void _selectScanType(String type) {
+    setState(() => _scanType = type);
+    if (_requiresBinBeforeScan) {
+      final bin = _upper(_defaultBinController.text);
+      if (bin.isEmpty) {
+        _scanReady = false;
+        unawaited(_cameraController.stop());
+      } else {
+        unawaited(_activateBin(bin, persist: false));
+      }
+    } else {
+      _scanReady = true;
+      unawaited(_startCamera());
     }
   }
 
@@ -1608,21 +1674,19 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                         child: _ModeButton(
                             label: 'Inward',
                             selected: _scanType == 'INWARD',
-                            onTap: () => setState(() => _scanType = 'INWARD'))),
+                            onTap: () => _selectScanType('INWARD'))),
                     const SizedBox(width: 8),
                     Expanded(
                         child: _ModeButton(
                             label: 'Outward',
                             selected: _scanType == 'OUTWARD',
-                            onTap: () =>
-                                setState(() => _scanType = 'OUTWARD'))),
+                            onTap: () => _selectScanType('OUTWARD'))),
                     const SizedBox(width: 8),
                     Expanded(
                         child: _ModeButton(
                             label: 'Verify',
                             selected: _scanType == 'VERIFICATION',
-                            onTap: () =>
-                                setState(() => _scanType = 'VERIFICATION'))),
+                            onTap: () => _selectScanType('VERIFICATION'))),
                   ],
                 ),
               ),
@@ -1631,6 +1695,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                 child: TextField(
                   controller: _defaultBinController,
                   textCapitalization: TextCapitalization.characters,
+                  textInputAction: TextInputAction.done,
                   decoration: const InputDecoration(
                     labelText: 'Source Bin Location *',
                     prefixIcon: Icon(Icons.inventory_2),
@@ -1648,9 +1713,13 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                     if (_validatedBin != upper.trim()) {
                       _validatedBin = '';
                       _validatedBinAt = null;
+                      if (_scanReady) {
+                        _scanReady = false;
+                        unawaited(_cameraController.stop());
+                      }
                     }
                   },
-                  onSubmitted: (value) => _resolveInwardBin(value),
+                  onSubmitted: (value) => _activateBin(value),
                 ),
               ),
               Container(
