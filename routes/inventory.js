@@ -5363,11 +5363,6 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         {
           $group: {
             _id: null,
-            uniqueParts: {
-              $addToSet: {
-                $ifNull: ['$normalizedPartNumber', { $ifNull: ['$partNumber', '$part'] }]
-              }
-            },
             totalQuantity: {
               $sum: {
                 $cond: [
@@ -5396,13 +5391,27 @@ router.get('/history', auth.requireAuth, async (req, res) => {
     const masterLookup = await masterLookupForScans(records);
     const publicRecords = records.map((record) => publicScanWithMaster(record, masterLookup));
     const aggregateTotals = totals[0] || {};
-    const uniqueParts = (aggregateTotals.uniqueParts || []).map((part) => normalizePartNumber(part || '')).filter(Boolean);
     const normalizedRecords = applyMovementCountRules(uniqueReportScans(publicRecords));
     const visibleTotals = reportTotals(normalizedRecords, {
       visibleRows: normalizedRecords.length,
       duplicateCount
     });
-    const inventorySummary = await scanInventorySummary(historyQuery, req);
+    const summaryScope = {
+      dealerCode: historyQuery.dealerCode || '',
+      auditId: historyQuery.auditId || ''
+    };
+    const summaryQuery = {
+      ...historyQuery,
+      _viewer: dashboardCacheViewer(req)
+    };
+    const inventorySummaryResult = await getCachedResponse(
+      'scan-history-summary',
+      summaryQuery,
+      (normalizedQuery) => scanInventorySummary(normalizedQuery, req),
+      { scope: summaryScope, tags: ['scan'], ttlMs: 30_000 }
+    );
+    applyCacheHeaders(res, inventorySummaryResult);
+    const inventorySummary = inventorySummaryResult.data;
     const partsScanned = Number(inventorySummary.netAvailableQuantity || 0);
     res.json({
       success: true,
