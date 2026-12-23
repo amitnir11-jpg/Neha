@@ -3587,6 +3587,7 @@ async function handleReport(req, res, type, title) {
   const perfStart = performance.now();
   try {
     const query = { ...req.query };
+    let validationDurationMs = 0;
     if (type === 'scan-register' && /\/valid-scans$/i.test(req.path)) query.scanStatus = 'Accepted';
     if (type === 'scan-register' && /\/duplicate-scans$/i.test(req.path)) query.scanStatus = 'Duplicate';
     if (!selectedDealerCode(query)) return requireDealerSelection(res);
@@ -3646,8 +3647,17 @@ async function handleReport(req, res, type, title) {
         message: rows.length ? '' : 'No scan register data found for selected filter'
       });
     }
-    const reconciliation = await reportModule.validateValuationReports(query);
+    // The user/dealer summary has no stock valuation fields. Running the
+    // complete partwise, stock-summary, and category reconciliation here
+    // loaded the full inventory three extra times and made this simple report
+    // exceed the browser's 45 second request limit on busy testing databases.
+    const validationStart = performance.now();
+    const reconciliation = type === 'user-dealer-wise'
+      ? null
+      : await reportModule.validateValuationReports(query);
+    validationDurationMs = Math.round(performance.now() - validationStart);
     const rowOriented = ['valid-scans', 'raw-upi'].includes(type);
+    const reportDataStart = performance.now();
     const data = await reportModule.buildReportData(rowOriented ? { ...query, ...rowReportScanWindow(query) } : query);
     if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
       const localQuery = {
@@ -3661,8 +3671,13 @@ async function handleReport(req, res, type, title) {
     let rows = selectRows(data, type);
     if (type === 'user-dealer-wise') rows = await refreshUserDealerWiseIdentity(rows);
     const totals = reportTotals(data.scans || [], { visibleRows: rows.length });
-    if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
-      type, durationMs: Math.round(performance.now() - perfStart), rowCount: rows.length, reconciliation: true
+    if (process.env.REPORT_PERF_LOGS === 'true' || type === 'user-dealer-wise') console.info('[REPORT_PERF]', JSON.stringify({
+      type,
+      durationMs: Math.round(performance.now() - perfStart),
+      rowCount: rows.length,
+      reconciliation: Boolean(reconciliation),
+      validationDurationMs,
+      reportDataDurationMs: Math.round(performance.now() - reportDataStart)
     }));
     if (query.format === 'excel') return sendExcel(res, title, rows, type, query);
     if (query.format === 'pdf') return sendPdf(res, title, rows, type, query);
@@ -3681,9 +3696,9 @@ async function handleReport(req, res, type, title) {
     });
   } catch (error) {
     const status = reportErrorStatus(error);
-    if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
+    if (process.env.REPORT_PERF_LOGS === 'true' || type === 'user-dealer-wise') console.info('[REPORT_PERF]', JSON.stringify({
       type, durationMs: Math.round(performance.now() - perfStart), status,
-      errorCode: error.code || ''
+      errorCode: error.code || '', validationDurationMs
     }));
     return res.status(status).json({ success: false,
       message: isDatabaseConnectionError(error) ? DATABASE_UNAVAILABLE_MESSAGE : error.message,
