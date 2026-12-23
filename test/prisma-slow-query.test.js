@@ -8,8 +8,10 @@ test('slow-query logging records duration without exposing query values', async 
   const previousClient = require.cache[clientPath];
   const previousThreshold = process.env.PRISMA_SLOW_QUERY_MS;
   const originalWarn = console.warn;
+  let testClient;
   class TestPrismaClient {
-    constructor(options) { this.options = options; }
+    constructor(options) { this.options = options; testClient = this; }
+    $on(event, listener) { if (event === 'query') this.queryListener = listener; }
     $extends(extension) { this.extension = extension; return this; }
   }
 
@@ -30,10 +32,12 @@ test('slow-query logging records duration without exposing query values', async 
       await new Promise(resolve => setTimeout(resolve, 12));
       return [];
     } });
-    assert.equal(warnings.length, 1);
+    testClient.queryListener({ duration: 15, query: "SELECT * FROM users WHERE email = 'private@example.test' AND id = 123" });
+    assert.equal(warnings.length, 2);
     assert.match(warnings[0][0], /\[SLOW QUERY\]/);
     assert.ok(JSON.parse(warnings[0][1]).durationMs >= 10);
-    assert.doesNotMatch(warnings[0][1], /private@example\.test/);
+    assert.match(warnings[1][0], /\[SLOW SQL SHAPE\]/);
+    assert.doesNotMatch(warnings[1][1], /private@example\.test|123/);
   } finally {
     console.warn = originalWarn;
     if (previousThreshold === undefined) delete process.env.PRISMA_SLOW_QUERY_MS;

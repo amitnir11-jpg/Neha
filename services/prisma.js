@@ -1,5 +1,6 @@
 const { PrismaClient, Prisma } = require('@prisma/client');
 const { AsyncLocalStorage } = require('async_hooks');
+const { createHash } = require('crypto');
 const { isDatabaseConnectionError } = require('../utils/databaseErrors');
 const {
   acceptedDatabaseEnvVars,
@@ -21,7 +22,24 @@ const prismaLogLevels = process.env.PRISMA_LOG_QUERIES === 'true'
   ? ['query', 'warn']
   : ['warn'];
 const basePrisma = new PrismaClient({
-  log: prismaLogLevels
+  log: [
+    ...prismaLogLevels.map((level) => ({ emit: 'stdout', level })),
+    { emit: 'event', level: 'query' }
+  ]
+});
+basePrisma.$on('query', (event) => {
+  const durationMs = Number(event.duration || 0);
+  if (durationMs < slowQueryThresholdMs) return;
+  const statement = String(event.query || '')
+    .replace(/'(?:''|[^'])*'/g, "'?'" )
+    .replace(/\b\d+(?:\.\d+)?\b/g, '?')
+    .replace(/\s+/g, ' ')
+    .trim();
+  console.warn('[SLOW SQL SHAPE]', JSON.stringify({
+    durationMs,
+    fingerprint: createHash('sha256').update(statement).digest('hex').slice(0, 16),
+    statement: statement.slice(0, 240)
+  }));
 });
 let prisma = basePrisma;
 
