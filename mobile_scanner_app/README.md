@@ -1,6 +1,6 @@
 # Daksh Mobile Scanner
 
-Daksh Scan Lite v1.2.41 is the Android scanner app for the Daksh Inventory web portal.
+Daksh Scan Lite v1.2.44 is the Android scanner app for the Daksh Inventory web portal.
 
 ## Offline Flow
 

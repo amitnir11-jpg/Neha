@@ -475,9 +475,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             quantity: duplicate.quantity,
             binLocation: duplicate.binLocation,
           ),
+          existingRecord: duplicate,
           reason: duplicate.errorMessage.isEmpty
               ? 'This code was already scanned.'
               : duplicate.errorMessage,
+          onAddQuantity: () =>
+              _syncService.confirmManualQuantityAddition(duplicate),
         );
       }
       if (result.success) await _refreshRecentScans(forceServer: true);
@@ -539,13 +542,18 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     _ScanDraft draft, {
     ScanRecord? existingRecord,
     String reason = 'This code was already scanned.',
+    Future<SyncResult> Function()? onAddQuantity,
   }) async {
     if (_duplicateDialogOpen || !mounted) return;
     _duplicateDialogOpen = true;
     try {
       unawaited(_playScanBeep(duplicate: true));
       unawaited(HapticFeedback.heavyImpact());
-      await showDialog<void>(
+      final canAddManualQuantity = onAddQuantity != null &&
+          existingRecord?.scanType.toUpperCase() == 'INWARD' &&
+          reason.toLowerCase().contains('already available in bin') &&
+          reason.toLowerCase().contains('do you want to add');
+      final addQuantity = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) {
@@ -623,14 +631,34 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
               ),
             ),
             actions: [
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('OK'),
-              ),
+              if (canAddManualQuantity) ...[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('No'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text('Yes, add ${draft.quantity}'),
+                ),
+              ] else
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('OK'),
+                ),
             ],
           );
         },
       );
+      if (addQuantity == true && onAddQuantity != null) {
+        final result = await onAddQuantity();
+        _setStatus(
+          result.success
+              ? result.message
+              : 'Quantity was not added: ${result.message}',
+          result.success ? Colors.green : Colors.red,
+        );
+        if (result.success) await _refreshRecentScans(forceServer: true);
+      }
     } finally {
       _duplicateDialogOpen = false;
     }
