@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const reports = require('../routes/reports');
+const reportModule = require('../routes/report');
+const Inventory = require('../models/Inventory');
 const User = require('../models/User');
 
 test('User & Dealer Wise report uses current master user name and ID', () => {
@@ -33,5 +35,31 @@ test('User & Dealer Wise lookup matches UUID user IDs against current users', as
     assert.equal(rows[0].scanCount, 8);
   } finally {
     User.find = previousFind;
+  }
+});
+
+test('User & Dealer Wise report builds from a projected scan-only query', async () => {
+  const previousFindProjected = Inventory.findProjected;
+  let requestedFields = [];
+  let requestedFilter;
+  Inventory.findProjected = async (filter, fields) => {
+    requestedFilter = filter;
+    requestedFields = fields;
+    return [{
+      _id: 'scan-user-report-1', dealerCode: 'TEST-UDW-PERF', dealerName: 'Test Dealer', auditId: 'AUD-TEST',
+      userId: 'user-1', userName: 'Tester', role: 'audit_user', deviceId: 'device-1', deviceName: 'Scanner',
+      scanType: 'INWARD', qty: 4, quantity: 4, partNumber: 'PART123', masterFound: true,
+      scanStatus: 'ACCEPTED', syncStatus: 'synced', timestamp: new Date('2026-12-23T10:00:00Z')
+    }];
+  };
+  try {
+    const result = await reportModule.buildUserDealerWiseReportData({ dealerCode: 'TEST-UDW-PERF', auditId: 'AUD-TEST' });
+    assert.equal(requestedFilter.dealerCode, 'TEST-UDW-PERF');
+    assert.ok(requestedFields.includes('userId'));
+    assert.ok(requestedFields.includes('deviceName'));
+    assert.equal(result.scans.length, 1);
+    assert.equal(result.summary[0].scanRows, 1);
+  } finally {
+    Inventory.findProjected = previousFindProjected;
   }
 });

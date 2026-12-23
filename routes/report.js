@@ -185,6 +185,25 @@ async function cachedBuildReportData(query = {}) {
   return cachedReport('report-data', await resolveReportAuditQuery(query), buildReportData);
 }
 
+async function buildUserDealerWiseReportData(query = {}) {
+  const resolvedQuery = await resolveReportAuditQuery(query);
+  return cachedReport('user-dealer-wise-report-data', resolvedQuery, async (filters) => {
+    const fields = [
+      'uniqueScanId', 'scanId', 'clientScanId', 'localId', 'syncKey', 'clientSyncKey', 'qrFingerprint',
+      'dealerCode', 'dealerName', 'auditId', 'userId', 'loginId', 'staffName', 'userName', 'role',
+      'deviceId', 'deviceName', 'source', 'scanMode', 'entryMode', 'entryChannel', 'scanSourceLabel',
+      'scanType', 'type', 'movementType', 'qty', 'quantity', 'fittedQty', 'timestamp', 'scanTime',
+      'createdAt', 'partNumber', 'normalizedPartNumber', 'part', 'scanStatus', 'syncStatus', 'status',
+      'isDuplicate', 'isDeleted', 'deletedAt', 'masterFound', 'masterMatch', 'isMasterMatched',
+      'finalInventoryValue', 'currentCatalogueDLC', 'dlc', 'mrp'
+    ];
+    const records = await Inventory.findProjected(scanBasedFilter(filters), fields);
+    const scans = applyMovementCountRules(uniqueReportScans(records.map(inventoryRoute.publicScan)))
+      .sort((a, b) => new Date(b.timestamp || b.createdAt || 0) - new Date(a.timestamp || a.createdAt || 0));
+    return { scans, summary: [reportTotals(scans)] };
+  });
+}
+
 async function cachedBuildPartwiseInventoryAuditReport(query = {}) {
   return cachedReport('partwise-inventory-audit', await resolveReportAuditQuery(query), buildPartwiseInventoryAuditReport);
 }
@@ -4967,6 +4986,7 @@ router.post('/email', auth.requireAuth, auth.requireAdmin, async (req, res) => {
 
 module.exports = router;
 module.exports.buildReportData = cachedBuildReportData;
+module.exports.buildUserDealerWiseReportData = buildUserDealerWiseReportData;
 module.exports.createWorkbook = createWorkbook;
 module.exports.buildCategoryWiseVarianceSummary = cachedBuildCategoryWiseVarianceSummary;
 module.exports.buildStockSummaryReport = cachedBuildStockSummaryReport;

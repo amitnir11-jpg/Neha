@@ -3658,7 +3658,9 @@ async function handleReport(req, res, type, title) {
     validationDurationMs = Math.round(performance.now() - validationStart);
     const rowOriented = ['valid-scans', 'raw-upi'].includes(type);
     const reportDataStart = performance.now();
-    const data = await reportModule.buildReportData(rowOriented ? { ...query, ...rowReportScanWindow(query) } : query);
+    const data = type === 'user-dealer-wise'
+      ? await reportModule.buildUserDealerWiseReportData(query)
+      : await reportModule.buildReportData(rowOriented ? { ...query, ...rowReportScanWindow(query) } : query);
     if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
       const localQuery = {
         ...query,
