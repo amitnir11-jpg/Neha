@@ -535,7 +535,7 @@ async function transferPart(input) {
   return withDatabaseTransaction(() => transferPartInTransaction(input));
 }
 
-async function transferPartsAtomically({ dealerCode, auditId = '', transfers = [], transferType = 'multiple', transferRequestId = '', newDestinationBin = '', req }) {
+async function transferPartsAtomically({ dealerCode, auditId = '', transfers = [], transferType = 'multiple', transferRequestId = '', newDestinationBin = '', singleBinTransfer = false, req }) {
   return withDatabaseTransaction(async () => {
     if (transferRequestId) {
       const prior = await BinTransferHistory.findOne({ dealerCode: upper(dealerCode), auditId, transferRequestId }).lean();
@@ -545,10 +545,17 @@ async function transferPartsAtomically({ dealerCode, auditId = '', transfers = [
         throw error;
       }
     }
-    const { toBins } = await dealerBins(upper(dealerCode), auditId);
-    const destinationSet = new Set(toBins.map((bin) => upper(bin.binCode)));
+    let destinationSet;
     const explicitNewDestination = upper(newDestinationBin);
-    if (explicitNewDestination) destinationSet.add(explicitNewDestination);
+    if (singleBinTransfer) {
+      const destination = upper(transfers[0]?.toBin);
+      const result = await lookupTransferBin(dealerCode, auditId, destination, { destination: true });
+      destinationSet = new Set(result.bin ? [destination] : []);
+    } else {
+      const { toBins } = await dealerBins(upper(dealerCode), auditId);
+      destinationSet = new Set(toBins.map((bin) => upper(bin.binCode)));
+      if (explicitNewDestination) destinationSet.add(explicitNewDestination);
+    }
     // A bulk operation may contain parts from several source bins.  A bin
     // used as the source of *any* selected part is not a valid shared target;
     // otherwise an "All bins" transfer can silently create a circular move.
@@ -600,6 +607,57 @@ async function dealerBins(dealerCode, auditId = '') {
   }).map(bin => ({ ...bin, binCode: upper(bin.binCode), availableQty: 0 }));
   return { fromBins: bins, toBins: [...bins, ...newBins], orphanedStockBins: [] };
 }
+
+// Exact-bin lookup for the operator workspace. Do not build the dealer-wide
+// active ledger or return a list of all bins for a single-bin search.
+function validTransferBinCode(value) {
+  const code = upper(value);
+  return Boolean(code && code.length <= 100 && !/[\r\n\t,;]/.test(code)
+    && !['ALL', 'NULL', 'UNDEFINED', 'N/A', '-'].includes(code));
+}
+
+async function lookupTransferBin(dealerCode, auditId, binCode, { destination = false, includeMasterFields = false } = {}) {
+  const code = upper(binCode);
+  if (!auditId || !validTransferBinCode(code)) return { bin: null, parts: [] };
+  // The existing transfer ledger query scopes accepted movements and local
+  // entries to this exact bin before calculating available quantities.
+  const parts = await groupedParts(dealerCode, code, auditId, { includeMasterFields });
+  const availableQty = parts.reduce((sum, part) => sum + Number(part.availableQty || 0), 0);
+  const master = destination ? await Bin.findOne({ dealerCode: upper(dealerCode), binCode: code }).lean() : null;
+  const explicitDestination = destination && master?.active !== false && !master?.isArchived
+    && master?.creationSource === 'EXPLICIT_TRANSFER_DESTINATION';
+  const activeDestination = master && master.active !== false && !master.isArchived;
+  const eligible = destination
+    ? activeDestination && (availableQty > 0 || explicitDestination)
+    : availableQty > 0;
+  return { bin: eligible ? { binCode: code, availableQty, explicitDestination: Boolean(explicitDestination) } : null,
+    parts: eligible && !destination ? parts : [] };
+}
+
+router.get('/search-bin', auth.requireAuth, async (req, res) => {
+  try {
+    const dealerCode = upper(req.query.dealerCode);
+    const binCode = upper(req.query.binCode);
+    const role = clean(req.query.role);
+    if (!dealerCode || dealerCode === 'ALL' || !validTransferBinCode(binCode) || !['source', 'destination'].includes(role)) {
+      return res.status(400).json({ success: false, message: 'Select one dealer and enter one exact bin code.' });
+    }
+    const sourceBin = upper(req.query.sourceBin);
+    if (role === 'destination' && (!validTransferBinCode(sourceBin) || sourceBin === binCode)) {
+      return res.status(400).json({ success: false, message: 'Select a different destination from the source bin.' });
+    }
+    const access = await auth.validateUserDealerAccess(req.user, dealerCode);
+    if (!access.allowed) return res.status(403).json({ success: false, message: 'Unauthorized dealer access.' });
+    const auditId = await resolveTransferAuditId(dealerCode, req.query.auditId);
+    const result = await lookupTransferBin(dealerCode, auditId, binCode, {
+      destination: role === 'destination', includeMasterFields: role === 'source'
+    });
+    return res.json({ success: true, auditId, ...result,
+      message: result.bin ? '' : `No eligible ${role} bin ${binCode} for this dealer.` });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+});
 
 async function destinationBinsForDealer(dealerCode, sourceBins = [], auditId = '') {
   const { toBins } = await dealerBins(dealerCode, auditId);
@@ -675,8 +733,20 @@ router.post('/destination-bins', auth.requireAuth, async (req, res) => {
     const dealerCode = upper(req.body.dealerCode);
     const binCode = upper(req.body.binCode || req.body.destinationBin || req.body.newDestinationBin);
     if (!dealerCode || !binCode) return res.status(400).json({ success: false, message: 'Dealer code and new destination bin are required.' });
-    const { bins: activeBins } = await centralBins.activeLedger(dealerCode);
-    if (activeBins.some(bin => upper(bin.binCode) === binCode)) {
+    let alreadyStocked;
+    if (req.body.singleBinTransfer === true) {
+      if (dealerCode === 'ALL' || !validTransferBinCode(binCode)) {
+        return res.status(400).json({ success: false, message: 'Enter one valid destination bin code.' });
+      }
+      const access = await auth.validateUserDealerAccess(req.user, dealerCode);
+      if (!access.allowed) return res.status(403).json({ success: false, message: 'Unauthorized dealer access.' });
+      const auditId = await resolveTransferAuditId(dealerCode);
+      alreadyStocked = Boolean((await lookupTransferBin(dealerCode, auditId, binCode)).bin);
+    } else {
+      const { bins: activeBins } = await centralBins.activeLedger(dealerCode);
+      alreadyStocked = activeBins.some(bin => upper(bin.binCode) === binCode);
+    }
+    if (alreadyStocked) {
       return res.status(409).json({ success: false, message: `Bin ${binCode} already has stock. Choose it from the regular destination list if eligible.` });
     }
     const result = await centralBins.create(dealerCode, binCode, {
@@ -975,16 +1045,25 @@ router.get('/labels/logs', auth.requireAuth, async (req, res) => {
 router.post('/transfer', auth.requireAuth, async (req, res) => {
   try {
     const dealerCode = upper(req.body.dealerCode);
-    const auditId = await resolveTransferAuditId(dealerCode, req.body.auditId);
     const fromBin = clean(req.body.sourceBin || req.body.fromBin);
     const defaultToBin = clean(req.body.destinationBin || req.body.toBin);
     const newDestinationBin = req.body.createNewDestination === true
       ? upper(req.body.newDestinationBin || req.body.destinationBin || req.body.toBin)
       : '';
     const fullBinTransfer = Boolean(req.body.fullBinTransfer);
+    const singleBinTransfer = req.body.singleBinTransfer === true;
+    if (singleBinTransfer) {
+      if (!dealerCode || dealerCode === 'ALL' || !validTransferBinCode(fromBin)
+        || !validTransferBinCode(defaultToBin) || upper(fromBin) === upper(defaultToBin)) {
+        return res.status(400).json({ success: false, message: 'Select one source and one different destination bin.' });
+      }
+      const access = await auth.validateUserDealerAccess(req.user, dealerCode);
+      if (!access.allowed) return res.status(403).json({ success: false, message: 'Unauthorized dealer access.' });
+    }
     const selectedParts = Array.isArray(req.body.selectedParts) ? req.body.selectedParts : Array.isArray(req.body.parts) ? req.body.parts : [];
     if (!dealerCode) return res.status(400).json({ success: false, message: 'dealerCode required' });
     if (!fromBin) return res.status(400).json({ success: false, message: 'sourceBin required' });
+    const auditId = await resolveTransferAuditId(dealerCode, req.body.auditId);
 
     const parts = fullBinTransfer ? await groupedParts(dealerCode, fromBin, auditId) : selectedParts;
     if (!fullBinTransfer && !parts.length) return res.status(400).json({ success: false, message: 'selected parts required unless fullBinTransfer=true' });
@@ -998,6 +1077,11 @@ router.post('/transfer', auth.requireAuth, async (req, res) => {
         toBin: clean(item.destinationBin || item.toBin || item.transferToBin || defaultToBin)
       };
     });
+
+    if (singleBinTransfer && transfers.some(item => upper(item.fromBin) !== upper(fromBin)
+      || upper(item.toBin) !== upper(defaultToBin))) {
+      return res.status(400).json({ success: false, message: 'Every selected part must use the same source and destination.' });
+    }
 
     if (newDestinationBin) {
       const destination = await Bin.findOne({ dealerCode, binCode: newDestinationBin }).lean();
@@ -1019,7 +1103,7 @@ router.post('/transfer', auth.requireAuth, async (req, res) => {
     const history = await transferPartsAtomically({
       dealerCode, auditId, transfers,
       transferType: fullBinTransfer ? 'bulk' : transfers.length > 1 ? 'multiple' : 'single',
-      transferRequestId: clean(req.body.transferRequestId), newDestinationBin, req
+      transferRequestId: clean(req.body.transferRequestId), newDestinationBin, singleBinTransfer, req
     });
     publishTransferRefresh(req, dealerCode, auditId);
     return res.json({ success: true, message: 'Bin transfer completed', transferredCount: history.length, history });

@@ -50,17 +50,16 @@ test('Bin Transfer screen has no reset control', () => {
   assert.doesNotMatch(ui, /binTransferResetBtn/);
 });
 
-test('Source Bin uses the checkbox multi-select control with an independent Select All option', () => {
+test('Source and destination use exact single-bin searches, with Select All reserved for part rows', () => {
   const html = fs.readFileSync('public/Daksh.html', 'utf8');
   const ui = fs.readFileSync('public/ui.js', 'utf8');
-  const sourceField = html.match(/<div class="bin-transfer-source-field">([\s\S]*?)<\/div><\/div>/)?.[1] || '';
-  assert.match(sourceField, /bin-transfer-source-trigger/);
-  assert.match(sourceField, /bin-transfer-source-all/);
-  assert.match(sourceField, /bin-transfer-source-options/);
-  assert.match(ui, /allOption\.indeterminate = someBinsSelected && !everyBinSelected/);
-  assert.match(ui, /All Bins Selected/);
-  assert.match(ui, /event\.key !== 'Escape'/);
-  assert.match(ui, /bin-transfer-source-picker/);
+  const transferForm = html.match(/<form id="binTransferForm"[\s\S]*?<\/form>/)?.[0] || '';
+  assert.match(transferForm, /id="binTransferSourceSearch"/);
+  assert.match(transferForm, /id="binTransferDestinationSearch"/);
+  assert.match(transferForm, /id="binTransferFromBin"[^>]*type="hidden"/);
+  assert.match(transferForm, /id="binTransferToBin"[^>]*type="hidden"/);
+  assert.doesNotMatch(transferForm, /multiple|bin-transfer-source-all/);
+  assert.match(ui, /api\(`\/api\/bin-transfer\/search-bin/);
   assert.match(html, /id="binTransferSelectAll" type="checkbox"/);
 });
 
@@ -157,11 +156,12 @@ test('Bin Transfer only exposes live positive-stock bins and scopes multi-bin se
   }
 });
 
-test('Bin Transfer retries transient database startup errors and clears the loading state on final failure', () => {
+test('Bin Transfer retries transient startup failures and preserves the confirmed bin on final search failure', () => {
   const ui = fs.readFileSync('public/ui.js', 'utf8');
-  assert.match(ui, /Number\(error\.status\) !== 503 \|\| attempt >= 2/);
-  assert.match(ui, /setBinTransferLoadError\(error\.message\)/);
-  assert.match(ui, /setText\('binTransferSourceCount', 'Unavailable'\)/);
+  assert.match(ui, /Number\(error\.status\) !== 503 \|\| attempt >= 1/);
+  assert.match(ui, /requestId !== binTransferSourceRequest/);
+  assert.match(ui, /binTransferSourceBusy = false/);
+  assert.match(ui, /Stock may have changed\. Use Refresh/);
 });
 
 test('destination options use stocked bins plus explicitly created active empty destinations', async () => {
@@ -187,10 +187,10 @@ test('destination options use stocked bins plus explicitly created active empty 
   }
 });
 
-test('Create New Bin sits before Select All and initial source excludes itself', () => {
+test('Create New Bin sits before Select All and the selected source cannot be its destination', () => {
   const html = fs.readFileSync('public/Daksh.html', 'utf8');
   const ui = fs.readFileSync('public/ui.js', 'utf8');
   assert.ok(html.indexOf('id="binTransferCreateDestinationBtn"') < html.indexOf('id="binTransferSelectAllBtn"'));
-  assert.match(ui, /setSourceBins\(select, firstSource \? \[firstSource\] : \[\]\)/);
-  assert.match(ui, /destinationBins\.filter\(\(bin\) => binOptionKey\(binOptionValue\(bin\)\) !== binOptionKey\(firstSource\)\)/);
+  assert.match(ui, /code === fromBin/);
+  assert.match(ui, /singleBinTransfer: true/);
 });

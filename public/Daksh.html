@@ -725,19 +725,34 @@
             </div>
             <form id="binTransferForm" class="filter-grid compact-filter">
               <label>Dealer Code<select name="dealerCode" id="binTransferDealer" class="dealerSelect bin-transfer-dealer" required></select></label>
-              <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
-              <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
-              <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Enter part number to find bin"></label>
-              <button id="binTransferShowPartsBtn" class="btn primary" type="button">Show Parts</button>
+              <div class="bin-transfer-source-field">
+                <label for="binTransferSourceSearch">Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count" aria-live="polite">Not selected</small></label>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <input id="binTransferSourceSearch" type="text" placeholder="Enter exact bin (e.g. A1)" maxlength="100" autocomplete="off" style="min-width:0;flex:1" aria-describedby="binTransferSourceCount">
+                  <button id="binTransferSourceSearchBtn" class="btn light" type="button">Search</button>
+                </div>
+                <input name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" type="hidden">
+              </div>
+              <div class="bin-transfer-source-field">
+                <label for="binTransferDestinationSearch">Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count" aria-live="polite">Not selected</small></label>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <input id="binTransferDestinationSearch" type="text" placeholder="Enter exact destination bin" maxlength="100" autocomplete="off" style="min-width:0;flex:1" aria-describedby="binTransferDestinationCount" disabled>
+                  <button id="binTransferDestinationSearchBtn" class="btn light" type="button" disabled>Search</button>
+                </div>
+                <input name="destinationBin" id="binTransferToBin" class="bin-transfer-to" type="hidden">
+              </div>
+              <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Filter parts in source bin"></label>
+              <button id="binTransferShowPartsBtn" class="btn primary" type="button" disabled>Show Parts</button>
             </form>
             <div class="card-head transfer-table-head">
               <h2>Available Scanned Parts</h2>
               <div class="actions">
                 <span id="binTransferPartsCount" class="muted">0 parts</span>
-                <button id="binTransferSubmitSelectedBtn" class="btn primary" type="button">Transfer Selected</button>
+                <button id="binTransferSubmitSelectedBtn" class="btn primary" type="button" disabled>Transfer Selected</button>
               </div>
             </div>
-            <div id="binTransferMessage" class="form-message">Select Dealer Code and Source Bin, then click Show Parts.</div>
+            <div id="binTransferStockStatus" class="muted" role="status" aria-live="polite"></div>
+            <div id="binTransferMessage" class="form-message" role="status">Enter and search one source bin to show its available parts.</div>
             <div class="table-wrap transfer-parts-wrap">
               <table class="bin-transfer-parts-table">
                 <colgroup>
@@ -1829,7 +1844,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=20261214-auth-recovery-v1"></script>
+  <script src="/ui.js?v=20261224-single-bin-transfer-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

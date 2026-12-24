@@ -260,7 +260,6 @@
     auditPackSettings: null,
     binTransferParts: [],
     binTransferLoadedParts: [],
-    binTransferDestinationBins: [],
     binTransferExplicitDestinationBin: '',
     binLabelBins: [],
     binLabelParts: [],
@@ -1724,6 +1723,7 @@
         syncDealerSelectDisplay(select);
       }
     });
+    if ($('#binTransferForm')) loadBinTransferBins(binTransferCriteria().dealerCode).catch(console.warn);
     renderSyncQueue();
     renderSyncLog();
     updateSyncBadges();
@@ -3810,7 +3810,7 @@
           ? (selected || scopedDealer || activeDealer)
           : ['dashboardDealerSelect', 'dashboardAuditDealerSelect'].includes(select.id)
             ? (cleanDealerCode(state.dashboardDealerCode || '') || scopedDealer || activeDealer || selected)
-            : (scopedDealer || selected || (select.classList.contains('bin-transfer-dealer') ? activeDealer : ''));
+            : select.classList.contains('bin-transfer-dealer') ? (selected || scopedDealer || activeDealer) : (scopedDealer || selected);
       select.value = Array.from(select.options).some((option) => option.value === preferred) ? preferred : select.options[0].value;
       syncDealerSelectDisplay(select);
     });
@@ -3819,6 +3819,7 @@
       const select = $(selector);
       if (select) { setDealerSelectValue(select, state.dashboardDealerCode); syncDealerSelectDisplay(select); }
     });
+    if ($('#binTransferForm')) await loadBinTransferBins(binTransferCriteria().dealerCode);
     renderActiveDealerSwitch();
     renderDealerAccessOptions();
     updateActiveAuditUi();
@@ -10870,7 +10871,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const data = await api(`/api/bin-master/${encodeURIComponent(binId)}`, { method: 'DELETE' });
     toast(binDeleteToast(data));
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+    queueBinTransferStockRefresh();
   }
 
   async function deleteSelectedBins() {
@@ -10886,7 +10887,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
     }, binIds.length));
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+    queueBinTransferStockRefresh();
   }
 
   async function deleteAllDealerBins() {
@@ -10901,7 +10902,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
     }, bins.length)} Dealer ${dealerCode}.`);
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+    queueBinTransferStockRefresh();
   }
 
   async function editBin(binId) {
@@ -10924,7 +10925,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     toast('Bin updated');
     if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+    queueBinTransferStockRefresh();
   }
 
   async function setBinActive(binId, active) {
@@ -10940,7 +10941,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     });
     toast(`BIN ${bin.binCode} ${active ? 'activated' : 'deactivated'}`);
     await loadBins();
-    await loadBinTransferDestinationBins(bin.dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+    queueBinTransferStockRefresh();
   }
 
   async function exportBinMaster() {
@@ -10960,67 +10961,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }).join('');
   }
 
-  function sourceBinOptionList(items) {
-    return '<option value="ALL">All</option>' + items.map((item, index) => {
-      const value = typeof item === 'string' ? item : item.binCode || item.binLocation || item.bin || '';
-      const label = typeof item === 'string' ? item : item.label || item.binName || item.binCode || item.binLocation || item.bin || '';
-      return value ? `<option value="${escapeHtml(value)}">${index + 1}. ${escapeHtml(label)}</option>` : '';
-    }).join('');
-  }
-
   function activeBinTransferForm() {
-    const activeForms = $$('.bin-transfer-panel.active form');
-    return activeForms.find((form) => $('.bin-transfer-dealer', form)) || $('#binTransferForm');
+    return $('#binTransferForm');
   }
 
   function binTransferCriteria(form = activeBinTransferForm()) {
-    const sourceSelect = $('[name="sourceBin"], [name="fromBin"]', form);
-    const selectedBins = sourceSelect?.multiple ? Array.from(sourceSelect.selectedOptions).map((option) => option.value).filter(Boolean) : [];
-    const validBins = sourceSelect ? Array.from(sourceSelect.options).filter((option) => option.value && option.value !== 'ALL').map((option) => option.value) : [];
-    const allSourceBins = selectedBins.includes('ALL')
-      || (validBins.length > 0 && validBins.every((bin) => selectedBins.includes(bin)));
-    const fromBins = allSourceBins ? validBins : selectedBins.filter((bin) => bin !== 'ALL');
+    const dealerCode = cleanDealerCode($('[name="dealerCode"]', form)?.value || '');
+    const sameScope = dealerCode === binTransferScopeDealer;
     return {
-      dealerCode: cleanDealerCode($('[name="dealerCode"]', form)?.value || ''),
-      fromBins,
-      allSourceBins,
-      fromBin: allSourceBins ? 'ALL' : fromBins.length === 1 ? fromBins[0] : fromBins.join(','),
-      toBin: $('[name="destinationBin"], [name="toBin"]', form)?.value || ''
+      dealerCode,
+      fromBin: sameScope ? binOptionKey($('[name="sourceBin"]', form)?.value) : '',
+      toBin: sameScope ? binOptionKey($('[name="destinationBin"]', form)?.value) : ''
     };
-  }
-
-  function syncSourceBinPicker(select) {
-    if (!select) return;
-    const picker = select.closest('.bin-transfer-source-picker');
-    if (!picker) return;
-    const chosen = Array.from(select.selectedOptions).map((option) => option.value).filter(Boolean);
-    const allOption = $('.bin-transfer-source-all', picker);
-    const list = $('.bin-transfer-source-options', picker);
-    const bins = Array.from(select.options).filter((option) => option.value && option.value !== 'ALL');
-    setText('binTransferSourceCount', `${bins.length} bins`);
-    const menuCount = $('.bin-transfer-source-menu-count', picker);
-    if (menuCount) menuCount.textContent = `${bins.length} bins`;
-    const everyBinSelected = bins.length > 0 && bins.every((option) => chosen.includes('ALL') || chosen.includes(option.value));
-    const someBinsSelected = chosen.includes('ALL') || bins.some((option) => chosen.includes(option.value));
-    if (allOption) {
-      allOption.checked = everyBinSelected;
-      allOption.indeterminate = someBinsSelected && !everyBinSelected;
-    }
-    if (list) list.innerHTML = bins.map((option) => `<label class="bin-transfer-source-option"><input type="checkbox" data-source-bin="${escapeHtml(option.value)}" ${chosen.includes('ALL') || chosen.includes(option.value) ? 'checked' : ''}> ${escapeHtml(option.textContent)}</label>`).join('');
-    const trigger = $('.bin-transfer-source-trigger', picker);
-    const value = $('.bin-transfer-source-value', trigger);
-    if (value) value.textContent = chosen.includes('ALL') || everyBinSelected ? 'All Bins Selected' : chosen.length ? `${chosen.length} Selected` : 'Select source bins';
-  }
-
-  function setSourceBins(select, values) {
-    if (!select) return;
-    const selected = new Set(values);
-    Array.from(select.options).forEach((option) => { option.selected = selected.has(option.value); });
-    syncSourceBinPicker(select);
-  }
-
-  function destinationBinPlaceholder(data, bins) {
-    return bins.length ? 'Select Transfer To Bin' : (data.message || 'No destination bins found. Please create bins in Bin Master / Sequence Creation.');
   }
 
   function binOptionValue(item) {
@@ -11031,60 +10983,57 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return String(value || '').trim().toUpperCase();
   }
 
-  function setBinTransferSubmitDisabled(disabled) {
-    const button = $('#binTransferSubmitSelectedBtn');
-    if (button) button.disabled = disabled;
+  function validTransferBinSearch(value) {
+    return value && value.length <= 100 && !/[\r\n\t,;]/.test(value)
+      && !['ALL', 'NULL', 'UNDEFINED', 'N/A', '-'].includes(value);
   }
 
-  function applyDestinationBinOptions(data = {}, preferredValue = '') {
-    const sourceBins = data.bins || data.destinationBins || data.toBins || [];
-    const explicitBin = String(state.binTransferExplicitDestinationBin || '').trim();
-    const bins = explicitBin && !sourceBins.some((bin) => binOptionKey(binOptionValue(bin)) === binOptionKey(explicitBin))
-      ? [...sourceBins, { binCode: explicitBin, binName: `${explicitBin} (new destination)` }]
-      : sourceBins;
-    state.binTransferDestinationBins = bins;
-    setText('binTransferDestinationCount', `${bins.length} bins`);
-    const placeholder = destinationBinPlaceholder(data, bins);
-    const options = optionList(bins, placeholder);
-    const allowed = new Set(bins.map((bin) => binOptionKey(binOptionValue(bin))).filter(Boolean));
-    $$('.bin-transfer-to').forEach((select) => {
-      const nextValue = String(preferredValue || select.value || '').trim();
-      select.innerHTML = options;
-      select.value = nextValue && allowed.has(binOptionKey(nextValue)) ? nextValue : '';
-      select.title = bins.length ? '' : placeholder;
-    });
-    $$('.bin-transfer-row-to').forEach((select) => {
-      const current = select.value;
-      select.innerHTML = destinationOptions(current);
-      select.value = current && allowed.has(binOptionKey(current)) ? current : '';
-      if (!select.value) select.dataset.manual = '';
-    });
-    if (!bins.length && state.binTransferParts.length) {
-      const messageNode = $('#binTransferMessage');
-      if (messageNode) { messageNode.className = 'form-message'; messageNode.textContent = placeholder; }
-    }
-    setBinTransferSubmitDisabled(!bins.length);
+  let binTransferScopeDealer = '';
+  let binTransferSourceRequest = 0;
+  let binTransferDestinationRequest = 0;
+  let binTransferSourceBusy = false;
+  let binTransferDestinationBusy = false;
+  let binTransferSubmitBusy = false;
+  let binTransferSourceController = null;
+  let binTransferDestinationController = null;
+  const binTransferEdits = new Map();
+
+  function updateBinTransferControls() {
+    const { dealerCode, fromBin, toBin } = binTransferCriteria();
+    const hasDealer = Boolean(dealerCode && dealerCode !== 'ALL');
+    const busy = binTransferSourceBusy || binTransferDestinationBusy || binTransferSubmitBusy;
+    const setDisabled = (id, disabled) => { const el = $(`#${id}`); if (el) el.disabled = disabled; };
+    setDisabled('binTransferSourceSearch', !hasDealer || binTransferSubmitBusy);
+    setDisabled('binTransferSourceSearchBtn', !hasDealer || binTransferSourceBusy || binTransferSubmitBusy);
+    setDisabled('binTransferDestinationSearch', !hasDealer || !fromBin || binTransferSubmitBusy);
+    setDisabled('binTransferDestinationSearchBtn', !hasDealer || !fromBin || busy);
+    setDisabled('binTransferCreateDestinationBtn', !hasDealer || !fromBin || busy);
+    setDisabled('binTransferShowPartsBtn', !hasDealer || !fromBin || busy);
+    setDisabled('binTransferSubmitSelectedBtn', busy || !hasDealer || !fromBin || !toBin
+      || fromBin === toBin || !state.binTransferParts.length
+      || !$('.bin-transfer-check:checked', activeBinTransferPartRoot()));
+    setDisabled('binTransferExportPartsBtn', !hasDealer || !fromBin || busy);
+    setDisabled('binTransferDeleteSelectedBtn', !hasDealer || !fromBin || busy || !$('.bin-transfer-check:checked', activeBinTransferPartRoot()));
+    setDisabled('binTransferDeleteBinBtn', !hasDealer || !fromBin || busy);
+  }
+
+  function setBinTransferSelection(role, value, message) {
+    const source = role === 'source';
+    const code = binOptionKey(value);
+    const selected = $(source ? '#binTransferFromBin' : '#binTransferToBin');
+    const input = $(source ? '#binTransferSourceSearch' : '#binTransferDestinationSearch');
+    if (selected) selected.value = code;
+    if (input) input.value = code;
+    setText(source ? 'binTransferSourceCount' : 'binTransferDestinationCount', message || (code ? `Selected: ${code}` : 'Not selected'));
+  }
+
+  function clearBinTransferDestination() {
+    ++binTransferDestinationRequest;
+    binTransferDestinationController?.abort();
+    binTransferDestinationBusy = false;
+    state.binTransferExplicitDestinationBin = '';
+    setBinTransferSelection('destination', '');
     syncBinTransferRowDestinations();
-    return bins;
-  }
-
-  async function loadBinTransferDestinationBins(dealerCode, sourceBins = [], preferredValue = '') {
-    if (!dealerCode) {
-      state.binTransferDestinationBins = [];
-      setText('binTransferDestinationCount', '0 bins');
-      $$('.bin-transfer-to').forEach((select) => {
-        select.innerHTML = '<option value="">Select Transfer To Bin</option>';
-        select.value = '';
-        select.title = '';
-      });
-      setBinTransferSubmitDisabled(true);
-      return [];
-    }
-    const query = new URLSearchParams({ dealerCode });
-    const sources = Array.isArray(sourceBins) ? sourceBins : String(sourceBins || '').split(',').filter(Boolean);
-    sources.forEach((bin) => query.append('sourceBins', bin));
-    const data = await api(`/api/bin-transfer/destination-bins?${query.toString()}`);
-    return applyDestinationBinOptions(data, preferredValue);
   }
 
   function partAvailableQty(part = {}) {
@@ -11092,48 +11041,28 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function selectedMainDestinationBin() {
-    return String($('#binTransferToBin')?.value || '').trim();
+    return binOptionKey($('#binTransferToBin')?.value);
   }
 
-  function selectedBinTransferSourceBins(root = activeBinTransferPartRoot()) {
-    return Array.from(new Set($$('.bin-transfer-check:checked', root)
-      .map((box) => String(box.closest('tr')?.dataset.currentBin || '').trim())
-      .filter(Boolean)));
-  }
-
-  async function refreshBinTransferDestinationEligibility() {
-    const form = activeBinTransferForm();
-    const { dealerCode, fromBins } = binTransferCriteria(form);
-    if (!dealerCode) return [];
-    // Once rows are selected, use their actual source locations—not merely
-    // the picker selection—to determine which shared destinations are valid.
-    const actualSources = selectedBinTransferSourceBins();
-    return loadBinTransferDestinationBins(dealerCode, actualSources.length ? actualSources : fromBins, selectedMainDestinationBin());
-  }
-
-  function destinationOptions(selectedValue = '') {
-    const selectedKey = binOptionKey(selectedValue);
-    return '<option value="">Select Transfer To Bin</option>' + (state.binTransferDestinationBins || []).map((bin, index) => {
-      const value = binOptionValue(bin);
-      const selected = selectedKey && binOptionKey(value) === selectedKey ? ' selected' : '';
-      return `<option value="${escapeHtml(value)}"${selected}>${index + 1}. ${escapeHtml(value)}</option>`;
-    }).join('');
+  function binTransferPartKey(part) {
+    return `${binOptionKey(part.currentBin)}::${binOptionKey(part.partNumber)}`;
   }
 
   function binTransferPartRows(parts = []) {
+    const destination = selectedMainDestinationBin();
     return parts.map((part, index) => {
       const availableQty = partAvailableQty(part);
-      const defaultDestination = selectedMainDestinationBin();
+      const edit = binTransferEdits.get(binTransferPartKey(part));
       return `
         <tr data-index="${index}" data-part="${escapeHtml(part.partNumber)}" data-current-bin="${escapeHtml(part.currentBin)}">
-          <td><input class="bin-transfer-check" type="checkbox" value="${index}"></td>
+          <td><input class="bin-transfer-check" type="checkbox" value="${index}" ${edit?.checked ? 'checked' : ''}></td>
           <td>${partLink(part.partNumber)}</td>
           <td>${escapeHtml(part.partDescription)}</td>
           <td>${escapeHtml(part.productCategory || part.category)}</td>
           <td>${escapeHtml(part.currentBin)}</td>
-          <td><select class="bin-transfer-row-to select-control">${destinationOptions(defaultDestination)}</select></td>
+          <td><span class="bin-transfer-row-destination">${escapeHtml(destination || 'Select destination')}</span></td>
           <td>${escapeHtml(availableQty)}</td>
-          <td><input class="bin-transfer-qty input-control" type="number" min="1" max="${escapeHtml(availableQty)}" value="${escapeHtml(availableQty || 1)}" data-part="${escapeHtml(part.partNumber)}"></td>
+          <td><input class="bin-transfer-qty input-control" type="number" min="1" max="${escapeHtml(availableQty)}" value="${escapeHtml(edit?.qty ?? availableQty)}" data-part="${escapeHtml(part.partNumber)}"></td>
           <td>${escapeHtml(part.dealerCode)}</td>
           <td><span class="muted">Ready</span></td>
         </tr>
@@ -11145,27 +11074,29 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return $('#binTransferMainTab');
   }
 
-  function syncBinTransferRowDestinations({ selectedOnly = true, force = false } = {}) {
-    const value = selectedMainDestinationBin();
-    if (!value) return;
-    $$('.bin-transfer-row-to').forEach((select) => {
-      const row = select.closest('tr');
-      const checked = $('.bin-transfer-check', row)?.checked;
-      if (selectedOnly && !checked) return;
-      if (!force && select.dataset.manual === 'true') return;
-      select.value = value;
+  function rememberBinTransferEdits() {
+    $$('.bin-transfer-check', activeBinTransferPartRoot()).forEach(box => {
+      const part = state.binTransferParts[Number(box.value)];
+      if (part) binTransferEdits.set(binTransferPartKey(part), {
+        checked: box.checked, qty: $('.bin-transfer-qty', box.closest('tr'))?.value
+      });
     });
+  }
+
+  function syncBinTransferRowDestinations() {
+    const destination = selectedMainDestinationBin();
+    $$('.bin-transfer-row-destination', activeBinTransferPartRoot()).forEach(node => {
+      node.textContent = destination || 'Select destination';
+    });
+    updateBinTransferControls();
   }
 
   function selectedBinTransferParts(root = activeBinTransferPartRoot()) {
     return $$('.bin-transfer-check:checked', root).map((box) => {
       const part = state.binTransferParts[Number(box.value)];
       if (!part) return null;
-      const row = box.closest('tr');
-      const qtyInput = row?.querySelector('.bin-transfer-qty');
-      const destinationBin = cleanDealerCode(row?.querySelector('.bin-transfer-row-to')?.value || '');
-      const qty = Number(qtyInput?.value || partAvailableQty(part));
-      return { ...part, qty, destinationBin };
+      const qtyInput = box.closest('tr')?.querySelector('.bin-transfer-qty');
+      return { ...part, qty: Number(qtyInput?.value || 0), destinationBin: selectedMainDestinationBin() };
     }).filter(Boolean);
   }
 
@@ -11179,164 +11110,164 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function renderBinTransferParts(parts = [], message = 'No scanned parts found for selected dealer and source bin.') {
     state.binTransferParts = parts;
-    if (!parts.length && message) state.binTransferLoadedParts = state.binTransferLoadedParts || [];
     setText('binTransferPartsCount', `${parts.length} parts`);
     const rows = binTransferPartRows(parts);
     const tableBody = $('#binTransferPartsRows');
     if (tableBody) tableBody.innerHTML = rows || `<tr><td colspan="10" class="muted">${escapeHtml(message)}</td></tr>`;
     const selectAll = $('#binTransferSelectAll');
-    if (selectAll) selectAll.checked = false;
+    if (selectAll) {
+      const boxes = $$('.bin-transfer-check', activeBinTransferPartRoot());
+      selectAll.checked = boxes.length > 0 && boxes.every(box => box.checked);
+      selectAll.indeterminate = !selectAll.checked && boxes.some(box => box.checked);
+    }
     const messageNode = $('#binTransferMessage');
     if (messageNode) {
       messageNode.className = parts.length ? 'form-message success' : 'form-message';
-      messageNode.textContent = parts.length ? `${parts.length} part(s) loaded. Select rows and choose destination bins.` : message;
+      messageNode.textContent = parts.length ? `${parts.length} part(s) loaded. Select parts and one destination bin.` : message;
     }
-    const hasSourceBin = Boolean(binTransferCriteria(activeBinTransferForm()).fromBin);
-    setBinTransferSubmitDisabled(!parts.length || !hasSourceBin || !(state.binTransferDestinationBins || []).length);
+    updateBinTransferControls();
   }
 
-  function setBinTransferLoading(message) {
-    const option = `<option value="">${escapeHtml(message)}</option>`;
-    $$('.bin-transfer-from').forEach((select) => { select.innerHTML = option; select.value = ''; });
-    $$('.bin-transfer-to').forEach((select) => { select.innerHTML = option; select.value = ''; });
-    setText('binTransferSourceCount', '0 bins');
-    setText('binTransferDestinationCount', '0 bins');
-    setBinTransferSubmitDisabled(true);
-    $('#binTransferPartsRows').innerHTML = `<tr><td colspan="10" class="muted">${escapeHtml(message)}</td></tr>`;
-    setText('binTransferPartsCount', 'Loading...');
-  }
-
-  function setBinTransferLoadError(message = 'Could not load bins. Click Refresh to try again.') {
-    const option = '<option value="">Bins unavailable — retry</option>';
-    $$('.bin-transfer-from').forEach((select) => { select.innerHTML = option; select.value = ''; });
-    $$('.bin-transfer-to').forEach((select) => { select.innerHTML = option; select.value = ''; });
-    state.binTransferDestinationBins = [];
-    setText('binTransferSourceCount', 'Unavailable');
-    setText('binTransferDestinationCount', 'Unavailable');
-    setBinTransferSubmitDisabled(true);
-    setText('binTransferPartsCount', 'Unavailable');
-    const text = `${message || 'Could not load bins.'} Click Refresh to try again.`;
-    if ($('#binTransferPartsRows')) $('#binTransferPartsRows').innerHTML = `<tr><td colspan="10" class="muted">${escapeHtml(text)}</td></tr>`;
-    const messageNode = $('#binTransferMessage');
-    if (messageNode) {
-      messageNode.className = 'form-message error';
-      messageNode.textContent = text;
-    }
-  }
-
-  let binTransferStockRefreshTimer = null;
-  let binTransferBinsPending = null;
-  let binTransferPartsRequested = false;
+  // Realtime messages are informational only. Rebuilding the picker/table here
+  // used to clear selected parts and trigger dealer-wide ledger queries.
   function queueBinTransferStockRefresh() {
-    clearTimeout(binTransferStockRefreshTimer);
-    binTransferStockRefreshTimer = setTimeout(async () => {
-      const form = activeBinTransferForm();
-      const { dealerCode, fromBin, fromBins } = binTransferCriteria(form);
-      if (!dealerCode) return;
-      const shouldReloadParts = binTransferPartsRequested;
-      try {
-        await loadBinTransferBins(dealerCode);
-        const sourceSelect = $$('.bin-transfer-from')[0];
-        if (sourceSelect) setSourceBins(sourceSelect, fromBin === 'ALL' ? ['ALL'] : fromBins);
-        // Realtime events can arrive immediately when the view opens. Loading
-        // every part across all selected bins here turns a passive bin refresh
-        // into an expensive full-ledger request before the operator asks to
-        // show stock. Refresh parts only after they have explicitly loaded.
-        if (shouldReloadParts) await loadBinTransferParts(form);
-      } catch (error) {
-        console.warn('BIN_TRANSFER_STOCK_REFRESH_FAILED', error);
-      }
-    }, 100);
-  }
-
-  function loadBinTransferBins(dealerCode) {
-    const normalizedDealer = cleanDealerCode(dealerCode || '');
-    if (binTransferBinsPending?.dealerCode === normalizedDealer) return binTransferBinsPending.promise;
-    const promise = loadBinTransferBinsRequest(normalizedDealer).finally(() => {
-      if (binTransferBinsPending?.promise === promise) binTransferBinsPending = null;
-    });
-    binTransferBinsPending = { dealerCode: normalizedDealer, promise };
-    return promise;
-  }
-
-  async function loadBinTransferBinsRequest(dealerCode) {
-    state.binTransferLoadedParts = [];
-    state.binTransferExplicitDestinationBin = '';
-    if (!dealerCode) {
-      state.binTransferDestinationBins = [];
-      setText('binTransferSourceCount', '0 bins');
-      setText('binTransferDestinationCount', '0 bins');
-      $$('.bin-transfer-from').forEach((select) => { select.innerHTML = '<option value="">Select Source Bin</option>'; });
-      $$('.bin-transfer-to').forEach((select) => { select.innerHTML = '<option value="">Select Transfer To Bin</option>'; });
-      setBinTransferSubmitDisabled(true);
-      renderBinTransferParts([], 'Select Dealer Code and Source Bin, then click Show Parts.');
-      return;
+    if (binTransferCriteria().fromBin) {
+      setText('binTransferStockStatus', 'Stock may have changed. Use Refresh to update the selected bin.');
     }
-    setBinTransferLoading('Loading bin locations...');
-    let data;
+  }
+
+  // Entry/reconnect for the same dealer must leave the selected bin and rows
+  // untouched. No request is sent until the operator searches one exact bin.
+  async function loadBinTransferBins(dealerCode) {
+    const dealer = cleanDealerCode(dealerCode || '');
+    if (binTransferScopeDealer === dealer) { updateBinTransferControls(); return; }
+    binTransferScopeDealer = dealer;
+    ++binTransferSourceRequest;
+    binTransferSourceController?.abort();
+    binTransferSourceBusy = false;
+    clearBinTransferDestination();
+    setBinTransferSelection('source', '');
+    state.binTransferLoadedParts = [];
+    binTransferEdits.clear();
+    const partSearch = $('#binTransferPartSearch');
+    if (partSearch) partSearch.value = '';
+    setText('binTransferStockStatus', '');
+    renderBinTransferParts([], dealer && dealer !== 'ALL'
+      ? 'Enter and search one source bin to show its available parts.'
+      : 'Select one dealer first.');
+  }
+
+  async function requestBinTransferSearch(params, signal) {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
-        break;
+        return await api(`/api/bin-transfer/search-bin?${params.toString()}`, { signal, timeoutMs: 15000 });
       } catch (error) {
-        // Railway can briefly return 503 while PostgreSQL reconnects or the
-        // service is starting. Retry this read with backoff so the page does
-        // not remain stuck in its loading state after the database recovers.
-        if (Number(error.status) !== 503 || attempt >= 2) {
-          setBinTransferLoadError(error.message);
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 1800 : 3500));
+        if (signal.aborted || Number(error.status) !== 503 || attempt >= 1) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (signal.aborted) throw error;
       }
     }
-    const bins = Array.isArray(data?.bins) ? data.bins : Array.isArray(data?.sourceBins) ? data.sourceBins : [];
-    const destinationBins = Array.isArray(data?.destinationBins) ? data.destinationBins : [];
-    const fromOptions = sourceBinOptionList(bins);
-    const firstSource = binOptionValue(bins[0]);
-    $$('.bin-transfer-from').forEach((select) => {
-      select.innerHTML = fromOptions.replace('<option value="ALL">All</option>', '<option value="ALL">All bins</option>');
-      setSourceBins(select, firstSource ? [firstSource] : []);
-    });
-    applyDestinationBinOptions({ bins: destinationBins.filter((bin) => binOptionKey(binOptionValue(bin)) !== binOptionKey(firstSource)) }, '');
-    renderBinTransferParts([], firstSource ? 'Click Show Parts to load stock from the selected source bin.' : 'No active source bins have stock for this dealer.');
   }
 
-  function filterRenderedBinTransferParts() {
+  function filterRenderedBinTransferParts({ preserveEdits = true } = {}) {
+    if (preserveEdits) rememberBinTransferEdits();
     const partFilter = String($('#binTransferPartSearch')?.value || '').trim().toUpperCase();
-    const source = state.binTransferLoadedParts && state.binTransferLoadedParts.length ? state.binTransferLoadedParts : state.binTransferParts;
-    const parts = partFilter
-      ? source.filter((part) => String(part.partNumber || '').toUpperCase().includes(partFilter))
-      : source;
-    renderBinTransferParts(parts, partFilter ? 'No parts match the search in the displayed list.' : 'No scanned parts found for selected dealer and source bin.');
+    const source = state.binTransferLoadedParts || [];
+    const parts = partFilter ? source.filter(part => binOptionKey(part.partNumber).includes(partFilter)) : source;
+    renderBinTransferParts(parts, partFilter
+      ? 'No parts match the search in the selected source bin.'
+      : 'No available stock in the selected source bin.');
   }
 
-  async function loadBinTransferParts(form = activeBinTransferForm()) {
-    const { dealerCode, fromBin, fromBins, allSourceBins } = binTransferCriteria(form);
-    const partNumber = String($('[name="partNumber"]', form)?.value || '').trim();
-    if (!dealerCode || !fromBins.length) {
-      renderBinTransferParts([], 'Select one or more Source Bins to view available parts.');
-      return;
+  async function searchBinTransferSource({ refresh = false } = {}) {
+    const { dealerCode, fromBin } = binTransferCriteria();
+    if (!dealerCode || dealerCode === 'ALL') return toast('Select one dealer first.', 'error');
+    // Capture the typed search before a first-time scope initialization can
+    // reset the form. The confirmed source stays separate from this input.
+    const code = refresh ? fromBin : binOptionKey($('#binTransferSourceSearch')?.value);
+    if (!validTransferBinSearch(code)) return toast('Enter one exact source bin code.', 'error');
+    if (binTransferScopeDealer !== dealerCode) await loadBinTransferBins(dealerCode);
+    const requestId = ++binTransferSourceRequest;
+    binTransferSourceController?.abort();
+    const controller = new AbortController();
+    binTransferSourceController = controller;
+    binTransferSourceBusy = true;
+    setText('binTransferSourceCount', fromBin ? `Selected: ${fromBin} · searching ${code}` : `Searching ${code}...`);
+    updateBinTransferControls();
+    try {
+      const data = await requestBinTransferSearch(new URLSearchParams({ dealerCode, role: 'source', binCode: code }), controller.signal);
+      if (requestId !== binTransferSourceRequest || binTransferCriteria().dealerCode !== dealerCode) return;
+      if (!data.bin && !refresh) {
+        setText('binTransferSourceCount', fromBin ? `Selected: ${fromBin}` : 'Not found');
+        toast(data.message || `No available stock in ${code}.`, 'error');
+        return;
+      }
+      const selected = binOptionKey(data.bin?.binCode || code);
+      if (selected !== code) throw new Error('Source search returned an unexpected bin.');
+      if (selected !== fromBin) {
+        clearBinTransferDestination();
+        const partSearch = $('#binTransferPartSearch');
+        if (partSearch) partSearch.value = '';
+      }
+      setBinTransferSelection('source', selected, data.bin ? `Selected: ${selected}` : `${selected} · no stock`);
+      state.binTransferLoadedParts = normalizeBinTransferPartsResponse(data).filter(part => binOptionKey(part.currentBin) === selected);
+      binTransferEdits.clear();
+      setText('binTransferStockStatus', '');
+      filterRenderedBinTransferParts({ preserveEdits: false });
+    } catch (error) {
+      if (requestId !== binTransferSourceRequest || controller.signal.aborted) return;
+      setText('binTransferSourceCount', binTransferCriteria().fromBin ? `Selected: ${binTransferCriteria().fromBin}` : 'Search failed');
+      toast(error.message || 'Source bin search failed. Please retry.', 'error');
+    } finally {
+      if (requestId === binTransferSourceRequest) {
+        binTransferSourceBusy = false;
+        updateBinTransferControls();
+      }
     }
-    binTransferPartsRequested = true;
-    $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
-    setText('binTransferPartsCount', 'Loading...');
-    if (allSourceBins) {
-      // There is no existing destination outside an all-bin source selection.
-      // Avoid recomputing the whole stock ledger before the all-bin parts read;
-      // an explicitly created empty destination is still added by the normal
-      // destination option renderer.
-      applyDestinationBinOptions({ bins: [], message: 'All active bins are selected as sources. Create a new destination bin to transfer stock.' }, selectedMainDestinationBin());
-    } else {
-      await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
+  }
+
+  async function searchBinTransferDestination() {
+    const { dealerCode, fromBin, toBin } = binTransferCriteria();
+    const code = binOptionKey($('#binTransferDestinationSearch')?.value);
+    if (!dealerCode || !fromBin || binTransferSourceBusy || binTransferSubmitBusy) return toast('Search a source bin first.', 'error');
+    if (!validTransferBinSearch(code)) return toast('Enter one exact destination bin code.', 'error');
+    if (code === fromBin) return toast('Destination cannot be the same as Source Bin.', 'error');
+    const requestId = ++binTransferDestinationRequest;
+    binTransferDestinationController?.abort();
+    const controller = new AbortController();
+    binTransferDestinationController = controller;
+    binTransferDestinationBusy = true;
+    setText('binTransferDestinationCount', toBin ? `Selected: ${toBin} · searching ${code}` : `Searching ${code}...`);
+    updateBinTransferControls();
+    try {
+      const data = await requestBinTransferSearch(new URLSearchParams({
+        dealerCode, role: 'destination', binCode: code, sourceBin: fromBin
+      }), controller.signal);
+      const current = binTransferCriteria();
+      if (requestId !== binTransferDestinationRequest || current.dealerCode !== dealerCode || current.fromBin !== fromBin) return;
+      if (!data.bin) {
+        setText('binTransferDestinationCount', toBin ? `Selected: ${toBin}` : 'Not found');
+        toast(data.message || `No eligible destination bin ${code}.`, 'error');
+        return;
+      }
+      if (binOptionKey(data.bin.binCode) !== code) throw new Error('Destination search returned an unexpected bin.');
+      state.binTransferExplicitDestinationBin = data.bin.explicitDestination ? code : '';
+      setBinTransferSelection('destination', code);
+      syncBinTransferRowDestinations();
+    } catch (error) {
+      if (requestId !== binTransferDestinationRequest || controller.signal.aborted) return;
+      setText('binTransferDestinationCount', toBin ? `Selected: ${toBin}` : 'Search failed');
+      toast(error.message || 'Destination bin search failed. Please retry.', 'error');
+    } finally {
+      if (requestId === binTransferDestinationRequest) {
+        binTransferDestinationBusy = false;
+        updateBinTransferControls();
+      }
     }
-    const query = new URLSearchParams({ dealerCode });
-    if (allSourceBins) query.set('sourceBin', 'ALL');
-    else fromBins.forEach((bin) => query.append('sourceBins', bin));
-    if (partNumber) query.set('partNumber', partNumber);
-    const data = await api(`/api/bin-transfer/parts?${query.toString()}`);
-    const responseParts = normalizeBinTransferPartsResponse(data);
-    state.binTransferLoadedParts = responseParts;
-    filterRenderedBinTransferParts();
+  }
+
+  function loadBinTransferParts() {
+    return searchBinTransferSource({ refresh: true });
   }
 
   async function deleteBinTransferStock({ wholeBin = false } = {}) {
@@ -11360,12 +11291,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (!window.confirm(confirmation)) return;
     const response = await api('/api/bin-transfer/delete-stock', { method: 'POST', body });
     toast(`Deleted ${Number(response.deletedCount || 0)} stock scan(s)${wholeBin ? ` and ${Number(response.binsDeleted || 0)} bin location(s)` : ''}.`, 'success');
-    await loadBinTransferBins(dealerCode);
-    const source = wholeBin ? 'ALL' : fromBin;
-    $$('.bin-transfer-from').forEach((select) => {
-      if (Array.from(select.options).some((option) => option.value === source)) select.value = source;
-    });
-    await loadBinTransferParts(form);
+    if (binTransferCriteria().dealerCode === dealerCode && binTransferCriteria().fromBin === fromBin) {
+      await loadBinTransferParts();
+    }
   }
 
   async function loadBinTransferHistory() {
@@ -11406,78 +11334,52 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function submitUnifiedBinTransfer() {
-    const form = $('#binTransferForm');
-    const { dealerCode, fromBin } = binTransferCriteria(form);
+    if (binTransferSubmitBusy || binTransferSourceBusy || binTransferDestinationBusy) return;
+    const { dealerCode, fromBin, toBin } = binTransferCriteria();
     const selectedParts = selectedBinTransferParts();
-    if (!dealerCode) return toast('Dealer required', 'error');
-    if (!fromBin) return toast('Source Bin required', 'error');
+    if (!dealerCode || dealerCode === 'ALL') return toast('Dealer required', 'error');
+    if (!validTransferBinSearch(fromBin)) return toast('Search one source bin first.', 'error');
+    if (!validTransferBinSearch(toBin) || toBin === fromBin) return toast('Search one different destination bin.', 'error');
     if (!selectedParts.length) return toast('Select at least one part to transfer', 'error');
-
-    const selectedSourceBins = new Set(selectedParts.map((part) => String(part.currentBin || fromBin).trim().toUpperCase()));
     for (const part of selectedParts) {
-      const destinationBin = String(part.destinationBin || '').trim();
-      const availableQty = partAvailableQty(part);
       const qty = Number(part.qty);
-      const sourceKey = String(part.currentBin || fromBin).toUpperCase();
-      if (!destinationBin) return toast(`Transfer To Bin required for ${part.partNumber}`, 'error');
-      if (destinationBin.toUpperCase() === sourceKey) return toast(`Destination cannot be same as Source Bin for ${part.partNumber}`, 'error');
-      if (selectedSourceBins.has(destinationBin.toUpperCase())) {
-        window.alert(`Transfer blocked: ${destinationBin} is also a source bin for one of the selected parts. Choose another active destination or create a new destination bin.`);
-        return;
+      if (binOptionKey(part.currentBin) !== fromBin || binOptionKey(part.destinationBin) !== toBin) {
+        return toast('Selected parts must belong to the confirmed source and destination bins.', 'error');
       }
       if (!Number.isFinite(qty) || qty <= 0) return toast(`Transfer Qty must be greater than 0 for ${part.partNumber}`, 'error');
-      if (qty > availableQty) return toast(`Transfer Qty cannot exceed Available Qty for ${part.partNumber}`, 'error');
+      if (qty > partAvailableQty(part)) return toast(`Transfer Qty cannot exceed Available Qty for ${part.partNumber}`, 'error');
     }
-
-    const destinations = Array.from(new Set(selectedParts.map((part) => part.destinationBin)));
-    const confirmTarget = destinations.length === 1 ? destinations[0] : `${destinations.length} destination bins`;
-    if (!confirmBinTransfer(fromBin, confirmTarget)) return;
-
-    setBinTransferSubmitDisabled(true);
+    if (!confirmBinTransfer(fromBin, toBin)) return;
+    binTransferSubmitBusy = true;
+    updateBinTransferControls();
     try {
       const transferRequestId = window.crypto?.randomUUID?.() || `BTREQ-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       await api('/api/bin-transfer/transfer', {
         method: 'POST',
         body: {
-          dealerCode,
-          transferRequestId,
-          sourceBin: fromBin,
-          destinationBin: selectedMainDestinationBin(),
-          createNewDestination: Boolean(state.binTransferExplicitDestinationBin)
-            && selectedParts.every((part) => binOptionKey(part.destinationBin) === binOptionKey(state.binTransferExplicitDestinationBin)),
+          dealerCode, transferRequestId, singleBinTransfer: true,
+          sourceBin: fromBin, destinationBin: toBin,
+          createNewDestination: state.binTransferExplicitDestinationBin === toBin,
           newDestinationBin: state.binTransferExplicitDestinationBin || undefined,
-          selectedParts: selectedParts.map((part) => ({
-            partNumber: part.partNumber,
-            qty: part.qty,
-            sourceBin: part.currentBin || fromBin,
-            destinationBin: part.destinationBin
+          selectedParts: selectedParts.map(part => ({
+            partNumber: part.partNumber, qty: part.qty, sourceBin: fromBin, destinationBin: toBin
           }))
         }
       });
-      await refreshAfterBinTransfer();
-      state.binTransferExplicitDestinationBin = '';
+      const current = binTransferCriteria();
+      if (current.dealerCode === dealerCode && current.fromBin === fromBin) {
+        state.binTransferExplicitDestinationBin = '';
+        await loadBinTransferParts();
+      }
+      queueDashboardRefresh(300);
+      if ($('#binTransferHistoryTab')?.classList.contains('active')) loadBinTransferHistory().catch(console.warn);
       window.DAKSH_NAV?.markSaved?.($('#binTransferForm'));
       window.DAKSH_NAV?.markSaved?.($('#binTransferPartsRows'));
       toast('Selected parts transferred');
     } finally {
-      setBinTransferSubmitDisabled(!state.binTransferParts.length || !(state.binTransferDestinationBins || []).length);
+      binTransferSubmitBusy = false;
+      updateBinTransferControls();
     }
-  }
-
-  async function refreshAfterBinTransfer() {
-    const criteria = binTransferCriteria(activeBinTransferForm());
-    await loadBinTransferBins(criteria.dealerCode).catch(() => null);
-    $$('.bin-transfer-dealer').forEach((select) => { select.value = criteria.dealerCode; });
-    $$('.bin-transfer-from').forEach((select) => setSourceBins(select, criteria.fromBin && criteria.fromBin !== 'ALL' ? criteria.fromBin.split(',') : ['ALL']));
-    if (criteria.fromBins.length === 1) await loadBinTransferDestinationBins(criteria.dealerCode, criteria.fromBins[0], criteria.toBin).catch(() => null);
-    await Promise.all([
-      loadBinTransferParts(activeBinTransferForm()).catch(() => null),
-      loadBinTransferHistory().catch(() => null),
-      loadScanHistory().catch(() => null)
-    ]);
-    queueDashboardRefresh(300);
-    await loadBinLabelBins(criteria.dealerCode).catch(() => null);
-    clearBinLabelSelection('Select updated bin(s), then click Show Parts.');
   }
 
   function selectedMultiValues(select) {
@@ -15335,7 +15237,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         } else if (target === 'binTransferHistoryTab') {
           loadBinTransferHistory().catch((error) => toast(error.message, 'error'));
         } else {
-          renderBinTransferParts(state.binTransferParts, state.binTransferParts.length ? '' : 'Click Show Parts to load available scanned parts.');
+          loadBinTransferBins(binTransferCriteria().dealerCode).catch(console.warn);
         }
       });
     });
@@ -16271,16 +16173,15 @@ if (expectedBin && expectedDealer &&
           $$('.bin-transfer-dealer').forEach((dealerSelect) => {
             if (dealerSelect !== select) dealerSelect.value = dealerCode;
           });
+          loadBinTransferBins(dealerCode).catch(console.warn);
           loadBinLabelBins(dealerCode).catch((error) => toast(error.message, 'error'));
           return;
         }
         if (select.classList.contains('bin-transfer-dealer')) {
           const dealerCode = cleanDealerCode(select.value || '');
-          binTransferPartsRequested = false;
           $$('.bin-transfer-dealer').forEach((dealerSelect) => {
             if (dealerSelect !== select) dealerSelect.value = dealerCode;
           });
-          setBinTransferLoading(dealerCode ? 'Loading bin locations...' : 'Select Dealer Code');
           loadBinTransferBins(dealerCode)
             .then(() => {
               if ($('#binTransferHistoryTab')?.classList.contains('active')) return loadBinTransferHistory();
@@ -16293,7 +16194,7 @@ if (expectedBin && expectedDealer &&
           if ($('#binManagementDealer') && select.id !== 'binManagementDealer') $('#binManagementDealer').value = dealerCode;
           $('#binMasterRows').innerHTML = '<tr><td colspan="7" class="muted">Loading BIN locations...</td></tr>';
           loadBins()
-            .then(() => loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || ''))
+            .then(() => queueBinTransferStockRefresh())
             .catch((error) => toast(error.message, 'error'));
         }
         if (select.closest('#scan')) {
@@ -16316,128 +16217,80 @@ if (expectedBin && expectedDealer &&
         sendHeartbeat().catch(console.warn);
       });
     });
-    $$('.bin-transfer-from').forEach((select) => syncSourceBinPicker(select));
-    $$('.bin-transfer-source-trigger').forEach((button) => button.addEventListener('click', () => {
-      const menu = $('.bin-transfer-source-menu', button.parentElement);
-      if (menu) { menu.hidden = !menu.hidden; button.setAttribute('aria-expanded', String(!menu.hidden)); }
-    }));
-    $$('.bin-transfer-source-picker').forEach((picker) => {
-      picker.addEventListener('change', (event) => {
-        const select = $('.bin-transfer-from', picker);
-        if (!select) return;
-        if (event.target.classList.contains('bin-transfer-source-all')) {
-          setSourceBins(select, event.target.checked ? ['ALL'] : []);
-        } else if (event.target.dataset.sourceBin) {
-          const selected = Array.from(select.selectedOptions).map((option) => option.value);
-          const current = selected.includes('ALL') ? Array.from(select.options).map((option) => option.value).filter((value) => value !== 'ALL') : selected;
-          const next = new Set(current);
-          if (event.target.checked) next.add(event.target.dataset.sourceBin);
-          else next.delete(event.target.dataset.sourceBin);
-          setSourceBins(select, Array.from(next));
-        }
-        loadBinTransferParts(activeBinTransferForm()).catch((error) => toast(error.message, 'error'));
+    $('#binTransferForm')?.addEventListener('submit', event => event.preventDefault());
+    $('#binTransferSourceSearchBtn')?.addEventListener('click', () => searchBinTransferSource());
+    $('#binTransferDestinationSearchBtn')?.addEventListener('click', () => searchBinTransferDestination());
+    for (const [id, search] of [['binTransferSourceSearch', searchBinTransferSource], ['binTransferDestinationSearch', searchBinTransferDestination]]) {
+      $(`#${id}`)?.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        search();
       });
-    });
-    document.addEventListener('pointerdown', (event) => {
-      $$('.bin-transfer-source-picker').forEach((picker) => {
-        if (picker.contains(event.target)) return;
-        const menu = $('.bin-transfer-source-menu', picker);
-        const trigger = $('.bin-transfer-source-trigger', picker);
-        if (menu && !menu.hidden) {
-          menu.hidden = true;
-          trigger?.setAttribute('aria-expanded', 'false');
-        }
-      });
-    });
-    document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      $$('.bin-transfer-source-picker').forEach((picker) => {
-        const menu = $('.bin-transfer-source-menu', picker);
-        const trigger = $('.bin-transfer-source-trigger', picker);
-        if (menu && !menu.hidden) {
-          menu.hidden = true;
-          trigger?.setAttribute('aria-expanded', 'false');
-          trigger?.focus();
-        }
-      });
-    });
-    $$('.bin-transfer-to').forEach((select) => {
-      select.addEventListener('change', () => {
-        $$('.bin-transfer-to').forEach((toSelect) => {
-          if (toSelect !== select) toSelect.value = select.value;
-        });
-        syncBinTransferRowDestinations({ selectedOnly: true });
-      });
-    });
+    }
     $('#binTransferCreateDestinationBtn')?.addEventListener('click', async () => {
-      try {
-      const { dealerCode } = binTransferCriteria(activeBinTransferForm());
-      if (!dealerCode) return toast('Select a dealer before creating a destination bin.', 'error');
-      const binCode = cleanDealerCode(window.prompt('Enter a new destination bin code. It will be active and available for transfer immediately.', '') || '');
+      const { dealerCode, fromBin } = binTransferCriteria();
+      if (binTransferSourceBusy || binTransferDestinationBusy || binTransferSubmitBusy) return;
+      if (!dealerCode || !fromBin) return toast('Search a source bin first.', 'error');
+      const binCode = binOptionKey(window.prompt('Enter a new destination bin code.', '') || '');
       if (!binCode) return;
-      const response = await api('/api/bin-transfer/destination-bins', {
-        method: 'POST', body: { dealerCode, binCode }
-      });
-      state.binTransferExplicitDestinationBin = response.binCode;
-      await refreshBinTransferDestinationEligibility();
-      applyDestinationBinOptions({ bins: state.binTransferDestinationBins || [] }, response.binCode);
-      $$('.bin-transfer-row-to').forEach((select) => { select.value = response.binCode; select.dataset.manual = ''; });
-      toast(response.message || `${response.binCode} is ready for this transfer.`, 'success');
-      } catch (error) { toast(error.message, 'error'); }
-    });
-    $('#binTransferPartsRows')?.addEventListener('change', (event) => {
-      const row = event.target.closest('tr');
-      if (!row) return;
-      if (event.target.classList.contains('bin-transfer-check') && event.target.checked) {
-        const select = $('.bin-transfer-row-to', row);
-        if (select && select.dataset.manual !== 'true') select.value = selectedMainDestinationBin();
+      if (!validTransferBinSearch(binCode) || binCode === fromBin) return toast('Enter one different destination bin.', 'error');
+      const requestId = ++binTransferDestinationRequest;
+      binTransferDestinationBusy = true;
+      updateBinTransferControls();
+      try {
+        const response = await api('/api/bin-transfer/destination-bins', {
+          method: 'POST', body: { dealerCode, binCode, singleBinTransfer: true }
+        });
+        const current = binTransferCriteria();
+        if (requestId !== binTransferDestinationRequest || current.dealerCode !== dealerCode || current.fromBin !== fromBin) return;
+        state.binTransferExplicitDestinationBin = binOptionKey(response.binCode);
+        setBinTransferSelection('destination', state.binTransferExplicitDestinationBin);
+        syncBinTransferRowDestinations();
+        toast(response.message || `${response.binCode} is ready for this transfer.`, 'success');
+      } catch (error) {
+        if (requestId === binTransferDestinationRequest) toast(error.message, 'error');
+      } finally {
+        if (requestId === binTransferDestinationRequest) {
+          binTransferDestinationBusy = false;
+          updateBinTransferControls();
+        }
       }
-      if (event.target.classList.contains('bin-transfer-row-to')) {
-        event.target.dataset.manual = event.target.value ? 'true' : '';
-      }
-      if (event.target.classList.contains('bin-transfer-check')) {
-        refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
-      }
     });
-    $('#binTransferShowPartsBtn')?.addEventListener('click', () => {
-      loadBinTransferParts($('#binTransferForm')).catch((error) => toast(error.message, 'error'));
+    $('#binTransferPartsRows')?.addEventListener('change', () => {
+      rememberBinTransferEdits();
+      updateBinTransferControls();
     });
-    let sourceBinSearchTimer = null;
-    $('#binTransferPartSearch')?.addEventListener('input', () => {
-      clearTimeout(sourceBinSearchTimer);
-      sourceBinSearchTimer = setTimeout(() => loadBinTransferParts($('#binTransferForm')).catch((error) => toast(error.message, 'error')), 220);
-    });
+    $('#binTransferShowPartsBtn')?.addEventListener('click', () => loadBinTransferParts());
+    $('#binTransferPartSearch')?.addEventListener('input', () => filterRenderedBinTransferParts());
     $('#binTransferShowHistoryBtn')?.addEventListener('click', () => loadBinTransferHistory().catch((error) => toast(error.message, 'error')));
     $('#binTransferExportHistoryBtn')?.addEventListener('click', () => {
       const query = queryFromForm($('#binTransferHistoryFilters'));
       downloadGet(`/api/bin-transfer/history${query ? `?${query}&` : '?'}format=excel`, 'Daksh_Bin_Transfer_History.xlsx').catch((error) => toast(error.message, 'error'));
     });
     $('#binTransferExportPartsBtn')?.addEventListener('click', () => {
-      const { dealerCode, fromBin, fromBins, allSourceBins } = binTransferCriteria($('#binTransferForm'));
+      const { dealerCode, fromBin } = binTransferCriteria($('#binTransferForm'));
       const partNumber = $('#binTransferPartSearch')?.value || '';
-      if (!dealerCode || !fromBins.length) return toast('Select one or more Source Bins before exporting parts.', 'error');
-      const query = new URLSearchParams({ dealerCode, format: 'excel' });
-      if (allSourceBins) query.set('sourceBin', 'ALL');
-      else if (fromBins.length) fromBins.forEach((bin) => query.append('sourceBins', bin));
-      else if (fromBin) query.set('sourceBin', fromBin);
+      if (!dealerCode || !fromBin) return toast('Search one source bin before exporting parts.', 'error');
+      const query = new URLSearchParams({ dealerCode, sourceBin: fromBin, format: 'excel' });
       if (partNumber) query.set('partNumber', partNumber);
       downloadGet(`/api/bin-transfer/parts?${query.toString()}`, 'Daksh_Bin_Transfer_Parts.xlsx').catch((error) => toast(error.message, 'error'));
     });
     $('#binTransferSelectAll')?.addEventListener('change', (event) => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = event.target.checked; });
-      syncBinTransferRowDestinations({ selectedOnly: true });
-      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
+      rememberBinTransferEdits();
+      updateBinTransferControls();
     });
     $('#binTransferSelectAllBtn')?.addEventListener('click', () => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = true; });
       if ($('#binTransferSelectAll')) $('#binTransferSelectAll').checked = true;
-      syncBinTransferRowDestinations({ selectedOnly: true });
-      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
+      rememberBinTransferEdits();
+      updateBinTransferControls();
     });
     $('#binTransferClearSelectionBtn')?.addEventListener('click', () => {
       $$('.bin-transfer-check', $('#binTransferMainTab')).forEach((box) => { box.checked = false; });
       if ($('#binTransferSelectAll')) $('#binTransferSelectAll').checked = false;
-      refreshBinTransferDestinationEligibility().catch((error) => toast(error.message, 'error'));
+      binTransferEdits.clear();
+      updateBinTransferControls();
     });
     $('#binTransferDeleteSelectedBtn')?.addEventListener('click', () => {
       deleteBinTransferStock().catch((error) => toast(error.message, 'error'));
@@ -16466,10 +16319,8 @@ if (expectedBin && expectedDealer &&
           .catch((error) => toast(error.message, 'error'));
         return;
       }
-      const dealerCode = binTransferCriteria().dealerCode;
-      loadBinTransferBins(dealerCode)
-        .then(() => toast('Bin Transfer refreshed'))
-        .catch((error) => toast(error.message, 'error'));
+      if (binTransferCriteria().fromBin) loadBinTransferParts();
+      else loadBinTransferBins(binTransferCriteria().dealerCode).catch(console.warn);
     });
     $('#binTransferSubmitSelectedBtn')?.addEventListener('click', () => submitUnifiedBinTransfer().catch((error) => toast(error.message, 'error')));
     let scanHistoryFilterTimer = null;
@@ -17425,7 +17276,7 @@ if (expectedBin && expectedDealer &&
       $('[name="dealerCode"]', event.currentTarget).value = dealerCode;
       if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
       await loadBins();
-      await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+      queueBinTransferStockRefresh();
       await refreshBinLabelBinsAndSelect(dealerCode, [saved.bin?.binCode || '']);
     });
     $('#bulkBinForm').addEventListener('submit', async (event) => {
@@ -17440,7 +17291,7 @@ if (expectedBin && expectedDealer &&
       toast('Bulk bin sequence created');
       if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
       await loadBins();
-      await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+      queueBinTransferStockRefresh();
       await refreshBinLabelBinsAndSelect(dealerCode, (data.bins || []).map((bin) => bin.binCode));
     });
 
@@ -17695,7 +17546,7 @@ if (expectedBin && expectedDealer &&
       // source/destination choices visible in an already-open browser.
       if ($('#binTransfer')?.classList.contains('active')) {
         const dealer = binTransferCriteria().dealerCode || currentDealerCode();
-        if (dealer) loadBinTransferBins(dealer).catch(console.warn);
+        if (dealer) loadBinTransferBins(dealer).then(queueBinTransferStockRefresh).catch(console.warn);
       }
       if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
       if ($('#dashboard')?.classList.contains('active')) queueDashboardRefresh(250);
@@ -17729,7 +17580,7 @@ if (expectedBin && expectedDealer &&
       // reloading full scan history after every save slows continuous scanning.
       if ($('#binTransfer')?.classList.contains('active')) {
         queueBinTransferStockRefresh();
-        loadBinTransferHistory().catch(console.warn);
+        if ($('#binTransferHistoryTab')?.classList.contains('active')) loadBinTransferHistory().catch(console.warn);
       }
     });
     socket.on('scan:duplicate', (scan = {}) => {
@@ -17894,7 +17745,8 @@ if (expectedBin && expectedDealer &&
         if (payload.dealerCode && cleanDealerCode(payload.dealerCode) !== cleanDealerCode(dealer)) return;
         const refresh = [];
         if ($('#binTransfer')?.classList.contains('active')) {
-          refresh.push(loadBins(), loadBinTransferBins(dealer), loadBinLabelBins(dealer));
+          queueBinTransferStockRefresh();
+          if ($('#binSequenceTab')?.classList.contains('active')) refresh.push(loadBins());
         }
         if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) refresh.push(loadPlainBinOptions());
         if (refresh.length) Promise.all(refresh).catch(console.warn);
