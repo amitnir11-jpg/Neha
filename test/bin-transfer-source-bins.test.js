@@ -112,6 +112,57 @@ test('bin transfer source options only include bins with available scanned stock
   }
 });
 
+test('Bin Transfer projects only required local-part fields and preserves part/bin totals', async () => {
+  const inventoryFind = Inventory.find;
+  const localFindMany = prisma.localPartEntry.findMany;
+  const localRows = [
+    { partNumber: 'LOCAL-1', normalizedPartNumber: 'LOCAL-1', partDescription: 'Local part', category: 'Electrical', quantity: 2.5, binLocation: 'a01' },
+    { partNumber: 'LOCAL-1', normalizedPartNumber: 'LOCAL-1', partDescription: 'Ignored later description', category: 'Other', quantity: 3.5, binLocation: 'A01' }
+  ];
+  try {
+    Inventory.find = (filter) => {
+      assert.equal(filter.dealerCode, '11646');
+      assert.equal(filter.auditId, 'AUD1');
+      return { select() { return this; }, sort() { return this; }, async lean() { return []; } };
+    };
+    prisma.localPartEntry.findMany = async (args) => {
+      assert.deepEqual(args.select, {
+        partNumber: true,
+        normalizedPartNumber: true,
+        partDescription: true,
+        category: true,
+        quantity: true,
+        binLocation: true
+      });
+      assert.equal(args.where.dealerCode, '11646');
+      assert.equal(args.where.referenceAuditId, 'AUD1');
+      assert.equal(args.where.status, 'ACTIVE');
+      return localRows;
+    };
+
+    const response = responseStub();
+    await routeHandler('/parts')({
+      query: { dealerCode: '11646', auditId: 'AUD1', sourceBins: ['A01'] }
+    }, response);
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.payload.auditId, 'AUD1');
+    assert.deepEqual(response.payload.parts, [{
+      partNumber: 'LOCAL-1',
+      partDescription: 'Local part',
+      category: 'Electrical',
+      productCategory: 'Electrical',
+      availableQty: 6,
+      quantity: 6,
+      currentBin: 'A01',
+      dealerCode: '11646'
+    }]);
+  } finally {
+    Inventory.find = inventoryFind;
+    prisma.localPartEntry.findMany = localFindMany;
+  }
+});
+
 test('Bin Transfer only exposes live positive-stock bins and scopes multi-bin search to selected bins', async () => {
   const inventoryFind = Inventory.find;
   const binFind = Bin.find;
@@ -164,6 +215,18 @@ test('Bin Transfer retries transient database startup errors and clears the load
   assert.match(ui, /setText\('binTransferSourceCount', 'Unavailable'\)/);
 });
 
+test('restored Bin Transfer view loads bins after dealer options finish loading', () => {
+  const ui = fs.readFileSync('public/ui.js', 'utf8');
+  const refreshAll = ui.slice(ui.indexOf('async function refreshAll()'), ui.indexOf('function startDashboardFallbackRefresh()'));
+  assert.ok(refreshAll.indexOf('await loadDealers()') < refreshAll.indexOf("$('#binTransfer')?.classList.contains('active')"));
+  assert.match(refreshAll, /if \(dealerCode\) viewJobs\.push\(loadBinTransferBins\(dealerCode\)\)/);
+  assert.match(ui, /binTransferResolvedAudit = \{\s*dealerCode,\s*auditId: clean\(data\?\.auditId \|\| auditId \|\| ''\)/);
+  assert.match(ui, /auditId: binTransferAuditIdForDealer\(dealerCode\)/);
+  assert.match(ui, /if \(auditId\) query\.set\('auditId', auditId\)/);
+  assert.match(ui, /requestVersion !== binTransferBinsRequestVersion/);
+  assert.match(ui, /loadBinTransferParts\(\$\('#binTransferForm'\)\)/);
+});
+
 test('destination options use stocked bins plus explicitly created active empty destinations', async () => {
   const activeLedger = centralBins.activeLedger;
   const binFind = Bin.find;
@@ -177,6 +240,7 @@ test('destination options use stocked bins plus explicitly created active empty 
     const response = responseStub();
     await routeHandler('/destination-bins')({ query: { dealerCode: '24644', auditId: 'AUD1', sourceBins: ['A34'] } }, response);
     assert.equal(response.statusCode, 200);
+    assert.equal(response.payload.auditId, 'AUD1');
     assert.deepEqual(response.payload.bins, ['A35', 'A123', 'A36']);
     const allSources = responseStub();
     await routeHandler('/destination-bins')({ query: { dealerCode: '24644', auditId: 'AUD1', sourceBins: ['A34', 'A35', 'A123'] } }, allSources);

@@ -61,6 +61,22 @@
     }
   }
 
+  function updateRotatedAuthToken(token) {
+    const value = String(token || '').trim();
+    if (!value) return;
+    state.token = value;
+    try {
+      if (window.sessionStorage?.getItem('dakshSessionPersistence') === 'session'
+        || window.sessionStorage?.getItem('dakshToken') !== null) {
+        window.sessionStorage?.setItem('dakshToken', value);
+      } else {
+        storageSet('dakshToken', value);
+      }
+    } catch (_) {
+      storageSet('dakshToken', value);
+    }
+  }
+
   function storageRemove(key) {
     try {
       if (window.localStorage) localStorage.removeItem(key);
@@ -753,6 +769,10 @@
     return Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
   }
 
+  function stockQuantityText(value) {
+    return Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 12 });
+  }
+
   function compactDateTime(value, separator = ' ') {
     const formatted = dateTime(value);
     return separator === ' ' ? formatted : formatted.replace(' ', separator);
@@ -805,39 +825,21 @@
     node.hideTimer = setTimeout(() => node.classList.remove('active'), 5200);
   }
 
-  function logout() {
-    pageHideNoticeSent = true;
+  async function logout() {
     stopAuthSessionHeartbeat();
-    fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' }).catch(() => {});
-    clearSession();
-    navigateTo('/', { replace: true });
+    try {
+      await fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' });
+    } catch (_) {
+      // Clear the browser copy even when the server is unreachable.
+    } finally {
+      clearSession();
+      navigateTo('/', { replace: true });
+    }
   }
 
-  let pageHideNoticeSent = false;
   let authSessionHeartbeatTimer = null;
   let authSessionHeartbeatInFlight = false;
   let authSessionHeartbeatSeconds = 15;
-  function notifyPageHidden() {
-    if (pageHideNoticeSent || !state.token) return;
-    pageHideNoticeSent = true;
-    const url = apiUrl('/api/auth/logout');
-    const body = JSON.stringify({ token: state.token, browserCloseNotice: true });
-    try {
-      if (navigator.sendBeacon) {
-        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
-        return;
-      }
-      fetch(url, {
-        method: 'POST',
-        credentials: 'include',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-        body
-      }).catch(() => {});
-    } catch (_) {}
-  }
-  window.addEventListener('pagehide', notifyPageHidden);
-
   function stopAuthSessionHeartbeat() {
     if (authSessionHeartbeatTimer) clearInterval(authSessionHeartbeatTimer);
     authSessionHeartbeatTimer = null;
@@ -856,6 +858,7 @@
     authSessionHeartbeatInFlight = true;
     try {
       const data = await api('/api/auth/heartbeat', { method: 'POST', body: {} });
+      updateRotatedAuthToken(data.token);
       if (data.activityMonitoringEnabled === false) {
         stopAuthSessionHeartbeat();
       } else if (Number(data.heartbeatIntervalSeconds) !== authSessionHeartbeatSeconds) {
@@ -1006,7 +1009,11 @@
     const dealerCode = activeDealerId();
     if (!dealerCode) return false;
     const url = new URL(String(path || ''), window.location.origin);
-    if (/^\/api\/admin-delete\/permanent-cleanup\/(?:dealers|preview|execute)$/.test(url.pathname)) return false;
+    // These admin screens explicitly select their target dealer. Adding the
+    // dashboard dealer here creates a false conflict when a Super Admin works
+    // on a different dealer from the one shown in the top bar.
+    if (/^\/api\/admin-delete(?:\/|$)/.test(url.pathname)
+      || /^\/api\/master\/dealers(?:\/|$)/.test(url.pathname)) return false;
     if (!url.pathname.startsWith('/api/')) return false;
     return !/^\/api\/auth\//.test(url.pathname) && url.pathname !== '/api/health';
   }
@@ -1027,7 +1034,8 @@
     // Authentication requests must not inherit another user's dealer. Any
     // dealer explicitly supplied by the caller remains in the original body.
     if (/^\/api\/auth(?:\/|\?|$)/.test(path)) return body;
-    if (/^\/api\/admin-delete\/permanent-cleanup\/(?:preview|execute)(?:\?|$)/.test(path)) return body;
+    if (/^\/api\/admin-delete(?:\/|\?|$)/.test(path)
+      || /^\/api\/master\/dealers(?:\/|\?|$)/.test(path)) return body;
     if (!body) return body;
     const dealerCode = activeDealerId();
     if (!dealerCode) return body;
@@ -2256,7 +2264,23 @@
   }
 
   async function loadHealth() {
-    const data = await api('/api/health');
+    let data;
+    let lastHealthError = null;
+    // Railway may accept the first page request before PostgreSQL has finished
+    // waking and completing application initialization. Keep the dashboard in
+    // its normal loading state during that short startup window, then report
+    // offline only if readiness still has not returned.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        data = await api('/api/health');
+        if (data.server === 'online' && data.db === 'connected') break;
+        lastHealthError = new Error('Server or PostgreSQL is not connected');
+      } catch (error) {
+        lastHealthError = error;
+      }
+      if (attempt < 7) await new Promise((resolve) => setTimeout(resolve, Math.min(5000, 500 * (attempt + 1))));
+    }
+    if (!data) throw lastHealthError || new Error('Server health check failed');
     applyServerInfo(data);
     updateDashboardHealth(data);
     const serverOk = data.server === 'online';
@@ -5280,7 +5304,20 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const query = params.toString();
     const requestId = `${Date.now()}:${Math.random()}`;
     state.scanHistoryLoadRequestId = requestId;
-    const data = await api(`/api/scans/history?${query}`);
+    let data;
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        data = await api(`/api/scans/history?${query}`);
+        break;
+      } catch (error) {
+        lastError = error;
+        const retryable = !Number(error?.status) || Number(error.status) === 429 || Number(error.status) >= 500;
+        if (!retryable || attempt === 2) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+      }
+    }
+    if (!data) throw lastError || new Error('Scan history could not be loaded');
     if (state.scanHistoryLoadRequestId !== requestId) return;
     const records = sortScanHistoryRecords(mergeScanHistoryRecords(data.records || []));
     state.scanHistoryRecords = records;
@@ -9450,7 +9487,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     );
     setText('dealerStockUploadedLineCount', wholeNumber(partLineCount));
     setText('dealerStockUploadedLineRange', summary.lineRange?.text || dealerStockLineRangeText(partLineCount));
-    setText('dealerStockUploadedDmsQty', wholeNumber(dmsStock));
+    setText('dealerStockUploadedDmsQty', stockQuantityText(dmsStock));
     setText('dealerStockUploadedSystemValue', `₹ ${money2(stockValue)}`);
   }
 
@@ -9486,7 +9523,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('stockReviewRejected', wholeNumber(rows.filter(row => row.status === 'REJECTED').length));
     setText('stockReviewDuplicate', wholeNumber(rows.filter(row => ['DUPLICATE', 'ALREADY_UPLOADED', 'SOURCE_ALREADY_CORRECTED'].includes(row.status)).length));
     setText('stockReviewSelectedCount', wholeNumber(selected.length + selectedExceptions.size));
-    setText('stockReviewQty', wholeNumber(selected.reduce((sum, row) => sum + Number(row.dmsStock || 0), 0)));
+    setText('stockReviewQty', stockQuantityText(selected.reduce((sum, row) => sum + Number(row.dmsStock || 0), 0)));
     setText('stockReviewDlc', `₹ ${money2(selected.reduce((sum, row) => sum + Number(row.dmsStock || 0) * Number(row.dlc || 0), 0))}`);
     setText('stockReviewMrp', `₹ ${money2(selected.reduce((sum, row) => sum + Number(row.dmsStock || 0) * Number(row.mrp || 0), 0))}`);
     setText('stockReviewSelected', `${selected.length} valid row(s) ready to upload. ${selectedExceptions.size} exception(s) selected for correction; invalid rows cannot upload until revalidated.`);
@@ -9506,7 +9543,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       <td><input data-stock-row="${row.rowNumber}" data-stock-field="dealerCode" value="${escapeHtml(row.dealerCode || '')}" aria-label="Dealer code at Excel row ${row.rowNumber}" ${row.status === 'VALID' ? 'readonly' : ''}></td>
       <td><div class="stock-review-part-edit"><input data-stock-row="${row.rowNumber}" data-stock-field="partNumber" value="${escapeHtml(row.partNumber || '')}" title="${escapeHtml(row.partNumber || '')}" aria-label="Part number at Excel row ${row.rowNumber}"><button type="button" class="btn light" data-stock-edit="${row.rowNumber}" aria-label="Edit part number at Excel row ${row.rowNumber}">Edit</button></div></td>
       <td data-stock-description="${row.rowNumber}">${escapeHtml(row.partDescription || '')}</td>
-      <td><input type="number" min="0" step="1" data-stock-row="${row.rowNumber}" data-stock-field="dmsStock" value="${escapeHtml(row.dmsStock ?? '')}" aria-label="DMS quantity at Excel row ${row.rowNumber}"></td>
+      <td><input type="number" min="0" step="any" data-stock-row="${row.rowNumber}" data-stock-field="dmsStock" value="${escapeHtml(row.originalDmsStock ?? row.dmsStock ?? '')}" title="Source: ${escapeHtml(row.originalDmsStock ?? row.dmsStock ?? '')} ${escapeHtml(row.dmsStockUnit || '')}; inventory: ${escapeHtml(row.inventoryQty ?? row.dmsStock ?? '')} ${escapeHtml(row.quantityUnit || '')}" aria-label="DMS quantity at Excel row ${row.rowNumber}">${row.quantityUnit ? `<small>${escapeHtml(row.dmsStockUnit || row.quantityUnit)} → ${escapeHtml(row.quantityUnit)}</small>` : ''}</td>
       <td>${row.status === 'VALID' || review.rowValidation?.[row.rowNumber]?.isValidated ? `₹ ${money2(row.dlc)}` : '—'}</td><td>${row.status === 'VALID' || review.rowValidation?.[row.rowNumber]?.isValidated ? `₹ ${money2(row.mrp)}` : '—'}</td>
       <td title="${escapeHtml(review.rowValidation?.[row.rowNumber]?.validationError || row.reason || '')}">${escapeHtml(review.rowValidation?.[row.rowNumber]?.validationError || row.reason || row.status)}</td>
     </tr>`).join('') || '<tr><td colspan="9">No rows remain for review.</td></tr>';
@@ -9810,7 +9847,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
             <td>${partLink(row.partNumber || row.partNo)}</td>
             <td>${escapeHtml(row.partDescription || row.partName || '')}</td>
             <td>${escapeHtml(row.productCategory || 'Uncategorized')}</td>
-            <td>${escapeHtml(wholeNumber(row.dmsStock || 0))}</td>
+            <td>${escapeHtml(stockQuantityText(row.dmsStock || 0))}${row.quantityUnit ? ` ${escapeHtml(row.quantityUnit)}` : ''}</td>
             <td>${escapeHtml(wholeNumber(row.actualStock ?? row.physicalStock ?? 0))}</td>
             <td>${escapeHtml(wholeNumber(row.variance ?? row.netDifference ?? 0))}</td>
             <td><span class="recon-status ${reconciliationStatusClass(status)}">${escapeHtml(status)}</span></td>
@@ -10587,7 +10624,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         <td>${escapeHtml(auditUserDisplay(dealer) || '-')}</td><td><span class="dealer-status-badge ${statusInfo[1]}">${statusInfo[0]}</span></td>
         <td>${escapeHtml(created)}</td><td class="dealer-row-actions">
           <button class="dealer-icon-btn edit dealer-row-edit" type="button" data-code="${escapeHtml(code)}" aria-label="Edit dealer ${escapeHtml(code)}">✎</button>
-          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="Deactivate dealer ${escapeHtml(code)}">🗑</button>
+          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="${status === 'COMPLETED' ? `Open permanent cleanup for dealer ${escapeHtml(code)}` : `Deactivate dealer ${escapeHtml(code)}`}" title="${status === 'COMPLETED' ? 'Open permanent cleanup' : 'Deactivate dealer'}">🗑</button>
           <select class="dealer-audit-action" data-code="${escapeHtml(code)}" data-audit-id="${escapeHtml(dealer.currentAuditId || '')}" aria-label="Audit actions for ${escapeHtml(code)}">
             <option value="">Audit Actions</option><option value="start">Start New Audit</option>
             ${['ACTIVE', 'IN_PROGRESS'].includes(status) && dealer.currentAuditId ? '<option value="complete">Complete Current Audit</option><option value="lock">Lock Current Audit</option>' : ''}
@@ -10656,6 +10693,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const code = cleanDealerCode(dealerCode);
     if (!code) return toast('Dealer code is required', 'error');
     const label = dealerName ? `${dealerName} (${code})` : code;
+    const dealer = dealerByCode(code);
+    const auditStatus = normalizeAuditWorkflowStatus(dealer?.auditStatus || dealer?.status || 'NONE');
+    if (auditStatus === 'COMPLETED') {
+      const adminDeleteTab = $('.master-tab[data-master-tab="adminDeleteMasterTab"]');
+      if (!adminDeleteTab || adminDeleteTab.classList.contains('hidden')) throw new Error('Admin Delete Manager is unavailable for this account.');
+      adminDeleteTab.click();
+      await switchAdminDeleteTab('permanent');
+      const dealers = await api('/api/admin-delete/permanent-cleanup/dealers');
+      const target = (dealers.dealers || []).find(item => cleanDealerCode(item.dealerCode) === code);
+      if (!target) throw new Error(`Dealer ${code} is no longer available. Refresh the dealer list and try again.`);
+      const select = $('#permanentCleanupDealer');
+      select.value = String(target.id);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await executePermanentCleanup('DELETE_DEALER');
+      return;
+    }
     if (!window.confirm(`Deactivate ${label}? Historical audits and inventory will be retained.`)) return;
     const data = await api(`/api/master/dealers/${encodeURIComponent(code)}`, { method: 'DELETE', body: {} });
     toast(data.message || 'Dealer deactivated');
@@ -10955,8 +11008,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }).join('');
   }
 
+  function sortSourceBins(items = []) {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    return [...items].sort((left, right) => {
+      const leftValue = binOptionValue(left);
+      const rightValue = binOptionValue(right);
+      return collator.compare(leftValue, rightValue);
+    });
+  }
+
   function sourceBinOptionList(items) {
-    return '<option value="ALL">All</option>' + items.map((item, index) => {
+    const sortedItems = sortSourceBins(items);
+    return '<option value="ALL">All</option>' + sortedItems.map((item, index) => {
       const value = typeof item === 'string' ? item : item.binCode || item.binLocation || item.bin || '';
       const label = typeof item === 'string' ? item : item.label || item.binName || item.binCode || item.binLocation || item.bin || '';
       return value ? `<option value="${escapeHtml(value)}">${index + 1}. ${escapeHtml(label)}</option>` : '';
@@ -10974,8 +11037,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const selectAll = selectedBins.includes('ALL');
     const validBins = sourceSelect ? Array.from(sourceSelect.options).filter((option) => option.value && option.value !== 'ALL').map((option) => option.value) : [];
     const fromBins = selectAll ? validBins : selectedBins.filter((bin) => bin !== 'ALL');
+    const dealerCode = cleanDealerCode($('[name="dealerCode"]', form)?.value || '');
     return {
-      dealerCode: cleanDealerCode($('[name="dealerCode"]', form)?.value || ''),
+      dealerCode,
+      auditId: binTransferAuditIdForDealer(dealerCode),
       fromBins,
       allSourceBins: selectAll,
       fromBin: selectAll ? 'ALL' : fromBins.length === 1 ? fromBins[0] : fromBins.join(','),
@@ -11000,7 +11065,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       allOption.checked = everyBinSelected;
       allOption.indeterminate = someBinsSelected && !everyBinSelected;
     }
-    if (list) list.innerHTML = bins.map((option) => `<label class="bin-transfer-source-option"><input type="checkbox" data-source-bin="${escapeHtml(option.value)}" ${chosen.includes('ALL') || chosen.includes(option.value) ? 'checked' : ''}> ${escapeHtml(option.textContent)}</label>`).join('');
+    const search = ($('.bin-transfer-source-search', picker)?.value || '').trim().toLocaleUpperCase();
+    const sortedBins = bins.sort((left, right) => left.value.localeCompare(right.value, undefined, { numeric: true, sensitivity: 'base' }));
+    if (list) list.innerHTML = sortedBins.map((option) => {
+      const matches = !search || `${option.value} ${option.textContent}`.toLocaleUpperCase().includes(search);
+      return `<label class="bin-transfer-source-option"${matches ? '' : ' hidden'}><input type="checkbox" data-source-bin="${escapeHtml(option.value)}" ${chosen.includes('ALL') || chosen.includes(option.value) ? 'checked' : ''}> ${escapeHtml(option.textContent)}</label>`;
+    }).join('');
     const trigger = $('.bin-transfer-source-trigger', picker);
     const value = $('.bin-transfer-source-value', trigger);
     if (value) value.textContent = chosen.includes('ALL') || everyBinSelected ? 'All Bins Selected' : chosen.length ? `${chosen.length} Selected` : 'Select source bins';
@@ -11049,9 +11119,13 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     });
     $$('.bin-transfer-row-to').forEach((select) => {
       const current = select.value;
-      select.innerHTML = destinationOptions(current);
-      select.value = current && allowed.has(binOptionKey(current)) ? current : '';
-      if (!select.value) select.dataset.manual = '';
+      const preferred = current && allowed.has(binOptionKey(current)) ? current : '';
+      select.dataset.preferredValue = preferred;
+      if (select.dataset.optionsLoaded === 'true') {
+        select.innerHTML = destinationOptions(preferred, select.closest('tr')?.dataset.currentBin || '');
+        select.value = preferred;
+      }
+      if (!preferred) select.dataset.manual = '';
     });
     if (!bins.length && state.binTransferParts.length) {
       const messageNode = $('#binTransferMessage');
@@ -11075,8 +11149,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       return [];
     }
     const query = new URLSearchParams({ dealerCode });
-    const sources = Array.isArray(sourceBins) ? sourceBins : String(sourceBins || '').split(',').filter(Boolean);
-    sources.forEach((bin) => query.append('sourceBins', bin));
+    // Keep the shared destination catalogue complete. Each row excludes its
+    // own current bin when its destination options are rendered.
+    const auditId = binTransferAuditIdForDealer(dealerCode);
+    if (auditId) query.set('auditId', auditId);
     const data = await api(`/api/bin-transfer/destination-bins?${query.toString()}`);
     return applyDestinationBinOptions(data, preferredValue);
   }
@@ -11105,13 +11181,23 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return loadBinTransferDestinationBins(dealerCode, actualSources.length ? actualSources : fromBins, selectedMainDestinationBin());
   }
 
-  function destinationOptions(selectedValue = '') {
+  function destinationOptions(selectedValue = '', currentBin = '') {
     const selectedKey = binOptionKey(selectedValue);
-    return '<option value="">Select Transfer To Bin</option>' + (state.binTransferDestinationBins || []).map((bin, index) => {
+    const sourceKey = binOptionKey(currentBin);
+    const eligibleBins = (state.binTransferDestinationBins || []).filter((bin) => !sourceKey || binOptionKey(binOptionValue(bin)) !== sourceKey);
+    return '<option value="">Select Transfer To Bin</option>' + eligibleBins.map((bin, index) => {
       const value = binOptionValue(bin);
       const selected = selectedKey && binOptionKey(value) === selectedKey ? ' selected' : '';
       return `<option value="${escapeHtml(value)}"${selected}>${index + 1}. ${escapeHtml(value)}</option>`;
     }).join('');
+  }
+
+  function prepareBinTransferDestinationSelect(select, selectedValue = '') {
+    if (!select || select.dataset.optionsLoaded === 'true') return;
+    const preferred = selectedValue || select.dataset.preferredValue || '';
+    select.innerHTML = destinationOptions(preferred, select.closest('tr')?.dataset.currentBin || '');
+    select.dataset.optionsLoaded = 'true';
+    if (preferred) select.value = preferred;
   }
 
   function binTransferPartRows(parts = []) {
@@ -11125,7 +11211,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           <td>${escapeHtml(part.partDescription)}</td>
           <td>${escapeHtml(part.productCategory || part.category)}</td>
           <td>${escapeHtml(part.currentBin)}</td>
-          <td><select class="bin-transfer-row-to select-control">${destinationOptions(defaultDestination)}</select></td>
+          <td><select class="bin-transfer-row-to select-control" data-preferred-value="${escapeHtml(defaultDestination)}"><option value="">Select Transfer To Bin</option></select></td>
           <td>${escapeHtml(availableQty)}</td>
           <td><input class="bin-transfer-qty input-control" type="number" min="1" max="${escapeHtml(availableQty)}" value="${escapeHtml(availableQty || 1)}" data-part="${escapeHtml(part.partNumber)}"></td>
           <td>${escapeHtml(part.dealerCode)}</td>
@@ -11147,7 +11233,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const checked = $('.bin-transfer-check', row)?.checked;
       if (selectedOnly && !checked) return;
       if (!force && select.dataset.manual === 'true') return;
-      select.value = value;
+      select.dataset.preferredValue = value;
+      if (select.dataset.optionsLoaded === 'true') select.value = value;
     });
   }
 
@@ -11157,7 +11244,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!part) return null;
       const row = box.closest('tr');
       const qtyInput = row?.querySelector('.bin-transfer-qty');
-      const destinationBin = cleanDealerCode(row?.querySelector('.bin-transfer-row-to')?.value || '');
+      const destinationSelect = row?.querySelector('.bin-transfer-row-to');
+      const destinationBin = cleanDealerCode(destinationSelect?.value || destinationSelect?.dataset.preferredValue || '');
       const qty = Number(qtyInput?.value || partAvailableQty(part));
       return { ...part, qty, destinationBin };
     }).filter(Boolean);
@@ -11220,37 +11308,58 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let binTransferStockRefreshTimer = null;
   let binTransferBinsPending = null;
+  let binTransferBinsRequestVersion = 0;
+  let binTransferResolvedAudit = { dealerCode: '', auditId: '' };
+  let binTransferPartsRequested = false;
+  function binTransferAuditIdForDealer(dealerCode) {
+    const normalizedDealer = cleanDealerCode(dealerCode || '');
+    if (state.activeAudit && cleanDealerCode(state.activeAudit.dealerCode) === normalizedDealer) {
+      return clean(state.activeAudit.auditId || '');
+    }
+    if (binTransferResolvedAudit.dealerCode === normalizedDealer) return binTransferResolvedAudit.auditId;
+    return activeAuditIdForDealer(normalizedDealer);
+  }
   function queueBinTransferStockRefresh() {
     clearTimeout(binTransferStockRefreshTimer);
     binTransferStockRefreshTimer = setTimeout(async () => {
       const form = activeBinTransferForm();
       const { dealerCode, fromBin, fromBins } = binTransferCriteria(form);
       if (!dealerCode) return;
+      const shouldReloadParts = binTransferPartsRequested;
       try {
         await loadBinTransferBins(dealerCode);
         const sourceSelect = $$('.bin-transfer-from')[0];
         if (sourceSelect) setSourceBins(sourceSelect, fromBin === 'ALL' ? ['ALL'] : fromBins);
-        await loadBinTransferParts(form);
+        // Realtime events can arrive immediately when the view opens. Loading
+        // every part across all selected bins here turns a passive bin refresh
+        // into an expensive full-ledger request before the operator asks to
+        // show stock. Refresh parts only after they have explicitly loaded.
+        if (shouldReloadParts) await loadBinTransferParts(form);
       } catch (error) {
         console.warn('BIN_TRANSFER_STOCK_REFRESH_FAILED', error);
       }
     }, 100);
   }
 
-  function loadBinTransferBins(dealerCode) {
+  function loadBinTransferBins(dealerCode, auditId = '') {
     const normalizedDealer = cleanDealerCode(dealerCode || '');
-    if (binTransferBinsPending?.dealerCode === normalizedDealer) return binTransferBinsPending.promise;
-    const promise = loadBinTransferBinsRequest(normalizedDealer).finally(() => {
+    const normalizedAudit = clean(auditId || '');
+    const scopeKey = `${normalizedDealer}::${normalizedAudit}`;
+    if (binTransferBinsPending?.scopeKey === scopeKey) return binTransferBinsPending.promise;
+    const requestVersion = ++binTransferBinsRequestVersion;
+    const promise = loadBinTransferBinsRequest(normalizedDealer, normalizedAudit, requestVersion).finally(() => {
       if (binTransferBinsPending?.promise === promise) binTransferBinsPending = null;
     });
-    binTransferBinsPending = { dealerCode: normalizedDealer, promise };
+    binTransferBinsPending = { scopeKey, promise };
     return promise;
   }
 
-  async function loadBinTransferBinsRequest(dealerCode) {
+  async function loadBinTransferBinsRequest(dealerCode, auditId, requestVersion) {
     state.binTransferLoadedParts = [];
     state.binTransferExplicitDestinationBin = '';
     if (!dealerCode) {
+      if (requestVersion !== binTransferBinsRequestVersion) return;
+      binTransferResolvedAudit = { dealerCode: '', auditId: '' };
       state.binTransferDestinationBins = [];
       setText('binTransferSourceCount', '0 bins');
       setText('binTransferDestinationCount', '0 bins');
@@ -11264,9 +11373,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     let data;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        data = await api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
+        const query = new URLSearchParams({ dealerCode });
+        if (auditId) query.set('auditId', auditId);
+        data = await api(`/api/bin-transfer/bins?${query.toString()}`);
         break;
       } catch (error) {
+        if (requestVersion !== binTransferBinsRequestVersion) return;
         // Railway can briefly return 503 while PostgreSQL reconnects or the
         // service is starting. Retry this read with backoff so the page does
         // not remain stuck in its loading state after the database recovers.
@@ -11277,7 +11389,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 1800 : 3500));
       }
     }
-    const bins = Array.isArray(data?.bins) ? data.bins : Array.isArray(data?.sourceBins) ? data.sourceBins : [];
+    // A slower response for a previous dealer/audit must never replace the
+    // options for the scope the operator selected most recently.
+    if (requestVersion !== binTransferBinsRequestVersion) return;
+    binTransferResolvedAudit = {
+      dealerCode,
+      auditId: clean(data?.auditId || auditId || '')
+    };
+    const bins = sortSourceBins(Array.isArray(data?.bins) ? data.bins : Array.isArray(data?.sourceBins) ? data.sourceBins : []);
     const destinationBins = Array.isArray(data?.destinationBins) ? data.destinationBins : [];
     const fromOptions = sourceBinOptionList(bins);
     const firstSource = binOptionValue(bins[0]);
@@ -11299,16 +11418,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function loadBinTransferParts(form = activeBinTransferForm()) {
-    const { dealerCode, fromBin, fromBins, allSourceBins } = binTransferCriteria(form);
+    const { dealerCode, auditId, fromBin, fromBins, allSourceBins } = binTransferCriteria(form);
     const partNumber = String($('[name="partNumber"]', form)?.value || '').trim();
     if (!dealerCode || !fromBins.length) {
       renderBinTransferParts([], 'Select one or more Source Bins to view available parts.');
       return;
     }
+    binTransferPartsRequested = true;
     $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
     setText('binTransferPartsCount', 'Loading...');
     await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
     const query = new URLSearchParams({ dealerCode });
+    if (auditId) query.set('auditId', auditId);
     if (allSourceBins) query.set('sourceBin', 'ALL');
     else fromBins.forEach((bin) => query.append('sourceBins', bin));
     if (partNumber) query.set('partNumber', partNumber);
@@ -11322,7 +11443,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const form = $('#binTransferForm');
     const { dealerCode, fromBin } = binTransferCriteria(form);
     if (!dealerCode) return toast('Select a dealer first.', 'error');
-    const body = { dealerCode, reason: 'Bin inventory removal' };
+    const body = { dealerCode, auditId: binTransferAuditIdForDealer(dealerCode), reason: 'Bin inventory removal' };
     let confirmation = '';
     if (wholeBin) {
       if (!fromBin || String(fromBin).toUpperCase() === 'ALL' || fromBin.includes(',')) return toast('Select one bin location first.', 'error');
@@ -11386,7 +11507,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   async function submitUnifiedBinTransfer() {
     const form = $('#binTransferForm');
-    const { dealerCode, fromBin } = binTransferCriteria(form);
+    const { dealerCode, auditId, fromBin } = binTransferCriteria(form);
     const selectedParts = selectedBinTransferParts();
     if (!dealerCode) return toast('Dealer required', 'error');
     if (!fromBin) return toast('Source Bin required', 'error');
@@ -11419,6 +11540,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         method: 'POST',
         body: {
           dealerCode,
+          auditId,
           transferRequestId,
           sourceBin: fromBin,
           destinationBin: selectedMainDestinationBin(),
@@ -13131,7 +13253,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     $('#dealerDeletePanel')?.classList.toggle('active', tab === 'dealer');
     $('#locationDeletePanel')?.classList.toggle('active', tab === 'location');
     $('#permanentCleanupPanel')?.classList.toggle('active', tab === 'permanent');
-    if (tab === 'permanent') loadPermanentCleanupDealers().catch((error) => toast(error.message, 'error'));
+    if (tab === 'permanent') return loadPermanentCleanupDealers().catch((error) => { toast(error.message, 'error'); throw error; });
+    return Promise.resolve();
   }
 
   function setMultiSelectValues(select, values = []) {
@@ -13248,41 +13371,114 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     handleUserAction(select, action).catch((error) => toast(error.message, 'error'));
   }
 
+  let userListPage = 1;
+  const USER_LIST_PAGE_SIZE = 10;
+  function filteredUsers() {
+    const query = String($('#userSearchInput')?.value || '').trim().toLowerCase();
+    const role = $('#userRoleFilter')?.value || '';
+    const dealer = $('#userDealerFilter')?.value || '';
+    const account = $('#userAccountFilter')?.value || '';
+    const session = $('#userSessionFilter')?.value || '';
+    return state.users.filter((user) => {
+      const searchable = [user.name, user.username, user.email].join(' ').toLowerCase();
+      const dealers = user.dealerAccess || [];
+      const enabled = user.active !== false && user.isActive !== false;
+      const approved = user.approved !== false;
+      return (!query || searchable.includes(query))
+        && (!role || normalizeUiRole(user.role) === role)
+        && (!dealer || dealers.includes('ALL') || dealers.includes(dealer))
+        && (!account || (account === 'enabled' ? enabled : account === 'blocked' ? !enabled : account === 'approved' ? approved : !approved))
+        && (!session || (user.session?.status || 'Offline') === session);
+    });
+  }
+
+  function renderUserSummary() {
+    const enabled = state.users.filter((user) => user.active !== false && user.isActive !== false).length;
+    const loggedIn = state.users.filter((user) => user.session?.status === 'Active').length;
+    const setText = (id, value) => { const node = $(id); if (node) node.textContent = String(value); };
+    setText('#userSummaryTotal', state.users.length);
+    setText('#userSummaryEnabled', enabled);
+    setText('#userSummaryLoggedIn', loggedIn);
+    setText('#userSummaryOffline', state.users.length - loggedIn);
+    setText('#userSummarySessions', loggedIn);
+    const dealerSelect = $('#userDealerFilter');
+    if (dealerSelect) {
+      const selected = dealerSelect.value;
+      const dealers = new Map();
+      state.users.forEach((user) => (user.dealerAccess || []).forEach((code) => {
+        if (code && code !== 'ALL') dealers.set(code, code);
+      }));
+      dealerSelect.innerHTML = '<option value="">All Dealers</option>' + Array.from(dealers.values()).sort().map((code) => `<option value="${escapeHtml(code)}">${escapeHtml(code)}</option>`).join('');
+      if (dealers.has(selected)) dealerSelect.value = selected;
+    }
+  }
+
   function renderUsers() {
-    const canForceLogout = normalizeUiRole(state.user?.role) === 'super_admin';
-    $('#userRows').innerHTML = state.users.map((user) => {
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const canForceLogout = ['admin', 'super_admin'].includes(viewerRole);
+    renderUserSummary();
+    const rows = filteredUsers();
+    const pageCount = Math.max(1, Math.ceil(rows.length / USER_LIST_PAGE_SIZE));
+    userListPage = Math.min(userListPage, pageCount);
+    const visibleUsers = rows.slice((userListPage - 1) * USER_LIST_PAGE_SIZE, userListPage * USER_LIST_PAGE_SIZE);
+    const userRows = $('#userRows');
+    if (!userRows) return;
+    userRows.innerHTML = visibleUsers.map((user) => {
       const session = user.session || { status: 'Offline' };
       const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
+      const canBulkEnd = canForceLogout && session.status === 'Active'
+        && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+        && String(user.id) !== String(state.user?.id || state.user?._id || '');
+      const canEndSession = canForceLogout
+        && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+        && (viewerRole === 'super_admin' || String(user.id) !== String(state.user?.id || state.user?._id || ''));
+      const menuId = `user-actions-${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
       return `
-      <tr>
-        <td>${escapeHtml(user.name)}</td>
-        <td>
-          ${canForceLogout ? `<button class="btn light forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${session.status === 'Active' ? '' : 'disabled'}>Force Logout</button>` : ''}
-          ${escapeHtml(user.username)}
-        </td>
+      <tr data-user-id="${escapeHtml(user.id)}">
+        <td class="user-sticky-select"><input class="user-row-select" type="checkbox" aria-label="Select ${escapeHtml(user.username || user.name || 'user')}" data-id="${escapeHtml(user.id)}" ${canBulkEnd ? '' : 'disabled'}></td>
+        <td class="user-name-cell user-sticky-name">${escapeHtml(user.name || user.username || '-')}</td>
+        <td class="user-id-cell user-sticky-id">${escapeHtml(user.username || '-')}</td>
         <td>${escapeHtml(user.email)}</td>
         <td>${escapeHtml(roleDisplayName(user.role))}</td>
         <td>${escapeHtml(dealerAccessDisplay(user.dealerAccess || []))}</td>
         <td>${user.approved ? '<span class="status-ok">Approved</span>' : '<span class="status-warn">Pending</span>'}</td>
         <td>${user.active ? '<span class="status-ok">Active</span>' : '<span class="status-warn">Blocked</span>'}</td>
         <td><span class="${sessionStatusClass}">${escapeHtml(session.status || 'Offline')}</span></td>
+        <td>${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</td>
         <td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td>
-        <td>${escapeHtml(session.deviceId || session.deviceType || '-')}</td>
-        <td class="user-actions-cell">
-          <select class="app-action-dropdown user-action-dropdown" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" aria-label="Actions for ${escapeHtml(user.username || user.name || 'user')}">
-            <option value="">Actions</option>
-            <option value="edit">Edit</option>
-            <option value="approve">Approve</option>
-            <option value="toggle">${user.active ? 'Block' : 'Activate'}</option>
-            <option value="email">Email</option>
-            <option value="send-reset">Send Password Reset Link</option>
-            <option value="reset-password">Reset</option>
-            <option value="delete">Delete</option>
-          </select>
+        <td>${escapeHtml(session.deviceType || session.deviceId || '-')}</td>
+        <td class="user-actions-cell user-sticky-actions">
+          <button class="btn danger forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻ Force Logout</button>
+          <button class="user-row-actions-toggle" type="button" popovertarget="${menuId}" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" popover>
+            <button type="button" data-user-action="edit">Edit</button>
+            <button type="button" data-user-action="approve" ${user.approved ? 'disabled' : ''}>Approve</button>
+            <button type="button" data-user-action="toggle">${user.active ? 'Block' : 'Unblock'}</button>
+            <button type="button" data-user-action="email">Email</button>
+            <button type="button" data-user-action="send-reset">Send Password Reset Link</button>
+            <button type="button" data-user-action="reset-password">Reset</button>
+            <button type="button" data-user-action="delete">Delete</button>
+          </div>
+          <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
         </td>
       </tr>
     `;
     }).join('');
+    const pageInfo = $('#userPageInfo');
+    if (pageInfo) pageInfo.textContent = rows.length ? `Showing ${(userListPage - 1) * USER_LIST_PAGE_SIZE + 1} to ${Math.min(userListPage * USER_LIST_PAGE_SIZE, rows.length)} of ${rows.length} users` : 'Showing 0 users';
+    const buttons = $('#userPageButtons');
+    if (buttons) buttons.innerHTML = `<span>${userListPage} / ${pageCount}</span>`;
+    if ($('#userPrevPageBtn')) $('#userPrevPageBtn').disabled = userListPage <= 1;
+    if ($('#userNextPageBtn')) $('#userNextPageBtn').disabled = userListPage >= pageCount;
+    if ($('#selectVisibleUsers')) $('#selectVisibleUsers').checked = visibleUsers.length > 0 && visibleUsers.every((user) => userRows.querySelector(`.user-row-select[data-id="${CSS.escape(String(user.id))}"]`)?.checked);
+    updateUserBulkButton();
+  }
+
+  function updateUserBulkButton() {
+    const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+    const button = $('#forceLogoutSelectedBtn');
+    if (!button) return;
+    button.textContent = `⏻ Force Logout Selected (${selected.length})`;
+    button.disabled = selected.length === 0;
   }
 
   async function handleUserAction(select, action) {
@@ -13526,7 +13722,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       viewJobs.push(loadScanHistory(), loadBarcodeBins(), loadPairingQr());
       if (isAdmin()) viewJobs.push(loadBins());
     }
-    if ($('#binTransfer')?.classList.contains('active')) viewJobs.push(loadBinTransferHistory());
+    if ($('#binTransfer')?.classList.contains('active')) {
+      // The view may have been restored before loadDealers populated its
+      // dealer select, so openView's early bin request can have no dealer.
+      // Retry after dealer options and current selection are ready.
+      const dealerCode = binTransferCriteria().dealerCode || currentDealerCode();
+      if (dealerCode) viewJobs.push(loadBinTransferBins(dealerCode));
+      viewJobs.push(loadBinTransferHistory());
+    }
     if ($('#master')?.classList.contains('active')) {
       viewJobs.push(loadPartSearchFilters());
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) viewJobs.push(loadCatalogueRequiredColumns());
@@ -15811,11 +16014,9 @@ if (expectedBin && expectedDealer &&
         ? cleanDealerCode(assigned[0].dealerCode || assigned[0].code || assigned[0].id || '')
         : '';
       const dashboardDealer = cleanDealerCode($('#dashboardDealerSelect')?.value || state.dashboardDealerCode || '');
-      const selectedDashboardDealer = dashboardDealer && dashboardDealer !== 'ALL' ? dashboardDealer : '';
-      const currentDealer = cleanDealerCode(activeDealerId());
       const firstDealer = cleanDealerCode((state.dealers || []).find(dealer => dealer.active !== false && !isTestDealer(dealer))?.dealerCode || '');
       if (role === 'audit_user') return cleanDealerCode(activeDealerId() || assignedDealer || selectedScanDealerCode());
-      if (role === 'super_admin') return cleanDealerCode(selectedDashboardDealer || (currentDealer !== 'ALL' ? currentDealer : '') || firstDealer || selectedScanDealerCode());
+      if (role === 'super_admin') return cleanDealerCode(dashboardDealer || activeDealerId() || firstDealer || selectedScanDealerCode());
       return cleanDealerCode(selectedScanDealerCode() || activeDealerId() || currentDealerCode());
     };
     const excelStockNotice = (message, error = false) => {
@@ -16296,6 +16497,10 @@ if (expectedBin && expectedDealer &&
       if (menu) { menu.hidden = !menu.hidden; button.setAttribute('aria-expanded', String(!menu.hidden)); }
     }));
     $$('.bin-transfer-source-picker').forEach((picker) => {
+      $('.bin-transfer-source-search', picker)?.addEventListener('input', () => {
+        const select = $('.bin-transfer-from', picker);
+        if (select) syncSourceBinPicker(select);
+      });
       picker.addEventListener('change', (event) => {
         const select = $('.bin-transfer-from', picker);
         if (!select) return;
@@ -16359,16 +16564,31 @@ if (expectedBin && expectedDealer &&
       state.binTransferExplicitDestinationBin = response.binCode;
       await refreshBinTransferDestinationEligibility();
       applyDestinationBinOptions({ bins: state.binTransferDestinationBins || [] }, response.binCode);
-      $$('.bin-transfer-row-to').forEach((select) => { select.value = response.binCode; select.dataset.manual = ''; });
+      $$('.bin-transfer-row-to').forEach((select) => {
+        select.dataset.preferredValue = response.binCode;
+        if (select.dataset.optionsLoaded === 'true') {
+          prepareBinTransferDestinationSelect(select, response.binCode);
+          select.value = response.binCode;
+        }
+        select.dataset.manual = '';
+      });
       toast(response.message || `${response.binCode} is ready for this transfer.`, 'success');
       } catch (error) { toast(error.message, 'error'); }
+    });
+    $('#binTransferPartsRows')?.addEventListener('focusin', (event) => {
+      if (event.target.classList.contains('bin-transfer-row-to')) {
+        prepareBinTransferDestinationSelect(event.target);
+      }
     });
     $('#binTransferPartsRows')?.addEventListener('change', (event) => {
       const row = event.target.closest('tr');
       if (!row) return;
       if (event.target.classList.contains('bin-transfer-check') && event.target.checked) {
         const select = $('.bin-transfer-row-to', row);
-        if (select && select.dataset.manual !== 'true') select.value = selectedMainDestinationBin();
+        if (select && select.dataset.manual !== 'true') {
+          select.dataset.preferredValue = selectedMainDestinationBin();
+          if (select.dataset.optionsLoaded === 'true') select.value = selectedMainDestinationBin();
+        }
       }
       if (event.target.classList.contains('bin-transfer-row-to')) {
         event.target.dataset.manual = event.target.value ? 'true' : '';
@@ -17522,7 +17742,7 @@ if (expectedBin && expectedDealer &&
       toast(`Deduplication complete: ${data.deletedCount} removed`);
       await loadScanHistory();
     });
-    $$('.admin-delete-tab').forEach((button) => button.addEventListener('click', () => switchAdminDeleteTab(button.dataset.adminDeleteTab)));
+    $$('.admin-delete-tab').forEach((button) => button.addEventListener('click', () => switchAdminDeleteTab(button.dataset.adminDeleteTab).catch(() => {})));
     $('#permanentCleanupDealer')?.addEventListener('change', () => {
       permanentCleanupPreviewData = null;
       $('#permanentCleanupPreview').innerHTML = 'Preview the selected dealer to calculate affected record counts.';
@@ -17601,16 +17821,58 @@ if (expectedBin && expectedDealer &&
     $('#userRows')?.addEventListener('change', onUserActionChange);
     $('#userRows')?.addEventListener('click', (event) => {
       const button = event.target.closest('.forceLogoutUserBtn');
-      if (!button || button.disabled) return;
-      const username = button.dataset.username || 'this user';
-      if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
-      api('/api/auth/force-logout', {
-        method: 'POST',
-        body: { userId: button.dataset.id, reason: 'Force logout from Master User Login' }
-      }).then(async (result) => {
-        toast(result.ended ? `${username} was logged out.` : result.message);
+      if (button && !button.disabled) {
+        const username = button.dataset.username || 'this user';
+        if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
+        api('/api/auth/force-logout', {
+          method: 'POST',
+          body: { userId: button.dataset.id, reason: 'Force logout from User & Session Control' }
+        }).then(async (result) => {
+          toast(result.ended ? `${username} was logged out.` : result.message);
+          await loadUsers();
+        }).catch((error) => toast(error.message, 'error'));
+        return;
+      }
+      const actionButton = event.target.closest('[data-user-action]');
+      if (actionButton) {
+        const data = actionButton.closest('tr')?.querySelector('.user-action-data');
+        if (!data || actionButton.disabled) return;
+        const control = { dataset: data.dataset };
+        handleUserAction(control, actionButton.dataset.userAction).catch((error) => toast(error.message, 'error'));
+        actionButton.closest('[popover]')?.hidePopover?.();
+      }
+    });
+    $('#userRows')?.addEventListener('change', (event) => {
+      if (event.target.matches('.user-row-select')) updateUserBulkButton();
+    });
+    $('#userSearchInput')?.addEventListener('input', () => { userListPage = 1; renderUsers(); });
+    ['#userRoleFilter', '#userDealerFilter', '#userAccountFilter', '#userSessionFilter'].forEach((selector) => $(selector)?.addEventListener('change', () => { userListPage = 1; renderUsers(); }));
+    $('#selectVisibleUsers')?.addEventListener('change', (event) => {
+      $('#userRows')?.querySelectorAll('.user-row-select:not(:disabled)').forEach((checkbox) => { checkbox.checked = event.target.checked; });
+      updateUserBulkButton();
+    });
+    $('#userPrevPageBtn')?.addEventListener('click', () => { userListPage = Math.max(1, userListPage - 1); renderUsers(); });
+    $('#userNextPageBtn')?.addEventListener('click', () => { userListPage += 1; renderUsers(); });
+    $('#forceLogoutSelectedBtn')?.addEventListener('click', async () => {
+      const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+      if (!selected.length) return;
+      const selectedIds = selected.map((checkbox) => checkbox.dataset.id);
+      if (!window.confirm(`Force logout ${selected.length} selected user(s)? Your current administrator session is excluded.`)) return;
+      const button = $('#forceLogoutSelectedBtn');
+      button.disabled = true;
+      let ended = 0;
+      try {
+        for (const userId of selectedIds) {
+          const result = await api('/api/auth/force-logout', { method: 'POST', body: { userId, reason: 'Bulk force logout from User & Session Control' } });
+          if (result.ended) ended += 1;
+        }
+        toast(`${ended} user session(s) ended.`);
         await loadUsers();
-      }).catch((error) => toast(error.message, 'error'));
+      } catch (error) {
+        toast(error.message, 'error');
+      } finally {
+        updateUserBulkButton();
+      }
     });
     $('#allowUnknownToggle')?.addEventListener('change', (event) => {
       localStorage.setItem('dakshAllowUnknown', event.target.checked ? 'true' : 'false');

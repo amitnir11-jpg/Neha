@@ -28,7 +28,17 @@ async function getAvailableQrStock(dealerCode, dependencies = {}) {
   // live in PostgreSQL, so they must be included here as well as in the
   // transfer workflow; otherwise clients would receive different bin lists.
   const parts = availablePartsFromLedger(calculateInventoryLedger(rows, { scope }));
-  const loadLocalParts = dependencies.loadLocalParts || (async where => getPrismaClient().localPartEntry.findMany({ where }));
+  const loadLocalParts = dependencies.loadLocalParts || (async where => getPrismaClient().localPartEntry.findMany({
+    where,
+    select: {
+      partNumber: true,
+      normalizedPartNumber: true,
+      partDescription: true,
+      category: true,
+      quantity: true,
+      binLocation: true
+    }
+  }));
   const localRows = await loadLocalParts({
     dealerCode: scope.dealerCode,
     referenceAuditId: scope.auditId,

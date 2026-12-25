@@ -13,11 +13,12 @@ router.get('/', async (req, res) => {
   try {
     const users = await User.find({}).sort({ approved: 1, createdAt: -1 }).lean();
     const sessionSettings = await authSessions.getSettings();
-    const cleaned = await Promise.all(users.map(async (user) => ({
+    const dealerAccessByUser = await auth.userDealerAccessCodesByUser(users);
+    const cleaned = users.map((user) => ({
       ...auth.cleanPublicUser(user),
-      dealerAccess: await auth.userDealerAccessCodes(user),
+      dealerAccess: dealerAccessByUser.get(String(user._id || user.id || '')) || auth.normalizeDealerAccess(user.dealerAccess),
       session: authSessions.sessionInfo(user, sessionSettings)
-    })));
+    }));
     res.json({ success: true, users: cleaned });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

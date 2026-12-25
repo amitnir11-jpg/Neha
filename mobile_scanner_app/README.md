@@ -1,6 +1,6 @@
 # Daksh Mobile Scanner
 
-Daksh Scan Lite v1.2.41 is the Android scanner app for the Daksh Inventory web portal.
+Daksh Scan Lite v1.2.44 is the Android scanner app for the Daksh Inventory web portal.
 
 ## Offline Flow
 
@@ -10,6 +10,8 @@ Daksh Scan Lite v1.2.41 is the Android scanner app for the Daksh Inventory web p
 - Login with a registered portal user password or PIN.
 - Select/verify dealer code before scanning.
 - Scan QR/barcodes continuously with camera debounce.
+- Enter a bin and press Done to save it for that dealer and start continuous scanning; the saved bin is restored and revalidated on the next launch.
+- Play a clear two-tone confirmation beep after each scan is safely written to the phone, then sync online scans immediately.
 - Store scans locally in SQLite when offline.
 - Sync immediately when online, retry pending records in the foreground, and retry with WorkManager.
 

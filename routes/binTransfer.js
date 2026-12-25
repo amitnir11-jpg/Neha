@@ -222,7 +222,17 @@ async function groupedParts(dealerCode, fromBin = '', auditId = '', options = {}
   };
   if (sourceBins.length) localWhere.OR = sourceBins.map((bin) => ({ binLocation: { equals: bin, mode: 'insensitive' } }));
   if (options.partNumber) localWhere.normalizedPartNumber = { contains: normalizePartNumber(options.partNumber) };
-  const localRows = await getPrismaClient().localPartEntry.findMany({ where: localWhere });
+  const localRows = await getPrismaClient().localPartEntry.findMany({
+    where: localWhere,
+    select: {
+      partNumber: true,
+      normalizedPartNumber: true,
+      partDescription: true,
+      category: true,
+      quantity: true,
+      binLocation: true
+    }
+  });
   const byBinPart = new Map();
   scanParts.forEach((part) => byBinPart.set(`${upper(part.currentBin)}::${normalizePart(part.partNumber)}`, { ...part }));
   localRows.forEach((entry) => {
@@ -595,6 +605,7 @@ async function destinationBinsHandler(req, res) {
     const message = result.bins.length ? '' : 'No eligible existing destination bin. Every active bin is selected as a source; create a new destination bin or change the selected parts.';
     return res.json({
       success: true,
+      auditId,
       bins: result.bins,
       toBins: result.bins,
       destinationBins: result.bins,

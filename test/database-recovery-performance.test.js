@@ -64,3 +64,36 @@ test('user dealer access reads do not write legacy mappings during login or list
     UserDealerMapping.findOneAndUpdate = originalFindOneAndUpdate;
   }
 });
+
+test('admin user-list dealer access batching preserves mapped and legacy access with one mapping query', async () => {
+  const auth = require('../routes/auth');
+  const UserDealerMapping = require('../models/UserDealerMapping');
+  const originalFind = UserDealerMapping.find;
+  let calls = 0;
+  let query;
+  try {
+    UserDealerMapping.find = (filter) => {
+      calls += 1;
+      query = filter;
+      return {
+        select: (projection) => {
+          assert.equal(projection, 'userId dealerId');
+          return { lean: async () => [
+            { userId: 'mapped-1', dealerId: ' d01 ' },
+            { userId: 'mapped-1', dealerId: 'D02' }
+          ] };
+        }
+      };
+    };
+    const result = await auth.userDealerAccessCodesByUser([
+      { _id: 'mapped-1', dealerAccess: ['OLD'] },
+      { _id: 'legacy-2', dealerAccess: ['D03', 'D04'] }
+    ]);
+    assert.deepEqual(result.get('mapped-1'), ['D01', 'D02']);
+    assert.deepEqual(result.get('legacy-2'), ['D03', 'D04']);
+    assert.deepEqual(query, { userId: { $in: ['mapped-1', 'legacy-2'] }, isActive: true });
+    assert.equal(calls, 1);
+  } finally {
+    UserDealerMapping.find = originalFind;
+  }
+});

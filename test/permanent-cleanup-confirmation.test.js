@@ -3,7 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const User = require('../models/User');
-const { runDealerCleanup } = require('../services/PermanentDealerCleanupService');
+const {
+  runDealerCleanup,
+  deleteBinRowsForCleanup,
+  recoverStaleCleanupLock,
+  DEALER_DATA_MODELS
+} = require('../services/PermanentDealerCleanupService');
 
 function harness(confirm) {
   const source = fs.readFileSync('public/ui.js', 'utf8');
@@ -64,6 +69,86 @@ test('double clicking permanent deletion sends one request and one confirmation'
   await Promise.all([context.executePermanentCleanup('DELETE_DATA'), context.executePermanentCleanup('DELETE_DATA')]);
   assert.equal(prompts.length, 1);
   assert.equal(requests.length, 1);
+});
+
+test('permanent cleanup deletes bins through the transaction delegate without invoking audit hooks', async () => {
+  const calls = [];
+  const deleted = await deleteBinRowsForCleanup('QA20389576', {
+    bin: { deleteMany: async args => { calls.push(args); return { count: 32 }; } }
+  });
+  assert.equal(deleted, 32);
+  assert.deepEqual(calls, [{ where: { dealerCode: 'QA20389576' } }]);
+});
+
+test('permanent cleanup covers completed-audit counts, scoped catalogue and upload batches', () => {
+  assert.ok(DEALER_DATA_MODELS.includes('Audit'));
+  assert.ok(DEALER_DATA_MODELS.includes('AuditCountEvent'));
+  assert.ok(DEALER_DATA_MODELS.includes('MasterCatalogue'));
+  assert.ok(DEALER_DATA_MODELS.includes('ExcelStockUploadBatch'));
+});
+
+test('stale cleanup locks are recovered and marked failed without deleting dealer data', async () => {
+  const calls = [];
+  const now = Date.now();
+  const client = {
+    dealer: {
+      findUnique: async () => ({ id: 'dealer-id', dealerCode: 'QA20389576', cleanupStatus: 'DELETING' }),
+      update: async args => { calls.push(['dealer.update', args]); return {}; }
+    },
+    permanentDealerCleanupAudit: {
+      findFirst: async () => ({ jobId: 'job-id', startedAt: new Date(now - 11 * 60 * 1000) }),
+      update: async args => { calls.push(['audit.update', args]); return {}; }
+    }
+  };
+  assert.equal(await recoverStaleCleanupLock(client, 'dealer-id', 'QA20389576', now), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][1].data.cleanupStatus, null);
+  assert.equal(calls[1][1].data.status, 'FAILED');
+  assert.match(calls[1][1].data.errorMessage, /No partial dealer deletion was committed/);
+});
+
+test('a recent running cleanup keeps its dealer lock', async () => {
+  let unlockCalls = 0;
+  const now = Date.now();
+  const client = {
+    dealer: {
+      findUnique: async () => ({ id: 'dealer-id', dealerCode: 'QA20389576', cleanupStatus: 'DELETING' }),
+      update: async () => { unlockCalls += 1; }
+    },
+    permanentDealerCleanupAudit: {
+      findFirst: async () => ({ jobId: 'job-id', startedAt: new Date(now - 1000) }),
+      update: async () => { unlockCalls += 1; }
+    }
+  };
+  assert.equal(await recoverStaleCleanupLock(client, 'dealer-id', 'QA20389576', now), false);
+  assert.equal(unlockCalls, 0);
+});
+
+test('deleting a completed dealer from Dealer Master opens permanent cleanup for that dealer', async () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const start = source.indexOf('  async function deleteDealerMaster(');
+  const end = source.indexOf('  async function startNewAuditForDealer(', start);
+  const select = { value: '', dispatchEvent() {} };
+  const calls = [];
+  const context = {
+    Event: class { constructor(type) { this.type = type; } },
+    cleanDealerCode: value => String(value || '').trim().toUpperCase(),
+    normalizeAuditWorkflowStatus: value => String(value || '').trim().toUpperCase(),
+    dealerByCode: () => ({ auditStatus: 'COMPLETED' }),
+    window: { confirm: () => true },
+    $: selector => selector.includes('adminDeleteMasterTab') ? { classList: { contains: () => false }, click() { calls.push('open-tab'); } } : select,
+    switchAdminDeleteTab: async tab => { calls.push(tab); },
+    api: async path => { calls.push(path); return { dealers: [{ id: 'dealer-id', dealerCode: 'QA20389576' }] }; },
+    previewPermanentCleanup: async () => { calls.push(`preview:${select.value}`); },
+    toast: message => calls.push(message),
+    loadDealers: async () => assert.fail('Completed dealer must not be deactivated')
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  await context.deleteDealerMaster('QA20389576', 'Isolated QA');
+  assert.deepEqual(calls.slice(0, 4), [
+    'open-tab', 'permanent', '/api/admin-delete/permanent-cleanup/dealers', 'preview:dealer-id'
+  ]);
 });
 
 test('backend rejects unconfirmed deletion and rechecks current Super Admin access', async () => {

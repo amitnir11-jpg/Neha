@@ -75,3 +75,94 @@ test('authenticated manual saves do not query device identity', async () => {
   await context.resolveScanUserContext({ user: { id: 'USER1', name: 'Auditor', username: 'auditor', role: 'audit_user' } }, { source: 'mobile', deviceId: 'PHONE1' });
   assert.equal(deviceReads, 1, 'mobile device enrichment must remain');
 });
+
+test('manual part/bin duplicate lookup stops after the first eligible indexed candidate', async () => {
+  let findCalls = 0;
+  let findOneCalls = 0;
+  const expected = { _id: 'scan-1', partNumber: 'PART1', binLocation: 'A1' };
+  const context = loadFunction('routes/sync.js', 'async function findManualPartBinDuplicate(', 'async function scanPolicyResult(', {
+    isManualEntry: () => true,
+    upper: value => String(value || '').trim().toUpperCase(),
+    clean: value => String(value || '').trim(),
+    normalizePartNumber: value => String(value || '').trim().toUpperCase(),
+    upiCodeValue: () => '',
+    require: () => ({ activeStockTransaction: () => true }),
+    Inventory: {
+      findOne(query) {
+        findOneCalls++;
+        assert.equal(query.dealerCode, '11646');
+        assert.equal(query.auditId, 'AUD1');
+        assert.equal(query.scanType, 'INWARD');
+        return { sort: spec => {
+          assert.equal(JSON.stringify(spec), JSON.stringify({ timestamp: 1, createdAt: 1 }));
+          return { lean: async () => expected };
+        } };
+      },
+      find() { findCalls++; return assert.fail('eligible candidate should avoid loading all matching rows'); }
+    }
+  });
+
+  assert.equal(await context.findManualPartBinDuplicate({
+    source: 'manual', scanType: 'INWARD', dealerCode: '11646', auditId: 'AUD1',
+    partNumber: 'PART1', binLocation: 'A1', uniqueScanId: 'new-scan'
+  }), expected);
+  assert.equal(findOneCalls, 1);
+  assert.equal(findCalls, 0);
+});
+
+test('manual part/bin duplicate lookup retains legacy fallback for ineligible rows', async () => {
+  const ineligibleUpi = { _id: 'legacy-upi', upiCode: 'UPI-1' };
+  const eligible = { _id: 'valid-sku', partNumber: 'PART1', binLocation: 'A1' };
+  let fullScanCalls = 0;
+  const context = loadFunction('routes/sync.js', 'async function findManualPartBinDuplicate(', 'async function scanPolicyResult(', {
+    isManualEntry: () => true,
+    upper: value => String(value || '').trim().toUpperCase(),
+    clean: value => String(value || '').trim(),
+    normalizePartNumber: value => String(value || '').trim().toUpperCase(),
+    upiCodeValue: row => row.upiCode || '',
+    require: () => ({ activeStockTransaction: row => row._id !== 'inactive' }),
+    Inventory: {
+      findOne: () => ({ sort: () => ({ lean: async () => ineligibleUpi }) }),
+      find: () => {
+        fullScanCalls++;
+        return { sort: () => ({ lean: async () => [ineligibleUpi, eligible] }) };
+      }
+    }
+  });
+
+  assert.equal(await context.findManualPartBinDuplicate({
+    source: 'manual', scanType: 'INWARD', dealerCode: '11646', auditId: 'AUD1',
+    partNumber: 'PART1', binLocation: 'A1', uniqueScanId: 'new-scan'
+  }), eligible);
+  assert.equal(fullScanCalls, 1);
+});
+
+test('manual smart-bin prompt reads the per-part projection instead of the dealer ledger', async () => {
+  const scope = { dealerCode: '11646', auditId: 'AUD1', partNumber: 'PART1', currentBin: 'A12' };
+  const projected = [{ partNumber: 'PART1', binLocation: 'C4', quantity: 1 }];
+  let ensuredScope;
+  let suggestionInput;
+  const context = loadFunction(
+    'services/PartBinLocationService.js',
+    'async function getSmartBinSuggestion(',
+    'async function recordPartBinLocationFromScan(',
+    {
+      normalizePartBinScope: () => scope,
+      ensurePartBinLocations: async value => { ensuredScope = value; return projected; },
+      buildSuggestionPayload: (rows, options, settings) => {
+        suggestionInput = { rows, options, settings };
+        return { shouldPrompt: true, existingBins: [{ binLocation: 'C4', qty: 1 }] };
+      }
+    }
+  );
+
+  const result = await context.getSmartBinSuggestion({
+    dealerCode: '11646', auditId: 'AUD1', partNumber: 'PART1', binLocation: 'A12'
+  }, { promptOnLastBin: true, settings: { allowMultipleLocations: true } });
+  assert.equal(ensuredScope, scope);
+  assert.equal(suggestionInput.rows, projected);
+  assert.equal(JSON.stringify(suggestionInput.options), JSON.stringify({ ...scope, promptOnLastBin: true }));
+  assert.equal(suggestionInput.settings.allowMultipleLocations, true);
+  assert.equal(result.shouldPrompt, true);
+  assert.equal(result.existingBins[0].binLocation, 'C4');
+});

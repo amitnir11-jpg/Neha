@@ -359,10 +359,11 @@ async function getSmartBinSuggestion(input = {}, options = {}) {
     };
   }
 
-  const central = await require('./CentralBinService').list(scope.dealerCode);
-  const authorized = new Set(central.bins.map(bin => bin.binCode));
-  const rows = central.snapshot.parts.filter(row => row.partNumber === scope.partNumber && authorized.has(row.binLocation))
-    .map(row => ({ ...row, quantity: row.qty, partDescription: row.partDescription }));
+  // The per-part/bin projection is maintained after committed inventory scans.
+  // Read it directly for the common path; only a missing projection rebuilds
+  // from this part's ledger rows. CentralBinService.list recalculates every
+  // part for the dealer and made a manual save wait several seconds here.
+  const rows = await ensurePartBinLocations(scope);
   return buildSuggestionPayload(rows, { ...scope, promptOnLastBin: options.promptOnLastBin === true }, options.settings || {});
 }
 

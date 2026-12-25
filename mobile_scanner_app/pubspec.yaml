@@ -18,7 +18,7 @@ publish_to: 'none'
 # of the product and file versions while build-number is used as the build suffix.
 # Keep the Android build number strictly higher than every distributed APK.
 # Android refuses an update with a lower number as a generic install failure.
-version: 1.2.41+48
+version: 1.2.44+51
 
 environment:
   sdk: '>=3.3.4 <4.0.0'
@@ -72,6 +72,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/sounds/scan_beep.wav
 
   # To add assets to your application, add an assets section, like this:
   # An image asset can refer to one or more resolution-specific "variants", see

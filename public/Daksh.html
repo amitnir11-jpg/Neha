@@ -18,7 +18,7 @@
       if (requestedView) document.documentElement.dataset.initialView = requestedView;
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261110-print-labels-alignment-v2">
+  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-v1">
   <link rel="stylesheet" href="/variables.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/layout.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/components.css?v=20260714-app-layout-v1">
@@ -725,7 +725,7 @@
             </div>
             <form id="binTransferForm" class="filter-grid compact-filter">
               <label>Dealer Code<select name="dealerCode" id="binTransferDealer" class="dealerSelect bin-transfer-dealer" required></select></label>
-              <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
+              <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><input type="search" class="bin-transfer-source-search" aria-label="Search source bins" placeholder="Search source bins"><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
               <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
               <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Enter part number to find bin"></label>
               <button id="binTransferShowPartsBtn" class="btn primary" type="button">Show Parts</button>
@@ -1010,7 +1010,7 @@
         <div class="master-tabs" role="tablist" aria-label="Master Data sections">
           <button class="master-tab active" type="button" role="tab" aria-selected="true" aria-controls="partMasterTab" data-master-tab="partMasterTab">Part Master</button>
           <button class="master-tab" type="button" role="tab" aria-selected="false" aria-controls="dealerAuditTab" data-master-tab="dealerAuditTab">Dealer Master / Audit Setup</button>
-          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="userApprovalTab" data-master-tab="userApprovalTab">User Login Approval</button>
+          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="userApprovalTab" data-master-tab="userApprovalTab">User &amp; Session Control</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="adminDeleteMasterTab" data-master-tab="adminDeleteMasterTab">Admin Delete Manager</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="scanModificationHistoryTab" data-master-tab="scanModificationHistoryTab">Scan Modification History</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="backupTab" data-master-tab="backupTab">Backup</button>
@@ -1161,11 +1161,25 @@
           </section>
 
           <section id="userApprovalTab" class="master-tab-panel admin-only" role="tabpanel" hidden>
-            <section class="card admin-only">
-              <div class="card-head">
-                <h2>User Login Approval</h2>
-                <div class="actions"><button id="refreshUsersBtn" class="btn light" type="button">Refresh Users</button></div>
+            <section class="user-session-page">
+              <header class="user-session-heading"><div><h2>User &amp; Session Control</h2><p>Manage application users, login status and active sessions.</p></div><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh</button></header>
+              <div class="user-session-summary" aria-live="polite">
+                <article class="user-summary-card"><span>Total Users</span><strong id="userSummaryTotal">0</strong></article>
+                <article class="user-summary-card enabled"><span>Enabled Users</span><strong id="userSummaryEnabled">0</strong></article>
+                <article class="user-summary-card logged"><span>Logged-In Users</span><strong id="userSummaryLoggedIn">0</strong></article>
+                <article class="user-summary-card offline"><span>Offline Users</span><strong id="userSummaryOffline">0</strong></article>
+                <article class="user-summary-card sessions"><span>Active Sessions</span><strong id="userSummarySessions">0</strong></article>
               </div>
+              <form id="userManagementFilters" class="user-session-filters" onsubmit="return false">
+                <label class="user-filter-search">Search<input id="userSearchInput" type="search" placeholder="User name, User ID or email..."></label>
+                <label>Role<select id="userRoleFilter"><option value="">All Roles</option><option value="super_admin">Super Admin</option><option value="admin">Admin</option><option value="audit_user">Audit User</option><option value="mobile_user">Mobile User</option></select></label>
+                <label>Dealer<select id="userDealerFilter"><option value="">All Dealers</option></select></label>
+                <label>Account<select id="userAccountFilter"><option value="">All Status</option><option value="enabled">Enabled</option><option value="blocked">Blocked</option><option value="approved">Approved</option><option value="pending">Pending</option></select></label>
+                <label>Session<select id="userSessionFilter"><option value="">All Sessions</option><option value="Active">Logged In</option><option value="Offline">Offline</option><option value="Expired">Expired</option></select></label>
+                <button id="forceLogoutSelectedBtn" class="btn danger user-bulk-logout" type="button" disabled>⏻ Force Logout Selected (0)</button>
+              </form>
+              <section class="card admin-only user-management-card">
+              <details class="user-create-details"><summary>Create User</summary>
               <form id="createUserForm" class="grid-form">
                 <label>Name<input name="name" required></label>
                 <label>Username<input name="username" required></label>
@@ -1180,26 +1194,31 @@
                   <button class="btn primary" type="submit">Create User</button>
                 </div>
               </form>
+              </details>
               <div class="table-wrap user-management-table-wrap">
                 <table class="user-management-table">
                   <thead>
                     <tr>
-                      <th>Name</th>
-                      <th>User ID</th>
+                      <th class="user-sticky-select"><input id="selectVisibleUsers" type="checkbox" aria-label="Select visible users"></th>
+                      <th class="user-sticky-name">User Name</th>
+                      <th class="user-sticky-id">User ID</th>
                       <th>Registered Email</th>
                       <th>Role</th>
                       <th>Dealer Access</th>
-                      <th>Approved</th>
-                      <th>Active</th>
+                      <th>Approval Status</th>
+                      <th>Account Status</th>
                       <th>Session Status</th>
+                      <th>Login Time</th>
                       <th>Last Activity</th>
                       <th>Device</th>
-                      <th>Actions</th>
+                      <th class="user-sticky-actions">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="userRows"></tbody>
                 </table>
               </div>
+              <footer class="user-management-pagination"><span id="userPageInfo">Showing 0 users</span><div><button id="userPrevPageBtn" class="btn light" type="button">‹</button><span id="userPageButtons"></span><button id="userNextPageBtn" class="btn light" type="button">›</button></div></footer>
+            </section>
             </section>
 
             <div id="editUserModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editUserTitle">
@@ -1825,7 +1844,7 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=20261214-auth-recovery-v1"></script>
+  <script src="/ui.js?v=20261225-user-session-control-v1"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>

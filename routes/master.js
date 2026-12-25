@@ -18,6 +18,7 @@ const { cataloguePayload } = require('../utils/catalogue');
 const { applyCacheHeaders, getCachedResponse, invalidateCache } = require('../utils/safeCache');
 const { withDatabaseTransaction, Prisma, getPrismaClient } = require('../services/prisma');
 const registry = require('../models/registry');
+const { loadMasterFilters } = require('../services/MasterFilterService');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -727,59 +728,7 @@ router.get(['/parts/suggest', '/suggestions'], auth.requireAuth, require('../ser
 router.get('/filters', auth.requireAuth, async (req, res) => {
   try {
     return await sendCachedJson(res, 'lookup', req.query, async () => {
-      const [
-        catalogueCategories,
-        catalogueGroups,
-        catalogueSubGroups,
-        inventoryCategories,
-        inventoryProductCategories,
-        inventoryGroups,
-        inventorySubGroups,
-        masterCategories,
-        masterProductCategories,
-        models,
-        years,
-        groupPairs,
-        totalParts
-      ] = await Promise.all([
-        MasterCatalogue.distinct('productCategory', { productCategory: { $nin: [null, ''] }, activeStatus: { $ne: false } }),
-        MasterCatalogue.distinct('productGroup', { productGroup: { $nin: [null, ''] }, activeStatus: { $ne: false } }),
-        MasterCatalogue.distinct('partSubGroup', { partSubGroup: { $nin: [null, ''] }, activeStatus: { $ne: false } }),
-        Inventory.distinct('category', { category: { $nin: [null, ''] } }),
-        Inventory.distinct('productCategory', { productCategory: { $nin: [null, ''] } }),
-        Inventory.distinct('productGroup', { productGroup: { $nin: [null, ''] } }),
-        Inventory.distinct('partSubGroup', { partSubGroup: { $nin: [null, ''] } }),
-        MasterPart.distinct('category', { category: { $nin: [null, ''] } }),
-        MasterPart.distinct('productCategory', { productCategory: { $nin: [null, ''] } }),
-        MasterCatalogue.distinct('model', { model: { $nin: [null, ''] }, activeStatus: { $ne: false } }),
-        MasterCatalogue.distinct('year', { year: { $nin: [null, ''] }, activeStatus: { $ne: false } }),
-        MasterCatalogue.find({ productGroup: { $nin: [null, ''] }, activeStatus: { $ne: false } }).select('productGroup partSubGroup').lean(),
-        MasterCatalogue.countDocuments({ activeStatus: { $ne: false } })
-      ]);
-      const cleanList = (items) => Array.from(new Set(items.map((item) => String(item || '').trim()).filter(Boolean)))
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      const groupSubGroups = {};
-      groupPairs.forEach((row) => {
-        const group = String(row.productGroup || '').trim();
-        const subGroup = String(row.partSubGroup || '').trim();
-        if (!group || !subGroup) return;
-        groupSubGroups[group] = groupSubGroups[group] || [];
-        if (!groupSubGroups[group].includes(subGroup)) groupSubGroups[group].push(subGroup);
-      });
-      Object.keys(groupSubGroups).forEach((group) => {
-        groupSubGroups[group] = cleanList(groupSubGroups[group]);
-      });
-      return {
-        success: true,
-        categories: cleanList([].concat(catalogueCategories, inventoryCategories, inventoryProductCategories, masterCategories, masterProductCategories).map(normalizeCategory)),
-        groups: cleanList([].concat(catalogueGroups, inventoryGroups)),
-        subGroups: cleanList([].concat(catalogueSubGroups, inventorySubGroups)),
-        groupSubGroups,
-        models: cleanList(models),
-        years: cleanList(years),
-        totalParts,
-        masterCatalogueCount: totalParts
-      };
+      return loadMasterFilters();
     });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, message: error.message });
@@ -1716,3 +1665,4 @@ router.get('/scan-validator/missing-master/export', auth.requireAuth, auth.requi
 });
 
 module.exports = router;
+module.exports.invalidateMasterCaches = invalidateMasterCaches;

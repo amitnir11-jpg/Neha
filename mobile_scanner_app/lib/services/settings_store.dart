@@ -37,6 +37,7 @@ class SettingsStore {
   static const _dealerCodeKey = 'dealer_code';
   static const _dealerNameKey = 'dealer_name';
   static const _auditContextPrefix = 'audit_context_';
+  static const _scannerBinPrefix = 'scanner_bin_';
 
   Future<String> get token async {
     try {
@@ -184,6 +185,26 @@ class SettingsStore {
     }
   }
 
+  Future<String> binLocationForDealer(String code) async {
+    final dealer = code.trim().toUpperCase();
+    if (dealer.isEmpty) return '';
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getString('$_scannerBinPrefix$dealer') ?? '').trim();
+  }
+
+  Future<void> saveBinLocation(String code, String binLocation) async {
+    final dealer = code.trim().toUpperCase();
+    if (dealer.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_scannerBinPrefix$dealer';
+    final bin = binLocation.trim().toUpperCase();
+    if (bin.isEmpty) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setString(key, bin);
+    }
+  }
+
   Future<Map<String, String>> get session async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_sessionKey);
@@ -326,6 +347,17 @@ class SettingsStore {
     await prefs.setString(_sessionKey, jsonEncode(session.toPrefs()));
     await prefs.setString(_dealerCodeKey, session.dealerCode);
     await prefs.setString(_dealerNameKey, session.dealerName);
+  }
+
+  Future<void> updateSessionToken(String value) async {
+    final token = value.trim();
+    if (token.isEmpty) return;
+    try {
+      await _secure.write(key: _tokenKey, value: token);
+    } catch (_) {
+      await _deleteTokenAfterSecureStorageError();
+      await _secure.write(key: _tokenKey, value: token);
+    }
   }
 
   Future<void> saveDealer(String code, String name) async {
