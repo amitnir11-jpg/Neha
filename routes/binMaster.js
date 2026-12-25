@@ -57,13 +57,9 @@ function csvCell(value) {
 }
 
 async function loadBins({ dealerCode, q, includeHistory }) {
-  // Bin Master shows the same live ledger as every operational picker.  Old
-  // master rows are retained for audit history but are not presented as bins
-  // that operators can use.  Administrators can request historical rows when
-  // investigating a past transaction.
-  return reqIncludeHistory({ includeHistory })
-    ? centralBins.list(dealerCode, { q, includeInactive: true })
-    : centralBins.activeLedger(dealerCode, { q });
+  // Bin Master exports include active and inactive central ledger records;
+  // archived historical identities remain excluded from the working list.
+  return centralBins.list(dealerCode, { q, includeInactive: true, includeHistory: reqIncludeHistory({ includeHistory }) });
 }
 
 function reqIncludeHistory(input = {}) {
@@ -76,8 +72,11 @@ router.get('/', auth.requireAuth, async (req, res) => {
     if (!dealerCode) {
       return res.json({ success: true, bins: [], count: 0, message: 'Select dealer to view bins' });
     }
-    const { bins } = await loadBins({ dealerCode, q: clean(req.query.q), includeHistory: req.query.includeHistory });
-    return res.json({ success: true, dealerCode, bins, count: bins.length });
+    const result = await centralBins.listPage(dealerCode, {
+      q: clean(req.query.q), category: clean(req.query.category), status: clean(req.query.status).toLowerCase(),
+      page: req.query.page, limit: req.query.limit
+    });
+    return res.json({ success: true, dealerCode, ...result, count: result.total });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
   }
@@ -106,7 +105,9 @@ router.post('/create', auth.requireAuth, auth.requireAdmin, async (req, res) => 
     if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
     if (!isValidBinCode(binCode)) return res.status(400).json({ success: false, message: 'Bin code is required' });
 
-    const { bin } = await centralBins.create(dealerCode, binCode, req.body);
+    const result = await centralBins.create(dealerCode, binCode, req.body);
+    if (!result.created) return res.status(409).json({ success: false, code: 'BIN_EXISTS', message: `Bin ${binCode} already exists for dealer ${dealerCode}.` });
+    const { bin } = result;
     req.io.emit('master:update', { dealerCode, scope: 'bins' });
     return res.json({ success: true, bin: publicBin(bin), message: 'Bin saved' });
   } catch (error) {
@@ -173,6 +174,38 @@ router.put('/:id', auth.requireAuth, auth.requireAdmin, async (req, res) => {
     return res.json({ success: true, bin: publicBin(updated), message: 'Bin updated' });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/delete-selected', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const dealerCode = upper(req.body.dealerCode);
+    const ids = Array.isArray(req.body.binIds) ? [...new Set(req.body.binIds.map(clean).filter(Boolean))] : [];
+    if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
+    if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one bin' });
+    if (req.activeDealerId && req.activeDealerId !== 'ALL' && upper(req.activeDealerId) !== dealerCode) {
+      return res.status(403).json({ success: false, message: 'Selected dealer is outside your active dealer access.' });
+    }
+    const result = await centralBins.removeMatching({ dealerCode, _id: { $in: ids } });
+    req.io.emit('master:update', { dealerCode, scope: 'bins' });
+    return res.json({ success: true, dealerCode, ...result });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message, code: error.code });
+  }
+});
+
+router.delete('/dealer/:dealerCode', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const dealerCode = upper(req.params.dealerCode);
+    if (!dealerCode) return res.status(400).json({ success: false, message: 'Dealer code is required' });
+    if (req.activeDealerId && req.activeDealerId !== 'ALL' && upper(req.activeDealerId) !== dealerCode) {
+      return res.status(403).json({ success: false, message: 'Selected dealer is outside your active dealer access.' });
+    }
+    const result = await centralBins.removeMatching({ dealerCode });
+    req.io.emit('master:update', { dealerCode, scope: 'bins' });
+    return res.json({ success: true, dealerCode, ...result });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message, code: error.code });
   }
 });
 

@@ -294,10 +294,10 @@ async function findBins({ dealerCode, category, selectedBins, rangeFrom, rangeTo
   if (!dealer) return [];
   const query = { active: { $ne: false } };
   query.dealerCode = dealer;
-  // The Central Active Bin Ledger is authoritative for every selectable or
-  // printable bin.  Master/history rows cannot manufacture active choices.
+  // The centralized Bin Master is authoritative for selectable labels. Newly
+  // created active bins are labelable before they receive their first part.
   const [masterBins, stock] = await Promise.all([
-    require('../services/CentralBinService').activeLedger(dealer).then(result => result.bins), getAvailableQrStock(dealer)
+    require('../services/CentralBinService').list(dealer).then(result => result.bins), getAvailableQrStock(dealer)
   ]);
   const categoryBins = category ? new Set(stock.parts.filter(part =>
     part.category.toLowerCase().includes(clean(category).toLowerCase())

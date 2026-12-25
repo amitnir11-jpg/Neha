@@ -270,6 +270,7 @@
     auditPackSettings: null,
     binTransferParts: [],
     binTransferLoadedParts: [],
+    binTransferPartDrafts: new Map(),
     binTransferDestinationBins: [],
     binTransferExplicitDestinationBin: '',
     binLabelBins: [],
@@ -280,6 +281,11 @@
     plainBinLocations: [],
     plainBinSelectedBins: new Set(),
     binMasterRows: [],
+    binMasterPage: 1,
+    binMasterTotal: 0,
+    binMasterTotalPages: 1,
+    binMasterSelectedBins: new Map(),
+    binWorkspaceMode: 'binTransferMainTab',
     barcodeAutoSaving: false,
     barcodeCaptureQueue: [],
     barcodeLastCaptureKey: '',
@@ -10845,13 +10851,20 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     await loadActiveAudit({ dealerCode, silent: true, allowMissing: true });
   }
 
-  async function loadBins() {
+  let binMasterLoadVersion = 0;
+  async function loadBins(options = {}) {
     const dealerCode = cleanDealerCode($('#binManagementDealer')?.value || currentDealerCode());
     const search = ($('#binManagementSearch')?.value || '').trim();
+    const category = String($('#binManagementCategory')?.value || '').trim();
+    const statusFilter = String($('#binManagementFilterStatus')?.value || '').trim();
+    const pageSize = Math.max(25, Math.min(100, Number($('#binMasterPageSize')?.value || 25)));
+    if (options.page !== undefined) state.binMasterPage = Math.max(1, Number(options.page) || 1);
+    const loadVersion = ++binMasterLoadVersion;
     const status = $('#binManagementStatus');
     if (!dealerCode) {
       state.binMasterRows = [];
-      if ($('#binMasterRows')) $('#binMasterRows').innerHTML = '<tr><td colspan="7" class="muted">Select dealer to view BIN locations</td></tr>';
+      state.binMasterTotal = 0;
+      if ($('#binMasterRows')) $('#binMasterRows').innerHTML = '<tr><td colspan="8" class="muted">Select dealer to view BIN locations</td></tr>';
       if (status) {
         status.className = 'form-message';
         status.textContent = 'Select dealer to manage BIN locations.';
@@ -10864,30 +10877,60 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }
     const query = new URLSearchParams({ dealerCode });
     if (search) query.set('q', search);
+    if (category) query.set('category', category);
+    if (statusFilter) query.set('status', statusFilter);
+    query.set('page', String(state.binMasterPage));
+    query.set('limit', String(pageSize));
     const data = await api(`/api/bin-master?${query.toString()}`);
+    if (loadVersion !== binMasterLoadVersion || dealerCode !== cleanDealerCode($('#binManagementDealer')?.value || currentDealerCode())) return [];
     const bins = data.bins || [];
     state.binMasterRows = bins;
-    $('#binMasterRows').innerHTML = bins.map((bin) => `
+    state.binMasterPage = Number(data.page || state.binMasterPage);
+    state.binMasterTotal = Number(data.total ?? data.count ?? bins.length);
+    state.binMasterTotalPages = Math.max(1, Number(data.totalPages || Math.ceil(state.binMasterTotal / pageSize) || 1));
+    const categorySelect = $('#binManagementCategory');
+    if (categorySelect) {
+      const selectedCategory = categorySelect.value;
+      const categories = Array.from(new Set([...(data.categories || []), ...bins.map((bin) => String(bin.category || '').trim()).filter(Boolean), ...(selectedCategory ? [selectedCategory] : [])]))
+        .sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
+      categorySelect.innerHTML = '<option value="">All Categories</option>' + categories.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join('');
+      categorySelect.value = selectedCategory;
+    }
+    const offset = (state.binMasterPage - 1) * pageSize;
+    $('#binMasterRows').innerHTML = bins.map((bin, index) => {
+      const id = String(bin.id || bin._id || '');
+      const selected = state.binMasterSelectedBins.has(id);
+      return `
       <tr>
-        <td><input class="bin-management-check" type="checkbox" value="${escapeHtml(bin.id || bin._id)}" data-bin="${escapeHtml(bin.binCode)}"></td>
+        <td><input class="bin-management-check" type="checkbox" value="${escapeHtml(id)}" data-bin="${escapeHtml(bin.binCode)}" ${selected ? 'checked' : ''}></td>
+        <td>${offset + index + 1}</td>
         <td>${escapeHtml(bin.binCode)}</td>
         <td>${escapeHtml(bin.dealerCode)}</td>
         <td>${escapeHtml(bin.category)}</td>
         <td><span class="bin-status ${bin.active !== false ? 'active' : 'inactive'}">${bin.active !== false ? 'Active' : 'Inactive'}</span></td>
         <td>${escapeHtml(String(Number(bin.availableQty || 0)))}</td>
-        <td><div class="row-actions"><button class="btn light small edit-bin-btn admin-only" type="button" data-id="${escapeHtml(bin.id || bin._id)}">Edit</button><button class="btn light small toggle-bin-active-btn admin-only" type="button" data-id="${escapeHtml(bin.id || bin._id)}">${bin.active !== false ? 'Deactivate' : 'Activate'}</button><button class="btn danger-soft small delete-bin-btn admin-only" type="button" data-id="${escapeHtml(bin.id || bin._id)}" data-bin="${escapeHtml(bin.binCode)}">Delete</button></div></td>
+        <td><div class="row-actions"><button class="btn light small print-bin-label-btn" type="button" data-id="${escapeHtml(id)}" data-bin="${escapeHtml(bin.binCode)}">Print Label</button><button class="btn light small edit-bin-btn admin-only" type="button" data-id="${escapeHtml(id)}">Edit</button><button class="btn light small toggle-bin-active-btn admin-only" type="button" data-id="${escapeHtml(id)}">${bin.active !== false ? 'Deactivate' : 'Activate'}</button><button class="btn danger-soft small delete-bin-btn admin-only" type="button" data-id="${escapeHtml(id)}" data-bin="${escapeHtml(bin.binCode)}">Delete</button></div></td>
       </tr>
-    `).join('') || '<tr><td colspan="7" class="muted">No BIN locations found for selected dealer</td></tr>';
-    if ($('#selectAllBins')) $('#selectAllBins').checked = false;
+    `;
+    }).join('') || '<tr><td colspan="8" class="muted">No BIN locations found for selected dealer</td></tr>';
+    const pageInfo = $('#binMasterPageInfo');
+    if (pageInfo) pageInfo.textContent = state.binMasterTotal
+      ? `Showing ${offset + 1}–${Math.min(offset + bins.length, state.binMasterTotal)} of ${state.binMasterTotal} bins`
+      : 'Showing 0 bins';
+    const pageButtons = $('#binMasterPageButtons');
+    if (pageButtons) pageButtons.textContent = `${state.binMasterPage} / ${state.binMasterTotalPages}`;
+    if ($('#binMasterPrevPageBtn')) $('#binMasterPrevPageBtn').disabled = state.binMasterPage <= 1;
+    if ($('#binMasterNextPageBtn')) $('#binMasterNextPageBtn').disabled = state.binMasterPage >= state.binMasterTotalPages;
+    if ($('#selectAllBins')) $('#selectAllBins').checked = bins.length > 0 && bins.every((bin) => state.binMasterSelectedBins.has(String(bin.id || bin._id || '')));
     if (status) {
-      status.className = bins.length ? 'form-message success' : 'form-message';
-      status.textContent = `${bins.length} BIN locations loaded for ${dealerCode}${data.removedDuplicates ? ` | Removed duplicates ${data.removedDuplicates}` : ''}`;
+      status.className = 'form-message';
+      status.textContent = `${state.binMasterTotal} BIN locations for ${dealerCode}`;
     }
     return bins;
   }
 
   function selectedBinIds() {
-    return $$('.bin-management-check:checked').map((box) => String(box.value || '').trim()).filter(Boolean);
+    return Array.from(state.binMasterSelectedBins.keys());
   }
 
   function findBinRow(id) {
@@ -10917,8 +10960,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (!confirmBinDelete(`Delete BIN ${binCode} for dealer ${dealerCode}?`)) return;
     const data = await api(`/api/bin-master/${encodeURIComponent(binId)}`, { method: 'DELETE' });
     toast(binDeleteToast(data));
+    state.binMasterSelectedBins.delete(String(binId));
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
 
   async function deleteSelectedBins() {
@@ -10927,29 +10970,20 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (!dealerCode) throw new Error('Select dealer first');
     if (!binIds.length) throw new Error('Select at least one BIN');
     if (!confirmBinDelete(`Delete ${binIds.length} selected BIN location(s) for dealer ${dealerCode}?`)) return;
-    const results = await Promise.all(binIds.map((id) => api(`/api/bin-master/${encodeURIComponent(id)}`, { method: 'DELETE' })));
-    toast(binDeleteToast({
-      deletedCount: results.reduce((count, result) => count + Number(result.deletedCount || 0), 0),
-      archivedCount: results.reduce((count, result) => count + Number(result.archivedCount || 0), 0),
-      physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
-    }, binIds.length));
+    const result = await api('/api/bin-master/delete-selected', { method: 'POST', body: { dealerCode, binIds } });
+    toast(binDeleteToast(result, binIds.length));
+    state.binMasterSelectedBins.clear();
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
 
   async function deleteAllDealerBins() {
     const dealerCode = cleanDealerCode($('#binManagementDealer')?.value || currentDealerCode());
     if (!dealerCode) throw new Error('Select dealer first');
     if (!confirmBinDelete(`Delete ALL BIN locations for dealer ${dealerCode}?`)) return;
-    const bins = state.binMasterRows.length ? state.binMasterRows : await loadBins();
-    const results = await Promise.all(bins.map((bin) => api(`/api/bin-master/${encodeURIComponent(bin.id || bin._id)}`, { method: 'DELETE' })));
-    toast(`${binDeleteToast({
-      deletedCount: results.reduce((count, result) => count + Number(result.deletedCount || 0), 0),
-      archivedCount: results.reduce((count, result) => count + Number(result.archivedCount || 0), 0),
-      physicalDeletedCount: results.reduce((count, result) => count + Number(result.physicalDeletedCount || 0), 0)
-    }, bins.length)} Dealer ${dealerCode}.`);
+    const result = await api(`/api/bin-master/dealer/${encodeURIComponent(dealerCode)}`, { method: 'DELETE' });
+    toast(`${binDeleteToast(result, state.binMasterTotal)} Dealer ${dealerCode}.`);
+    state.binMasterSelectedBins.clear();
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
 
   async function editBin(binId) {
@@ -10972,7 +11006,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     toast('Bin updated');
     if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
     await loadBins();
-    await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
   }
 
   async function setBinActive(binId, active) {
@@ -10988,7 +11021,69 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     });
     toast(`BIN ${bin.binCode} ${active ? 'activated' : 'deactivated'}`);
     await loadBins();
-    await loadBinTransferDestinationBins(bin.dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
+  }
+
+  async function selectBinsForLabels(binCodes = [], dealerCode = '') {
+    const dealer = cleanDealerCode(dealerCode || $('#binManagementDealer')?.value || currentDealerCode());
+    if (!dealer) throw new Error('Select dealer first');
+    if ($('#plainBinDealer')) $('#plainBinDealer').value = dealer;
+    await loadPlainBinOptions();
+    const available = new Set((state.plainBinLocations || []).map(bin => binOptionKey(bin.binCode || bin.binLocation)));
+    const selected = binCodes.map(cleanDealerCode).filter(code => available.has(binOptionKey(code)));
+    state.plainBinSelectedBins = new Set(selected);
+    $$('.plain-bin-option').forEach(box => { box.checked = selected.includes(cleanDealerCode(box.value)); });
+    updatePlainBinSelectedView();
+    $('#plainBinLabelMode').value = selected.length > 1 ? 'bulk' : 'single';
+    updatePlainBinLabelMode();
+    setBinWorkspaceMode('binLabelPrintTab', { binsLoaded: true });
+    schedulePlainBinPreview();
+  }
+
+  function setBinWorkspaceMode(target, options = {}) {
+    const allowedTarget = ['binTransferMainTab', 'binSequenceTab', 'binLabelPrintTab'].includes(target) ? target : 'binTransferMainTab';
+    $$('.bin-operation-tab').forEach(button => {
+      const active = button.dataset.binOperation === allowedTarget;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+    $$('.bin-workspace-panel').forEach(panel => {
+      const active = panel.id === allowedTarget;
+      panel.classList.toggle('active', active);
+      panel.hidden = !active;
+    });
+    if (allowedTarget === 'binSequenceTab') {
+      loadBins().catch(error => toast(error.message, 'error'));
+    } else if (allowedTarget === 'binLabelPrintTab' && !options.binsLoaded) {
+      const dealerCode = cleanDealerCode($('#plainBinDealer')?.value || currentDealerCode());
+      if ($('#plainBinDealer') && dealerCode) $('#plainBinDealer').value = dealerCode;
+      updatePlainBinLabelMode();
+      updatePlainBinOutputMode();
+      if (plainBinLoadedDealer !== dealerCode) {
+        loadPlainBinOptions().catch(error => toast(error.message, 'error'));
+      }
+    }
+  }
+
+  function showBinCreateMode(mode = 'single') {
+    const single = mode !== 'sequence';
+    $('#binMasterForm')?.toggleAttribute('hidden', !single);
+    $('#bulkBinForm')?.toggleAttribute('hidden', single);
+    $('#showSingleBinCreateBtn')?.classList.toggle('primary', single);
+    $('#showSingleBinCreateBtn')?.classList.toggle('light', !single);
+    $('#showSequenceBinCreateBtn')?.classList.toggle('primary', !single);
+    $('#showSequenceBinCreateBtn')?.classList.toggle('light', single);
+  }
+
+  function openBinCreateDialog() {
+    const dealerCode = cleanDealerCode($('#binManagementDealer')?.value || currentDealerCode());
+    ['#binMasterForm', '#bulkBinForm'].forEach(selector => {
+      const dealer = $(`[name="dealerCode"]`, $(selector));
+      if (dealer && dealerCode) dealer.value = dealerCode;
+    });
+    showBinCreateMode('single');
+    const dialog = $('#binCreateDialog');
+    if (dialog?.showModal) dialog.showModal();
+    else if (dialog) dialog.setAttribute('open', '');
   }
 
   async function exportBinMaster() {
@@ -11015,6 +11110,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const rightValue = binOptionValue(right);
       return collator.compare(leftValue, rightValue);
     });
+  }
+
+  function filterBinSearch(items, query) {
+    return window.DAKSH_BIN_TRANSFER_SEARCH.filterBins(items, query, binOptionValue);
   }
 
   function sourceBinOptionList(items) {
@@ -11065,12 +11164,28 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       allOption.checked = everyBinSelected;
       allOption.indeterminate = someBinsSelected && !everyBinSelected;
     }
-    const search = ($('.bin-transfer-source-search', picker)?.value || '').trim().toLocaleUpperCase();
     const sortedBins = bins.sort((left, right) => left.value.localeCompare(right.value, undefined, { numeric: true, sensitivity: 'base' }));
-    if (list) list.innerHTML = sortedBins.map((option) => {
-      const matches = !search || `${option.value} ${option.textContent}`.toLocaleUpperCase().includes(search);
-      return `<label class="bin-transfer-source-option"${matches ? '' : ' hidden'}><input type="checkbox" data-source-bin="${escapeHtml(option.value)}" ${chosen.includes('ALL') || chosen.includes(option.value) ? 'checked' : ''}> ${escapeHtml(option.textContent)}</label>`;
+    const searchInput = $('.bin-transfer-source-search', picker);
+    const search = String(searchInput?.value || '').trim();
+    const visibleBins = filterBinSearch(sortedBins, search);
+    const selectedForVisible = chosen.includes('ALL') ? bins.map((option) => option.value) : chosen;
+    const everyVisibleSelected = visibleBins.length > 0 && visibleBins.every((option) => selectedForVisible.includes(option.value));
+    const someVisibleSelected = visibleBins.some((option) => selectedForVisible.includes(option.value));
+    if (allOption) {
+      allOption.checked = everyVisibleSelected;
+      allOption.indeterminate = someVisibleSelected && !everyVisibleSelected;
+    }
+    if (list) list.innerHTML = visibleBins.map((option) => {
+      return `<label class="bin-transfer-source-option"><input type="checkbox" data-source-bin="${escapeHtml(option.value)}" ${chosen.includes('ALL') || chosen.includes(option.value) ? 'checked' : ''}> ${escapeHtml(option.textContent)}</label>`;
     }).join('');
+    const count = search
+      ? visibleBins.length
+        ? `${visibleBins.length} matching bin${visibleBins.length === 1 ? '' : 's'} found`
+        : '0 matching bins found. No matching bin found.'
+      : `${bins.length} bins`;
+    setText('binTransferSourceCount', count);
+    if (menuCount) menuCount.textContent = count;
+    if (search && !visibleBins.length && list) list.innerHTML = '<div class="bin-transfer-source-option muted">No matching bin found.</div>';
     const trigger = $('.bin-transfer-source-trigger', picker);
     const value = $('.bin-transfer-source-value', trigger);
     if (value) value.textContent = chosen.includes('ALL') || everyBinSelected ? 'All Bins Selected' : chosen.length ? `${chosen.length} Selected` : 'Select source bins';
@@ -11088,7 +11203,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function binOptionValue(item) {
-    return typeof item === 'string' ? item : item.binCode || item.binLocation || item.bin || '';
+    return typeof item === 'string' ? item : item.binCode || item.binLocation || item.bin || item.value || '';
   }
 
   function binOptionKey(value) {
@@ -11107,13 +11222,28 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       ? [...sourceBins, { binCode: explicitBin, binName: `${explicitBin} (new destination)` }]
       : sourceBins;
     state.binTransferDestinationBins = bins;
-    setText('binTransferDestinationCount', `${bins.length} bins`);
-    const placeholder = destinationBinPlaceholder(data, bins);
-    const options = optionList(bins, placeholder);
+    const search = String($('.bin-transfer-destination-search')?.value || '').trim();
+    const visibleBins = filterBinSearch(bins, search);
+    const count = search
+      ? visibleBins.length
+        ? `${visibleBins.length} matching bin${visibleBins.length === 1 ? '' : 's'} found`
+        : '0 matching bins found. No matching bin found.'
+      : `${bins.length} bins`;
+    setText('binTransferDestinationCount', count);
+    const placeholder = search && !visibleBins.length
+      ? 'No matching bin found.'
+      : destinationBinPlaceholder(data, bins);
     const allowed = new Set(bins.map((bin) => binOptionKey(binOptionValue(bin))).filter(Boolean));
     $$('.bin-transfer-to').forEach((select) => {
       const nextValue = String(preferredValue || select.value || '').trim();
-      select.innerHTML = options;
+      const visibleKeys = new Set(visibleBins.map((bin) => binOptionKey(binOptionValue(bin))));
+      const retained = nextValue && !visibleKeys.has(binOptionKey(nextValue)) && allowed.has(binOptionKey(nextValue))
+        ? `<option value="${escapeHtml(nextValue)}" selected hidden>${escapeHtml(nextValue)}</option>`
+        : '';
+      select.innerHTML = `<option value="">${escapeHtml(placeholder)}</option>${retained}${visibleBins.map((bin, index) => {
+        const value = binOptionValue(bin);
+        return `<option value="${escapeHtml(value)}">${index + 1}. ${escapeHtml(value)}</option>`;
+      }).join('')}`;
       select.value = nextValue && allowed.has(binOptionKey(nextValue)) ? nextValue : '';
       select.title = bins.length ? '' : placeholder;
     });
@@ -11137,6 +11267,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function loadBinTransferDestinationBins(dealerCode, sourceBins = [], preferredValue = '') {
+    const requestVersion = ++binTransferDestinationRequestVersion;
     if (!dealerCode) {
       state.binTransferDestinationBins = [];
       setText('binTransferDestinationCount', '0 bins');
@@ -11153,7 +11284,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     // own current bin when its destination options are rendered.
     const auditId = binTransferAuditIdForDealer(dealerCode);
     if (auditId) query.set('auditId', auditId);
+    if (sourceBins.includes('ALL')) query.set('sourceBin', 'ALL');
+    else sourceBins.forEach((bin) => query.append('sourceBins', bin));
     const data = await api(`/api/bin-transfer/destination-bins?${query.toString()}`);
+    if (requestVersion !== binTransferDestinationRequestVersion) return state.binTransferDestinationBins;
     return applyDestinationBinOptions(data, preferredValue);
   }
 
@@ -11200,20 +11334,37 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (preferred) select.value = preferred;
   }
 
+  function binTransferPartDraftKey(partNumber, binCode) {
+    return `${String(partNumber || '').trim().toUpperCase()}::${String(binCode || '').trim().toUpperCase()}`;
+  }
+
+  function captureBinTransferPartDrafts() {
+    $$('#binTransferPartsRows tr[data-part]').forEach((row) => {
+      state.binTransferPartDrafts.set(binTransferPartDraftKey(row.dataset.part, row.dataset.currentBin), {
+        checked: Boolean($('.bin-transfer-check', row)?.checked),
+        quantity: Number($('.bin-transfer-qty', row)?.value || 0),
+        destination: String($('.bin-transfer-row-to', row)?.value || ''),
+        manualDestination: $('.bin-transfer-row-to', row)?.dataset.manual === 'true'
+      });
+    });
+  }
+
   function binTransferPartRows(parts = []) {
     return parts.map((part, index) => {
       const availableQty = partAvailableQty(part);
-      const defaultDestination = selectedMainDestinationBin();
+      const draft = state.binTransferPartDrafts.get(binTransferPartDraftKey(part.partNumber, part.currentBin));
+      const defaultDestination = draft?.destination || selectedMainDestinationBin();
+      const quantity = draft?.quantity > 0 ? Math.min(draft.quantity, availableQty) : availableQty || 1;
       return `
         <tr data-index="${index}" data-part="${escapeHtml(part.partNumber)}" data-current-bin="${escapeHtml(part.currentBin)}">
-          <td><input class="bin-transfer-check" type="checkbox" value="${index}"></td>
+          <td><input class="bin-transfer-check" type="checkbox" value="${index}" ${draft?.checked ? 'checked' : ''}></td>
           <td>${partLink(part.partNumber)}</td>
           <td>${escapeHtml(part.partDescription)}</td>
           <td>${escapeHtml(part.productCategory || part.category)}</td>
           <td>${escapeHtml(part.currentBin)}</td>
           <td><select class="bin-transfer-row-to select-control" data-preferred-value="${escapeHtml(defaultDestination)}"><option value="">Select Transfer To Bin</option></select></td>
           <td>${escapeHtml(availableQty)}</td>
-          <td><input class="bin-transfer-qty input-control" type="number" min="1" max="${escapeHtml(availableQty)}" value="${escapeHtml(availableQty || 1)}" data-part="${escapeHtml(part.partNumber)}"></td>
+          <td><input class="bin-transfer-qty input-control" type="number" min="1" max="${escapeHtml(availableQty)}" value="${escapeHtml(quantity)}" data-part="${escapeHtml(part.partNumber)}"></td>
           <td>${escapeHtml(part.dealerCode)}</td>
           <td><span class="muted">Ready</span></td>
         </tr>
@@ -11260,12 +11411,24 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function renderBinTransferParts(parts = [], message = 'No scanned parts found for selected dealer and source bin.') {
+    captureBinTransferPartDrafts();
     state.binTransferParts = parts;
     if (!parts.length && message) state.binTransferLoadedParts = state.binTransferLoadedParts || [];
     setText('binTransferPartsCount', `${parts.length} parts`);
     const rows = binTransferPartRows(parts);
     const tableBody = $('#binTransferPartsRows');
-    if (tableBody) tableBody.innerHTML = rows || `<tr><td colspan="10" class="muted">${escapeHtml(message)}</td></tr>`;
+    if (tableBody) {
+      tableBody.innerHTML = rows || `<tr><td colspan="10" class="muted">${escapeHtml(message)}</td></tr>`;
+      $$('.bin-transfer-row-to', tableBody).forEach((select) => {
+        const row = select.closest('tr');
+        const draft = state.binTransferPartDrafts.get(binTransferPartDraftKey(row?.dataset.part, row?.dataset.currentBin));
+        if (draft?.manualDestination && draft.destination) {
+          select.dataset.manual = 'true';
+          prepareBinTransferDestinationSelect(select, draft.destination);
+          select.value = draft.destination;
+        }
+      });
+    }
     const selectAll = $('#binTransferSelectAll');
     if (selectAll) selectAll.checked = false;
     const messageNode = $('#binTransferMessage');
@@ -11309,8 +11472,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   let binTransferStockRefreshTimer = null;
   let binTransferBinsPending = null;
   let binTransferBinsRequestVersion = 0;
+  let binTransferDestinationRequestVersion = 0;
+  let binTransferPartsRequestVersion = 0;
   let binTransferResolvedAudit = { dealerCode: '', auditId: '' };
-  let binTransferPartsRequested = false;
   function binTransferAuditIdForDealer(dealerCode) {
     const normalizedDealer = cleanDealerCode(dealerCode || '');
     if (state.activeAudit && cleanDealerCode(state.activeAudit.dealerCode) === normalizedDealer) {
@@ -11323,18 +11487,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     clearTimeout(binTransferStockRefreshTimer);
     binTransferStockRefreshTimer = setTimeout(async () => {
       const form = activeBinTransferForm();
-      const { dealerCode, fromBin, fromBins } = binTransferCriteria(form);
+      const { dealerCode } = binTransferCriteria(form);
       if (!dealerCode) return;
-      const shouldReloadParts = binTransferPartsRequested;
       try {
         await loadBinTransferBins(dealerCode);
-        const sourceSelect = $$('.bin-transfer-from')[0];
-        if (sourceSelect) setSourceBins(sourceSelect, fromBin === 'ALL' ? ['ALL'] : fromBins);
-        // Realtime events can arrive immediately when the view opens. Loading
-        // every part across all selected bins here turns a passive bin refresh
-        // into an expensive full-ledger request before the operator asks to
-        // show stock. Refresh parts only after they have explicitly loaded.
-        if (shouldReloadParts) await loadBinTransferParts(form);
       } catch (error) {
         console.warn('BIN_TRANSFER_STOCK_REFRESH_FAILED', error);
       }
@@ -11347,6 +11503,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const scopeKey = `${normalizedDealer}::${normalizedAudit}`;
     if (binTransferBinsPending?.scopeKey === scopeKey) return binTransferBinsPending.promise;
     const requestVersion = ++binTransferBinsRequestVersion;
+    binTransferDestinationRequestVersion += 1;
+    binTransferPartsRequestVersion += 1;
     const promise = loadBinTransferBinsRequest(normalizedDealer, normalizedAudit, requestVersion).finally(() => {
       if (binTransferBinsPending?.promise === promise) binTransferBinsPending = null;
     });
@@ -11355,6 +11513,21 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function loadBinTransferBinsRequest(dealerCode, auditId, requestVersion) {
+    captureBinTransferPartDrafts();
+    const previousCriteria = binTransferCriteria();
+    const preserveSelection = previousCriteria.dealerCode === dealerCode
+      && binTransferResolvedAudit.dealerCode === dealerCode;
+    const previousSourceBins = preserveSelection
+      ? (previousCriteria.allSourceBins ? ['ALL'] : previousCriteria.fromBins)
+      : [];
+    const previousDestination = preserveSelection ? previousCriteria.toBin : '';
+    if (!preserveSelection) {
+      state.binTransferPartDrafts.clear();
+      const sourceSearch = $('.bin-transfer-source-search');
+      const destinationSearch = $('.bin-transfer-destination-search');
+      if (sourceSearch) sourceSearch.value = '';
+      if (destinationSearch) destinationSearch.value = '';
+    }
     state.binTransferLoadedParts = [];
     state.binTransferExplicitDestinationBin = '';
     if (!dealerCode) {
@@ -11400,12 +11573,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const destinationBins = Array.isArray(data?.destinationBins) ? data.destinationBins : [];
     const fromOptions = sourceBinOptionList(bins);
     const firstSource = binOptionValue(bins[0]);
+    const availableSourceKeys = new Set(bins.map((bin) => binOptionKey(binOptionValue(bin))));
+    const retainedSourceBins = previousSourceBins.includes('ALL')
+      ? ['ALL']
+      : previousSourceBins.filter((bin) => availableSourceKeys.has(binOptionKey(bin)));
+    const selectedSourceBins = retainedSourceBins.length ? retainedSourceBins : (firstSource ? [firstSource] : []);
     $$('.bin-transfer-from').forEach((select) => {
       select.innerHTML = fromOptions.replace('<option value="ALL">All</option>', '<option value="ALL">All bins</option>');
-      setSourceBins(select, firstSource ? [firstSource] : []);
+      setSourceBins(select, selectedSourceBins);
     });
-    applyDestinationBinOptions({ bins: destinationBins.filter((bin) => binOptionKey(binOptionValue(bin)) !== binOptionKey(firstSource)) }, '');
-    renderBinTransferParts([], firstSource ? 'Click Show Parts to load stock from the selected source bin.' : 'No active source bins have stock for this dealer.');
+    applyDestinationBinOptions({ bins: destinationBins.filter((bin) => !selectedSourceBins.includes('ALL')
+      && !selectedSourceBins.some((source) => binOptionKey(binOptionValue(bin)) === binOptionKey(source))) }, previousDestination);
+    if (selectedSourceBins.length) {
+      await loadBinTransferParts(activeBinTransferForm());
+    } else {
+      renderBinTransferParts([], 'No active source bins have stock for this dealer.');
+    }
   }
 
   function filterRenderedBinTransferParts() {
@@ -11418,22 +11601,25 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function loadBinTransferParts(form = activeBinTransferForm()) {
+    const requestVersion = ++binTransferPartsRequestVersion;
     const { dealerCode, auditId, fromBin, fromBins, allSourceBins } = binTransferCriteria(form);
     const partNumber = String($('[name="partNumber"]', form)?.value || '').trim();
     if (!dealerCode || !fromBins.length) {
       renderBinTransferParts([], 'Select one or more Source Bins to view available parts.');
       return;
     }
-    binTransferPartsRequested = true;
+    captureBinTransferPartDrafts();
     $('#binTransferPartsRows').innerHTML = '<tr><td colspan="10" class="muted">Loading parts...</td></tr>';
     setText('binTransferPartsCount', 'Loading...');
-    await loadBinTransferDestinationBins(dealerCode, fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
+    await loadBinTransferDestinationBins(dealerCode, allSourceBins ? ['ALL'] : fromBins, selectedMainDestinationBin()).catch((error) => console.warn('DESTINATION_BINS_LOAD_FAILED', error));
+    if (requestVersion !== binTransferPartsRequestVersion) return;
     const query = new URLSearchParams({ dealerCode });
     if (auditId) query.set('auditId', auditId);
     if (allSourceBins) query.set('sourceBin', 'ALL');
     else fromBins.forEach((bin) => query.append('sourceBins', bin));
     if (partNumber) query.set('partNumber', partNumber);
     const data = await api(`/api/bin-transfer/parts?${query.toString()}`);
+    if (requestVersion !== binTransferPartsRequestVersion) return;
     const responseParts = normalizeBinTransferPartsResponse(data);
     state.binTransferLoadedParts = responseParts;
     filterRenderedBinTransferParts();
@@ -11555,6 +11741,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           }))
         }
       });
+      selectedParts.forEach((part) => state.binTransferPartDrafts.delete(binTransferPartDraftKey(part.partNumber, part.currentBin)));
+      captureBinTransferPartDrafts();
       await refreshAfterBinTransfer();
       state.binTransferExplicitDestinationBin = '';
       window.DAKSH_NAV?.markSaved?.($('#binTransferForm'));
@@ -11751,15 +11939,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }
     renderBinLabelBins([]);
     clearBinLabelSelection('Loading bins...');
-    // Use the same live-stock source as Bin Transfer. Bin Master may contain
-    // empty historical locations that are not printable stock bins.
+    // Pull the centralized active Bin Master so new empty bins are immediately
+    // printable while archived/inactive bins remain excluded.
     const [data, saved] = await Promise.all([
-      api(`/api/bin-transfer/bins?dealerCode=${encodeURIComponent(dealerCode)}`),
+      api(`/api/qr/bins?dealerCode=${encodeURIComponent(dealerCode)}`),
       api(`/api/bin-transfer/labels/preferences?dealerCode=${encodeURIComponent(dealerCode)}`)
     ]);
     if (loadVersion !== binLabelLoadVersion || cleanDealerCode($('#binLabelDealer')?.value) !== dealerCode) return [];
     const preferences = binLabelAutosave.peek(dealerCode) || saved.preferences;
-    const bins = data.allBins || data.toBins || data.bins || [];
+    const bins = data.bins || [];
     renderBinLabelBins(bins);
     clearBinLabelSelection(bins.length
       ? 'Select bin(s), then print bin labels directly or click Show Parts to select part labels.'
@@ -14050,15 +14238,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     renderPlainBinShowList(bins);
   }
 
+  let plainBinLoadedDealer = '';
   async function loadPlainBinOptions() {
     const dealerCode = cleanDealerCode($('#plainBinDealer')?.value || '');
     if (!dealerCode) {
+      plainBinLoadedDealer = '';
       state.plainBinSelectedBins = new Set();
       renderPlainBinOptions([]);
       if ($('#plainBinShowPanel')) $('#plainBinShowPanel').hidden = true;
       return [];
     }
     const data = await api(`/api/qr/bins?dealerCode=${encodeURIComponent(dealerCode)}`);
+    plainBinLoadedDealer = dealerCode;
     renderPlainBinOptions(data.bins || []);
     toast(`Loaded ${(data.bins || []).length} bin location(s)`);
     return data.bins || [];
@@ -15211,8 +15402,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       'function:scan-barcode': ['#barcodeScanStep'],
       'function:scan-history': ['.scan-history-table'],
       'function:bin-transfer-history': ['[data-bin-transfer-tab="binTransferHistoryTab"]', '#binTransferHistoryTab'],
-      'function:bin-label-print': ['[data-bin-transfer-tab="binLabelPrintTab"]', '#binLabelPrintTab'],
-      'function:bin-master-sequence': ['[data-bin-transfer-tab="binSequenceTab"]', '#binSequenceTab'],
+      'function:bin-label-print': ['[data-bin-operation="binLabelPrintTab"]', '#binLabelPrintTab'],
+      'function:bin-master-sequence': ['[data-bin-operation="binSequenceTab"]', '#binSequenceTab'],
       'function:part-master-import': ['#uploadMissingCatalogueBtn'],
       'function:part-master-price': ['#updateCataloguePricesBtn'],
       'function:quotation-create': ['[data-quotation-tab="quoteCreate"]', '#quoteCreate'],
@@ -15502,19 +15693,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           panel.classList.toggle('active', active);
           panel.hidden = !active;
         });
-        if (target === 'binSequenceTab') {
-          loadBins().catch((error) => toast(error.message, 'error'));
-        } else if (target === 'binLabelPrintTab') {
-          const dealerCode = cleanDealerCode($('#plainBinDealer')?.value || currentDealerCode());
-          if ($('#plainBinDealer') && dealerCode) $('#plainBinDealer').value = dealerCode;
-          updatePlainBinLabelMode();
-          updatePlainBinOutputMode();
-          loadPlainBinOptions().catch((error) => toast(error.message, 'error'));
-        } else if (target === 'binTransferHistoryTab') {
+        if (target === 'binTransferHistoryTab') {
           loadBinTransferHistory().catch((error) => toast(error.message, 'error'));
         } else {
+          setBinWorkspaceMode(state.binWorkspaceMode || 'binTransferMainTab');
           renderBinTransferParts(state.binTransferParts, state.binTransferParts.length ? '' : 'Click Show Parts to load available scanned parts.');
         }
+      });
+    });
+    $$('.bin-operation-tab').forEach(button => {
+      button.addEventListener('click', () => {
+        state.binWorkspaceMode = button.dataset.binOperation;
+        setBinWorkspaceMode(state.binWorkspaceMode);
       });
     });
   }
@@ -15846,21 +16036,55 @@ if (expectedBin && expectedDealer &&
       updateScanTypeFields($('#barcodeBinLocation').closest('form'));
     });
     $('#binManagementDealer')?.addEventListener('change', () => {
-      $('#binMasterRows').innerHTML = '<tr><td colspan="7" class="muted">Loading BIN locations...</td></tr>';
+      state.binMasterSelectedBins.clear();
+      state.binMasterPage = 1;
+      $('#binMasterRows').innerHTML = '<tr><td colspan="8" class="muted">Loading BIN locations...</td></tr>';
       loadBins().catch((error) => toast(error.message, 'error'));
     });
     $('#binManagementSearch')?.addEventListener('input', () => {
       clearTimeout($('#binManagementSearch').searchTimer);
-      $('#binManagementSearch').searchTimer = setTimeout(() => loadBins().catch((error) => toast(error.message, 'error')), 250);
+      $('#binManagementSearch').searchTimer = setTimeout(() => { state.binMasterPage = 1; loadBins().catch((error) => toast(error.message, 'error')); }, 250);
     });
+    $('#binManagementCategory')?.addEventListener('change', () => { state.binMasterPage = 1; loadBins().catch(error => toast(error.message, 'error')); });
+    $('#binManagementFilterStatus')?.addEventListener('change', () => { state.binMasterPage = 1; loadBins().catch(error => toast(error.message, 'error')); });
+    $('#binMasterPageSize')?.addEventListener('change', () => { state.binMasterPage = 1; loadBins().catch(error => toast(error.message, 'error')); });
+    $('#binMasterPrevPageBtn')?.addEventListener('click', () => loadBins({ page: state.binMasterPage - 1 }).catch(error => toast(error.message, 'error')));
+    $('#binMasterNextPageBtn')?.addEventListener('click', () => loadBins({ page: state.binMasterPage + 1 }).catch(error => toast(error.message, 'error')));
     $('#refreshBinManagementBtn')?.addEventListener('click', () => loadBins().catch((error) => toast(error.message, 'error')));
+    $('#openBinCreateDialogBtn')?.addEventListener('click', openBinCreateDialog);
+    $('#closeBinCreateDialogBtn')?.addEventListener('click', () => $('#binCreateDialog')?.close?.());
+    $('#binCreateDialog')?.addEventListener('click', event => { if (event.target === $('#binCreateDialog')) $('#binCreateDialog').close?.(); });
+    $('#showSingleBinCreateBtn')?.addEventListener('click', () => showBinCreateMode('single'));
+    $('#showSequenceBinCreateBtn')?.addEventListener('click', () => showBinCreateMode('sequence'));
     $('#exportBinMasterBtn')?.addEventListener('click', () => exportBinMaster().catch((error) => toast(error.message, 'error')));
     $('#deleteSelectedBinsBtn')?.addEventListener('click', () => deleteSelectedBins().catch((error) => toast(error.message, 'error')));
     $('#deleteAllDealerBinsBtn')?.addEventListener('click', () => deleteAllDealerBins().catch((error) => toast(error.message, 'error')));
+    $('#printSelectedBinsBtn')?.addEventListener('click', () => {
+      const codes = Array.from(state.binMasterSelectedBins.values());
+      if (!codes.length) { toast('Select at least one bin to print labels.', 'error'); return; }
+      selectBinsForLabels(codes).catch(error => toast(error.message, 'error'));
+    });
     $('#selectAllBins')?.addEventListener('change', (event) => {
-      $$('.bin-management-check').forEach((box) => { box.checked = event.target.checked; });
+      $$('.bin-management-check').forEach((box) => {
+        box.checked = event.target.checked;
+        if (event.target.checked) state.binMasterSelectedBins.set(String(box.value), String(box.dataset.bin || ''));
+        else state.binMasterSelectedBins.delete(String(box.value));
+      });
+    });
+    $('#binMasterRows')?.addEventListener('change', event => {
+      const box = event.target.closest('.bin-management-check');
+      if (!box) return;
+      if (box.checked) state.binMasterSelectedBins.set(String(box.value), String(box.dataset.bin || ''));
+      else state.binMasterSelectedBins.delete(String(box.value));
+      const boxes = $$('.bin-management-check');
+      if ($('#selectAllBins')) $('#selectAllBins').checked = boxes.length > 0 && boxes.every(item => item.checked);
     });
     $('#binMasterRows')?.addEventListener('click', (event) => {
+      const printButton = event.target.closest('.print-bin-label-btn');
+      if (printButton) {
+        selectBinsForLabels([printButton.dataset.bin]).catch(error => toast(error.message, 'error'));
+        return;
+      }
       const editButton = event.target.closest('.edit-bin-btn');
       if (editButton) {
         editBin(editButton.dataset.id).catch((error) => toast(error.message, 'error'));
@@ -15881,7 +16105,10 @@ if (expectedBin && expectedDealer &&
     $('#downloadLabelExcelBtn')?.addEventListener('click', () => downloadLabels('excel').catch((error) => toast(error.message, 'error')));
     $('#downloadLabelPngZipBtn')?.addEventListener('click', () => downloadLabels('zip').catch((error) => toast(error.message, 'error')));
     $('#openBinLabelPrintBtn')?.addEventListener('click', () => {
-      $('[data-bin-transfer-tab="binLabelPrintTab"]')?.click();
+      const workspace = $('[data-bin-transfer-tab="binWorkspaceTab"]');
+      if (workspace && !workspace.classList.contains('active')) workspace.click();
+      state.binWorkspaceMode = 'binLabelPrintTab';
+      setBinWorkspaceMode('binLabelPrintTab');
     });
     const saveLabelEdit = queueBinLabelPreferences;
     $('#binLabelForm')?.addEventListener('input', event => { if (event.target.id !== 'binLabelDealer') saveLabelEdit(); });
@@ -16463,14 +16690,6 @@ if (expectedBin && expectedDealer &&
             .catch((error) => toast(error.message, 'error'));
           return;
         }
-        if (select.id === 'binManagementDealer' || select.closest('#binSequenceTab')) {
-          const dealerCode = cleanDealerCode(select.value || '');
-          if ($('#binManagementDealer') && select.id !== 'binManagementDealer') $('#binManagementDealer').value = dealerCode;
-          $('#binMasterRows').innerHTML = '<tr><td colspan="7" class="muted">Loading BIN locations...</td></tr>';
-          loadBins()
-            .then(() => loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || ''))
-            .catch((error) => toast(error.message, 'error'));
-        }
         if (select.closest('#scan')) {
           const dealerCode = cleanDealerCode(select.value || '');
           syncScanDealerScope(dealerCode, select);
@@ -16497,15 +16716,26 @@ if (expectedBin && expectedDealer &&
       if (menu) { menu.hidden = !menu.hidden; button.setAttribute('aria-expanded', String(!menu.hidden)); }
     }));
     $$('.bin-transfer-source-picker').forEach((picker) => {
-      $('.bin-transfer-source-search', picker)?.addEventListener('input', () => {
-        const select = $('.bin-transfer-from', picker);
-        if (select) syncSourceBinPicker(select);
-      });
       picker.addEventListener('change', (event) => {
         const select = $('.bin-transfer-from', picker);
         if (!select) return;
         if (event.target.classList.contains('bin-transfer-source-all')) {
-          setSourceBins(select, event.target.checked ? ['ALL'] : []);
+          const search = String($('.bin-transfer-source-search', picker)?.value || '').trim();
+          if (!search) {
+            setSourceBins(select, event.target.checked ? ['ALL'] : []);
+          } else {
+            const matchingValues = filterBinSearch(
+              Array.from(select.options).filter((option) => option.value && option.value !== 'ALL'),
+              search
+            ).map((option) => option.value);
+            const selected = Array.from(select.selectedOptions).map((option) => option.value);
+            const current = selected.includes('ALL')
+              ? Array.from(select.options).map((option) => option.value).filter((value) => value && value !== 'ALL')
+              : selected;
+            const next = new Set(current);
+            matchingValues.forEach((bin) => event.target.checked ? next.add(bin) : next.delete(bin));
+            setSourceBins(select, Array.from(next));
+          }
         } else if (event.target.dataset.sourceBin) {
           const selected = Array.from(select.selectedOptions).map((option) => option.value);
           const current = selected.includes('ALL') ? Array.from(select.options).map((option) => option.value).filter((value) => value !== 'ALL') : selected;
@@ -16514,11 +16744,7 @@ if (expectedBin && expectedDealer &&
           else next.delete(event.target.dataset.sourceBin);
           setSourceBins(select, Array.from(next));
         }
-        const { dealerCode, fromBins, toBin } = binTransferCriteria(activeBinTransferForm());
-        const destinationLoad = loadBinTransferDestinationBins(dealerCode, fromBins, toBin);
-        destinationLoad
-          .then(() => loadBinTransferParts(activeBinTransferForm()))
-          .catch((error) => toast(error.message, 'error'));
+        loadBinTransferParts(activeBinTransferForm()).catch((error) => toast(error.message, 'error'));
       });
     });
     document.addEventListener('pointerdown', (event) => {
@@ -16600,10 +16826,26 @@ if (expectedBin && expectedDealer &&
     $('#binTransferShowPartsBtn')?.addEventListener('click', () => {
       loadBinTransferParts($('#binTransferForm')).catch((error) => toast(error.message, 'error'));
     });
+    $('#binTransferForm')?.addEventListener('submit', (event) => event.preventDefault());
     let sourceBinSearchTimer = null;
     $('#binTransferPartSearch')?.addEventListener('input', () => {
       clearTimeout(sourceBinSearchTimer);
-      sourceBinSearchTimer = setTimeout(() => loadBinTransferParts($('#binTransferForm')).catch((error) => toast(error.message, 'error')), 220);
+      sourceBinSearchTimer = setTimeout(() => loadBinTransferParts($('#binTransferForm')).catch((error) => toast(error.message, 'error')), 200);
+    });
+    let sourceBinFilterTimer = null;
+    $('.bin-transfer-source-search')?.addEventListener('input', () => {
+      clearTimeout(sourceBinFilterTimer);
+      sourceBinFilterTimer = setTimeout(() => {
+        const select = $('.bin-transfer-from');
+        if (select) syncSourceBinPicker(select);
+      }, 200);
+    });
+    let destinationBinFilterTimer = null;
+    $('.bin-transfer-destination-search')?.addEventListener('input', () => {
+      clearTimeout(destinationBinFilterTimer);
+      destinationBinFilterTimer = setTimeout(() => {
+        applyDestinationBinOptions({ bins: state.binTransferDestinationBins || [] }, selectedMainDestinationBin());
+      }, 200);
     });
     $('#binTransferShowHistoryBtn')?.addEventListener('click', () => loadBinTransferHistory().catch((error) => toast(error.message, 'error')));
     $('#binTransferExportHistoryBtn')?.addEventListener('click', () => {
@@ -17614,32 +17856,55 @@ if (expectedBin && expectedDealer &&
       const button = event.target.closest('[data-page]');
       if (button) { state.dealerMasterPage = Number(button.dataset.page) || 1; renderDealerMaster(); }
     });
-    $('#binMasterForm').addEventListener('submit', async (event) => {
+    $('#binMasterForm')?.addEventListener('submit', async (event) => {
       event.preventDefault();
       const dealerCode = cleanDealerCode($('[name="dealerCode"]', event.currentTarget)?.value || '');
-      const saved = await api('/api/bin-master/create', { method: 'POST', body: formObject(event.currentTarget) });
-      toast('Bin saved');
-      event.currentTarget.reset();
-      $('[name="dealerCode"]', event.currentTarget).value = dealerCode;
-      if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
-      await loadBins();
-      await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
-      await refreshBinLabelBinsAndSelect(dealerCode, [saved.bin?.binCode || '']);
+      try {
+        const saved = await api('/api/bin-master/create', { method: 'POST', body: formObject(event.currentTarget) });
+        toast('Bin created');
+        event.currentTarget.reset();
+        $('[name="dealerCode"]', event.currentTarget).value = dealerCode;
+        if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
+        $('#binManagementSearch').value = '';
+        $('#binManagementCategory').value = '';
+        $('#binManagementFilterStatus').value = '';
+        state.binMasterPage = 1;
+        $('#binCreateDialog')?.close?.();
+        await loadBins();
+        if ($('#plainBinDealer')) $('#plainBinDealer').value = dealerCode;
+        await loadPlainBinOptions();
+        if (saved.bin?.binCode) {
+          state.plainBinSelectedBins = new Set([cleanDealerCode(saved.bin.binCode)]);
+          $$('.plain-bin-option').forEach(box => { box.checked = state.plainBinSelectedBins.has(cleanDealerCode(box.value)); });
+          updatePlainBinSelectedView();
+        }
+      } catch (error) { toast(error.message, 'error'); }
     });
-    $('#bulkBinForm').addEventListener('submit', async (event) => {
+    $('#bulkBinForm')?.addEventListener('submit', async (event) => {
       event.preventDefault();
       const dealerCode = cleanDealerCode($('[name="dealerCode"]', event.currentTarget)?.value || '');
-      const data = await api('/api/bin-master/bulk-create', { method: 'POST', body: formObject(event.currentTarget) });
-      $('#bulkBinStats').textContent = `Created ${data.createdCount} | Skipped duplicates ${data.skippedDuplicateCount || data.duplicateCount || 0}`;
-      if (data.bins && data.bins.length) {
-        $('#plainBinLabelMode').value = 'bulk';
-        $('#plainBulkBinLocations').value = data.bins.map((bin) => bin.binCode).join('\n');
-      }
-      toast('Bulk bin sequence created');
-      if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
-      await loadBins();
-      await loadBinTransferDestinationBins(dealerCode, $('.bin-transfer-from')?.value || '').catch(() => null);
-      await refreshBinLabelBinsAndSelect(dealerCode, (data.bins || []).map((bin) => bin.binCode));
+      try {
+        const data = await api('/api/bin-master/bulk-create', { method: 'POST', body: formObject(event.currentTarget) });
+        $('#bulkBinStats').textContent = `Created ${data.createdCount} | Skipped duplicates ${data.skippedDuplicateCount || data.duplicateCount || 0}`;
+        if ($('#binManagementDealer')) $('#binManagementDealer').value = dealerCode;
+        $('#binManagementSearch').value = '';
+        $('#binManagementCategory').value = '';
+        $('#binManagementFilterStatus').value = '';
+        state.binMasterPage = 1;
+        $('#binCreateDialog')?.close?.();
+        await loadBins();
+        if ($('#plainBinDealer')) $('#plainBinDealer').value = dealerCode;
+        await loadPlainBinOptions();
+        const createdCodes = (data.bins || []).map(bin => cleanDealerCode(bin.binCode));
+        if (createdCodes.length) {
+          state.plainBinSelectedBins = new Set(createdCodes);
+          $$('.plain-bin-option').forEach(box => { box.checked = state.plainBinSelectedBins.has(cleanDealerCode(box.value)); });
+          $('#plainBinLabelMode').value = 'bulk';
+          $('#plainBulkBinLocations').value = createdCodes.join('\n');
+          updatePlainBinSelectedView();
+        }
+        toast(`Created ${data.createdCount} bins; skipped ${data.skippedDuplicateCount || 0} duplicates.`);
+      } catch (error) { toast(error.message, 'error'); }
     });
 
     $('#plainLoadBinsBtn')?.addEventListener('click', () => loadPlainBinOptions().catch((error) => toast(error.message, 'error')));

@@ -12975,3 +12975,65 @@ tbody tr:hover td {
 .user-management-pagination #userPageButtons { min-width:52px; text-align:center; font-weight:700; }
 @media (max-width:1100px) { .user-session-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } .user-session-filters { grid-template-columns:repeat(3,minmax(0,1fr)); } .user-session-filters .user-filter-search { grid-column:span 2; } }
 @media (max-width:650px) { .user-session-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } .user-session-filters { grid-template-columns:repeat(2,minmax(0,1fr)); } .user-session-filters .user-filter-search { grid-column:span 2; } .user-session-filters .user-bulk-logout { grid-column:span 2; } .user-session-heading { align-items:flex-start; } }
+/* Unified Bin Transfer, Bin Master and label workspace */
+#binTransfer > .bin-workspace-tabs { display:flex !important; gap:8px; margin-bottom:10px; }
+#binTransfer > .bin-workspace-tabs .bin-transfer-tab { min-height:36px; padding:7px 16px !important; }
+#binWorkspaceTab { display:grid; gap:9px; }
+.bin-workspace-heading { padding:0 4px; }
+.bin-workspace-heading h2 { margin:0; color:#13243e; font-size:21px; }
+.bin-workspace-heading p { margin:2px 0 0; color:#64748b; font-size:12px; }
+.bin-operation-switcher { display:flex; gap:7px; padding:7px; border:1px solid #dce5f1; border-radius:10px; background:#fff; }
+.bin-operation-tab { min-height:34px; padding:7px 15px; border:1px solid #d7e0ed; border-radius:7px; background:#fff; color:#20334f; font-size:12px; font-weight:750; cursor:pointer; }
+.bin-operation-tab.active { border-color:#2563eb; background:#eaf2ff; color:#0646bc; box-shadow:0 1px 3px #1d4ed822; }
+.bin-workspace-panel[hidden] { display:none !important; }
+#binWorkspaceTab .card { margin:0; padding:12px; }
+#binTransferMainTab .card-head { gap:8px; }
+#binTransferMainTab .card-head h2 { font-size:16px; }
+#binTransferMainTab .card-head .actions { gap:6px; }
+#binTransferMainTab .card-head .btn { min-height:30px; padding:5px 9px; font-size:11px; }
+#binTransferMainTab .filter-grid { gap:8px; }
+#binTransferMainTab .transfer-parts-wrap { max-height:38vh; }
+#binLabelPrintTab .print-labels-workspace { grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr); gap:10px; }
+#binLabelPrintTab .print-label-fields { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px; }
+#binLabelPrintTab .print-label-fields > label { gap:4px; font-size:11px; }
+#binLabelPrintTab .print-label-fields select,#binLabelPrintTab .print-label-fields input,#binLabelPrintTab .plain-bin-multi-button { min-height:34px; height:34px; }
+#binLabelPrintTab .print-labels-form-card .card-head h2,#binLabelPrintTab .print-label-preview-card .card-head h2 { font-size:16px; }
+#binLabelPrintTab .print-label-advanced summary { padding:7px 10px; font-size:12px; }
+#binLabelPrintTab .print-label-actions { gap:6px; margin-top:8px; }
+#binLabelPrintTab .print-label-actions .btn { min-height:32px; padding:5px 9px; font-size:11px; }
+#binLabelPrintTab .plain-bin-preview { min-height:230px; max-height:340px; }
+#binSequenceTab .card-head { gap:8px; }
+#binSequenceTab .card-head h2 { font-size:16px; }
+#binSequenceTab .card-head .actions { gap:6px; }
+#binSequenceTab .card-head .btn { min-height:31px; padding:5px 9px; font-size:11px; }
+#binSequenceTab .grid-form.compact { grid-template-columns:minmax(180px,1.1fr) minmax(180px,1.5fr) minmax(140px,1fr) minmax(130px,.8fr); gap:8px; margin:8px 0; }
+#binSequenceTab .grid-form.compact label { gap:4px; font-size:11px; }
+#binSequenceTab .grid-form.compact input,#binSequenceTab .grid-form.compact select { min-height:34px; height:34px; }
+.bin-management-wrap { max-height:46vh; overflow:auto; border-radius:7px; }
+.bin-management-table { min-width:1080px; table-layout:auto; }
+.bin-management-table thead th { position:sticky; top:0; z-index:4; background:#eaf1fc; color:#20324d; font-size:11px; }
+.bin-management-table th,.bin-management-table td { height:35px; padding:5px 8px; font-size:11px; }
+.bin-management-table td:nth-child(2) { width:48px; font-weight:700; text-align:center; }
+.bin-management-table td:nth-child(3) { min-width:135px; font-weight:800; }
+.bin-management-table td:nth-child(8) { overflow:visible; }
+.bin-management-table .row-actions { display:flex; flex-wrap:nowrap; justify-content:center; gap:4px; }
+.bin-management-table .btn.small { min-height:27px; padding:4px 7px; font-size:10px; }
+.bin-management-pagination { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 3px 0; color:#53657e; font-size:11px; }
+.bin-management-pagination > div { display:flex; align-items:center; gap:6px; }
+.bin-management-pagination label { display:flex; align-items:center; gap:4px; }
+.bin-management-pagination select { height:29px; min-height:29px; }
+.bin-management-pagination .btn { min-height:29px; padding:4px 9px; }
+.bin-create-dialog { width:min(680px,94vw); max-width:none; padding:0; border:0; border-radius:12px; box-shadow:0 20px 60px #0f172a4a; }
+.bin-create-dialog::backdrop { background:#0f172a66; backdrop-filter:blur(2px); }
+.bin-create-dialog-card { padding:16px; }
+.bin-create-dialog-card > header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.bin-create-dialog-card h2 { margin:0; font-size:18px; }
+.bin-create-dialog-card p { margin:3px 0; color:#64748b; font-size:12px; }
+.bin-create-choice { display:flex; gap:7px; padding:10px 0; }
+.bin-create-form { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.bin-create-form[hidden] { display:none !important; }
+.bin-create-form .form-action { align-self:end; min-height:36px; }
+#binTransferHistoryTab .table-wrap { max-height:68vh; overflow:auto; }
+#binTransferHistoryTab thead th { position:sticky; top:0; z-index:2; background:#eaf1fc; }
+@media (max-width:900px) { #binLabelPrintTab .print-labels-workspace { grid-template-columns:1fr; } #binLabelPrintTab .plain-bin-preview { min-height:200px; } }
+@media (max-width:650px) { .bin-operation-switcher { display:grid; grid-template-columns:1fr; } #binSequenceTab .grid-form.compact { grid-template-columns:1fr 1fr; } .bin-management-pagination { align-items:flex-start; flex-direction:column; } .bin-create-form { grid-template-columns:1fr; } #binLabelPrintTab .print-label-fields { grid-template-columns:1fr; } }

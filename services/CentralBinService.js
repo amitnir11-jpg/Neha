@@ -1,13 +1,15 @@
 const Bin = require('../models/Bin');
 const ScanAuditLog = require('../models/ScanAuditLog');
-const { withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
+const { Prisma, getPrismaClient, withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
 const { invalidateCache } = require('../utils/safeCache');
 const events = new (require('events').EventEmitter)();
+const categoryCache = new Map();
 const normalize = value => String(value ?? '').trim().toUpperCase();
 const STOCK_MESSAGE = 'Cannot delete this bin location. Inventory is currently available in this bin. Please transfer or remove all stock from this bin before deleting it.';
 function fail(message, code = 'BIN_IN_USE', status = 409) { return Object.assign(new Error(message), { status, code }); }
 function valid(code) { return code && code.length <= 100 && !/[\r\n\t]/.test(code) && !['NULL','UNDEFINED','N/A','-'].includes(code); }
 function changed(dealerCode) {
+  categoryCache.delete(normalize(dealerCode));
   afterDatabaseCommit(() => {
     invalidateCache({ tags: ['bins','master','inventory','reports','dashboard','search'], scope: { dealerCode } });
     events.emit('changed', { dealerCode, scope: 'bins' });
@@ -65,6 +67,48 @@ async function list(dealerCode, options = {}) {
       active: row.active !== false && !row.isArchived, availableQty: Number(snapshot.bins.get(normalize(row.binCode)) || 0) }))
     .sort((a,b) => a.binCode.localeCompare(b.binCode, undefined, { numeric: true, sensitivity: 'base' }));
   return { bins, stockByBin: snapshot.bins, snapshot, restored };
+}
+async function listPage(dealerCode, options = {}) {
+  const dealer = normalize(dealerCode);
+  if (!dealer || dealer === 'ALL') return { bins: [], total: 0, page: 1, limit: 25, categories: [] };
+  const page = Math.max(1, Math.floor(Number(options.page) || 1));
+  const limit = Math.max(1, Math.min(100, Math.floor(Number(options.limit) || 25)));
+  const filter = { dealerCode: dealer, isArchived: { $ne: true } };
+  const query = String(options.q || '').trim();
+  if (query) {
+    const safe = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filter.$or = ['binCode', 'binName', 'category'].map(field => ({ [field]: { $regex: safe, $options: 'i' } }));
+  }
+  if (options.status === 'active') filter.active = { $ne: false };
+  else if (options.status === 'inactive') filter.active = false;
+  if (String(options.category || '').trim()) filter.category = String(options.category).trim();
+
+  const now = Date.now();
+  const cachedCategories = categoryCache.get(dealer);
+  const categoriesPromise = cachedCategories && now - cachedCategories.at < 30000
+    ? Promise.resolve(cachedCategories.values)
+    : getPrismaClient().$queryRaw(Prisma.sql`
+        SELECT DISTINCT NULLIF(BTRIM("data"->>'category'), '') AS category
+        FROM "bins"
+        WHERE "dealerCode" = ${dealer} AND COALESCE("data"->>'isArchived', 'false') <> 'true'
+          AND NULLIF(BTRIM("data"->>'category'), '') IS NOT NULL
+        ORDER BY category
+      `).then(rows => {
+        const values = rows.map(row => String(row.category || '').trim()).filter(Boolean);
+        categoryCache.set(dealer, { at: Date.now(), values });
+        return values;
+      });
+  const [total, rows, snapshot, categories] = await Promise.all([
+    Bin.countDocuments(filter),
+    Bin.find(filter).sort({ binCode: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    stock(dealer),
+    categoriesPromise
+  ]);
+  const bins = rows.map(row => ({ ...row, id: String(row._id), binCode: normalize(row.binCode),
+    binLocation: normalize(row.binCode), dealerCode: dealer,
+    active: row.active !== false && !row.isArchived,
+    availableQty: Number(snapshot.bins.get(normalize(row.binCode)) || 0) }));
+  return { bins, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)), categories };
 }
 // The application-wide active-bin ledger.  Do not use the Bin Master as a
 // dropdown source: it may contain historical/configuration rows with no stock.
@@ -218,4 +262,4 @@ async function update(id, dealerCode, input = {}) {
     changed(dealer); return updated;
   });
 }
-module.exports = { list, activeLedger, create, update, removeMatching, recoverStockBins, restoreForInwardScan, assertSafe, normalize, visibleInBinManagement, changed, events, STOCK_MESSAGE };
+module.exports = { list, listPage, activeLedger, create, update, removeMatching, recoverStockBins, restoreForInwardScan, assertSafe, normalize, visibleInBinManagement, changed, events, STOCK_MESSAGE };
