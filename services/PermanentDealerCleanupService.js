@@ -235,9 +235,10 @@ async function deleteDealerDataRows(code) {
   return counts;
 }
 
-// Cleanup transactions are capped at three minutes. A longer stale window
-// leaves a dealer locked after Railway restarts a process mid-cleanup.
-const STALE_CLEANUP_LOCK_MS = 4 * 60 * 1000;
+// Large dealers can have several thousand rows across many tables. Give the
+// all-or-nothing cleanup transaction five minutes, and only recover a lock
+// after a process has had time to finish or be restarted.
+const STALE_CLEANUP_LOCK_MS = 10 * 60 * 1000;
 
 async function recoverStaleCleanupLock(client, dealerId, dealerCode, now = Date.now()) {
   const current = await client.dealer.findUnique({ where: { id: String(dealerId) }, select: { id: true, dealerCode: true, cleanupStatus: true } });
@@ -393,7 +394,7 @@ async function runDealerCleanup(input) {
       return { deletedCounts, remaining, dealerDeleted: operation === 'DELETE_DEALER' };
     }, {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-      timeout: 180000,
+      timeout: 300000,
       attempts: 2
     });
     return { jobId, dealerId: String(dealer._id || dealer.id), dealerCode, dealerName, ...result };
