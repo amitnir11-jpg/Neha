@@ -18,7 +18,7 @@
       if (requestedView) document.documentElement.dataset.initialView = requestedView;
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-v3">
+  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-approved-v4">
   <link rel="stylesheet" href="/variables.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/layout.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/components.css?v=20260714-app-layout-v1">
@@ -1161,13 +1161,12 @@
 
           <section id="userApprovalTab" class="master-tab-panel admin-only" role="tabpanel" hidden>
             <section class="user-session-page">
-              <header class="user-session-heading"><div><h2>User Login Approval</h2><p>Create, approve and manage application users.</p></div><div class="user-session-heading-actions"><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh Users</button><button id="openCreateUserModalBtn" class="btn primary" type="button">＋ Create User</button></div></header>
+              <header class="user-session-heading"><div><h2>User &amp; Session Control</h2><p>Create, approve and manage application users and their sessions.</p></div><div class="user-session-heading-actions"><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh</button><button id="openCreateUserModalBtn" class="btn primary" type="button">＋ Create User</button></div></header>
               <div class="user-session-summary" aria-live="polite">
                 <article class="user-summary-card"><span>Total Users</span><strong id="userSummaryTotal">0</strong></article>
                 <article class="user-summary-card enabled"><span>Enabled Users</span><strong id="userSummaryEnabled">0</strong></article>
-                <article class="user-summary-card logged"><span>Logged-In Users</span><strong id="userSummaryLoggedIn">0</strong></article>
+                <article class="user-summary-card logged"><span>Logged-In Users</span><div class="user-summary-value"><strong id="userSummaryLoggedIn">0</strong><small id="userSummarySessions">(0 active sessions)</small></div></article>
                 <article class="user-summary-card offline"><span>Offline Users</span><strong id="userSummaryOffline">0</strong></article>
-                <article class="user-summary-card sessions"><span>Active Sessions</span><strong id="userSummarySessions">0</strong></article>
               </div>
               <form id="userManagementFilters" class="user-session-filters" onsubmit="return false">
                 <label class="user-filter-search">Search<input id="userSearchInput" type="search" placeholder="User name, User ID or email..."></label>
@@ -1175,18 +1174,19 @@
                 <label>Dealer<select id="userDealerFilter"><option value="">All Dealers</option></select></label>
                 <label>Account<select id="userAccountFilter"><option value="">All Status</option><option value="enabled">Enabled</option><option value="blocked">Blocked</option><option value="approved">Approved</option><option value="pending">Pending</option></select></label>
                 <label>Session<select id="userSessionFilter"><option value="">All Sessions</option><option value="Active">Logged In</option><option value="Offline">Offline</option><option value="Expired">Expired</option></select></label>
+                <button id="clearUserFiltersBtn" class="btn light user-clear-filters" type="button">⌕ Clear Filters</button>
                 <button id="forceLogoutSelectedBtn" class="btn danger user-bulk-logout" type="button" disabled>⏻ Force Logout Selected (0)</button>
               </form>
               <section class="card admin-only user-management-card">
               <div class="table-wrap user-management-table-wrap">
                 <table class="user-management-table">
-                  <colgroup><col class="user-col-select"><col class="user-col-name"><col class="user-col-id"><col class="user-col-email"><col class="user-col-role"><col class="user-col-dealer"><col class="user-col-approval"><col class="user-col-account"><col class="user-col-session"><col class="user-col-login"><col class="user-col-activity"><col class="user-col-device"><col class="user-col-actions"></colgroup>
+                  <colgroup><col class="user-col-select"><col class="user-col-name"><col class="user-col-id"><col class="user-col-email"><col class="user-col-role"><col class="user-col-dealer"><col class="user-col-approval"><col class="user-col-account"><col class="user-col-session"><col class="user-col-login"><col class="user-col-actions"></colgroup>
                   <thead>
                     <tr>
                       <th class="user-sticky-select"><input id="selectVisibleUsers" type="checkbox" aria-label="Select visible users"></th>
                       <th class="user-sticky-name">User Name</th>
                       <th class="user-sticky-id">User ID</th>
-                      <th>Registered Email</th><th>Role</th><th>Dealer Access</th><th>Approval Status</th><th>Account Status</th><th>Session Status</th><th>Login Time</th><th>Last Activity</th><th>Device</th>
+                      <th>Registered Email</th><th>Role</th><th>Dealer Access</th><th>Approval</th><th>Account Status</th><th>Session Status</th><th>Login Time / Last Activity</th>
                       <th class="user-sticky-actions">Actions</th>
                     </tr>
                   </thead>

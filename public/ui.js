@@ -13557,15 +13557,33 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return dealer.auditorName || dealer.auditorUsername || dealer.auditUserName || '';
   }
 
-  async function loadUsers() {
+  let userLoadPromise = null;
+  let userRefreshQueued = false;
+  async function loadUsers(options = {}) {
     if (!isAdmin()) return;
     if (normalizeUiRole(state.user?.role) !== 'super_admin' &&
         !(state.effectiveAccessLoaded && state.effectiveAccess['function:user-management']?.show === true && state.effectiveAccess['function:user-management']?.view === true)) return;
-    const data = await api('/api/users');
-    state.users = data.users || [];
-    renderUsers();
-    renderAuditUserOptions();
-    if ($('#dealerAuditTab')) renderDealerMaster();
+    if (userLoadPromise) {
+      if (options.force === true) userRefreshQueued = true;
+      return userLoadPromise;
+    }
+    userLoadPromise = (async () => {
+      do {
+        userRefreshQueued = false;
+        const data = await api('/api/users');
+        state.users = data.users || [];
+        const activeSessionIds = new Set(state.users.filter((user) => user.session?.status === 'Active').map((user) => String(user.id || user._id || '')));
+        for (const selectedId of selectedUserIds) if (!activeSessionIds.has(selectedId)) selectedUserIds.delete(selectedId);
+        renderUsers();
+        renderAuditUserOptions();
+        if ($('#dealerAuditTab')) renderDealerMaster();
+      } while (userRefreshQueued);
+    })();
+    try {
+      return await userLoadPromise;
+    } finally {
+      userLoadPromise = null;
+    }
   }
 
   function onUserActionChange(event) {
@@ -13579,6 +13597,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let userListPage = 1;
   const USER_LIST_PAGE_SIZE = 10;
+  const selectedUserIds = new Set();
+  let userSearchTimer = null;
   function filteredUsers() {
     const query = String($('#userSearchInput')?.value || '').trim().toLowerCase();
     const role = $('#userRoleFilter')?.value || '';
@@ -13606,7 +13626,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('#userSummaryEnabled', enabled);
     setText('#userSummaryLoggedIn', loggedIn);
     setText('#userSummaryOffline', state.users.length - loggedIn);
-    setText('#userSummarySessions', loggedIn);
+    setText('#userSummarySessions', `(${loggedIn} active session${loggedIn === 1 ? '' : 's'})`);
     const dealerSelect = $('#userDealerFilter');
     if (dealerSelect) {
       const selected = dealerSelect.value;
@@ -13632,7 +13652,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     document.querySelectorAll('.user-row-actions-menu[data-portal="true"]').forEach((menu) => menu.remove());
     userRows.innerHTML = visibleUsers.map((user) => {
       const session = user.session || { status: 'Offline' };
-      const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
+      const accountEnabled = user.active !== false && user.isActive !== false;
+      const userApproved = user.approved !== false;
+      const sessionStatusClass = session.status === 'Active' ? 'user-badge-online' : session.status === 'Expired' ? 'user-badge-expired' : 'user-badge-offline';
       const canBulkEnd = canForceLogout && session.status === 'Active'
         && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
         && String(user.id) !== String(state.user?.id || state.user?._id || '');
@@ -13642,31 +13664,30 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const menuId = `user-actions-${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
       return `
       <tr data-user-id="${escapeHtml(user.id)}">
-        <td class="user-sticky-select"><input class="user-row-select" type="checkbox" aria-label="Select ${escapeHtml(user.username || user.name || 'user')}" data-id="${escapeHtml(user.id)}" ${canBulkEnd ? '' : 'disabled'}></td>
+        <td class="user-sticky-select"><input class="user-row-select" type="checkbox" aria-label="Select ${escapeHtml(user.username || user.name || 'user')}" data-id="${escapeHtml(user.id)}" ${canBulkEnd ? '' : 'disabled'} ${canBulkEnd && selectedUserIds.has(String(user.id)) ? 'checked' : ''}></td>
         <td class="user-name-cell user-sticky-name">${escapeHtml(user.name || user.username || '-')}</td>
         <td class="user-id-cell user-sticky-id">${escapeHtml(user.username || '-')}</td>
         <td>${escapeHtml(user.email)}</td>
         <td>${escapeHtml(roleDisplayName(user.role))}</td>
         <td>${escapeHtml(dealerAccessDisplay(user.dealerAccess || []))}</td>
-        <td>${user.approved ? '<span class="status-ok">Approved</span>' : '<span class="status-warn">Pending</span>'}</td>
-        <td>${user.active ? '<span class="status-ok">Active</span>' : '<span class="status-warn">Blocked</span>'}</td>
-        <td><span class="${sessionStatusClass}">${escapeHtml(session.status || 'Offline')}</span></td>
-        <td>${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</td>
-        <td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td>
-        <td>${escapeHtml(session.deviceType || session.deviceId || '-')}</td>
+        <td><span class="user-status-badge ${userApproved ? 'user-badge-approved' : 'user-badge-pending'}">${userApproved ? 'Approved' : 'Pending Approval'}</span></td>
+        <td><span class="user-status-badge ${accountEnabled ? 'user-badge-active' : 'user-badge-blocked'}">${accountEnabled ? 'Active' : 'Blocked'}</span></td>
+        <td><span class="user-status-badge ${sessionStatusClass}">${session.status === 'Active' ? 'Online' : escapeHtml(session.status || 'Offline')}</span></td>
+        <td class="user-login-activity"><span>Login: ${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</span><span>Activity: ${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</span></td>
         <td class="user-actions-cell user-sticky-actions">
           <div class="user-actions-content">
-          <button class="btn danger forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻ Force Logout</button>
-          <button class="user-row-actions-toggle" type="button" data-menu-id="${menuId}" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" hidden>
+          <button class="user-force-logout-icon" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" aria-label="Force logout ${escapeHtml(user.username || user.name)}" title="Force Logout" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻</button>
+          <button class="user-row-actions-toggle" type="button" data-menu-id="${menuId}" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" data-id="${escapeHtml(user.id)}" data-active="${accountEnabled ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" hidden>
             <button type="button" data-user-action="edit">Edit</button>
-            <button type="button" data-user-action="approve" ${user.approved ? 'disabled' : ''}>Approve</button>
-            <button type="button" data-user-action="toggle">${user.active ? 'Block' : 'Unblock'}</button>
+            <button type="button" data-user-action="dealer-access">Manage Dealer Access</button>
+            <button type="button" data-user-action="approve" ${userApproved ? 'disabled' : ''}>Approve</button>
+            <button type="button" data-user-action="toggle">${accountEnabled ? 'Block' : 'Unblock'}</button>
             <button type="button" data-user-action="email">Email</button>
             <button type="button" data-user-action="send-reset">Send Password Reset Link</button>
             <button type="button" data-user-action="reset-password">Reset</button>
             <button type="button" data-user-action="delete">Delete</button>
           </div>
-          <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
+          <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${accountEnabled ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
           </div>
         </td>
       </tr>
@@ -13687,16 +13708,86 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (buttons) buttons.innerHTML = `<span>${userListPage} / ${pageCount}</span>`;
     if ($('#userPrevPageBtn')) $('#userPrevPageBtn').disabled = userListPage <= 1;
     if ($('#userNextPageBtn')) $('#userNextPageBtn').disabled = userListPage >= pageCount;
-    if ($('#selectVisibleUsers')) $('#selectVisibleUsers').checked = visibleUsers.length > 0 && visibleUsers.every((user) => userRows.querySelector(`.user-row-select[data-id="${CSS.escape(String(user.id))}"]`)?.checked);
+    if ($('#selectVisibleUsers')) $('#selectVisibleUsers').checked = visibleUsers.length > 0 && visibleUsers.filter((user) => canForceLogout && user.session?.status === 'Active').every((user) => userRows.querySelector(`.user-row-select[data-id="${CSS.escape(String(user.id))}"]`)?.checked);
     updateUserBulkButton();
   }
 
   function updateUserBulkButton() {
-    const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const currentUserId = String(state.user?.id || state.user?._id || '');
+    const selected = state.users.filter((user) => selectedUserIds.has(String(user.id || user._id || ''))
+      && user.session?.status === 'Active'
+      && ['admin', 'super_admin'].includes(viewerRole)
+      && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+      && (viewerRole === 'super_admin' || String(user.id || user._id || '') !== currentUserId));
     const button = $('#forceLogoutSelectedBtn');
     if (!button) return;
     button.textContent = `⏻ Force Logout Selected (${selected.length})`;
     button.disabled = selected.length === 0;
+  }
+
+  function patchUserInState(id, patch = {}) {
+    const user = state.users.find((item) => String(item.id || item._id || '') === String(id));
+    if (!user) return;
+    Object.assign(user, patch);
+    if (user.session?.status !== 'Active') selectedUserIds.delete(String(id));
+    renderUserSummary();
+    const row = $('#userRows')?.querySelector(`tr[data-user-id="${CSS.escape(String(id))}"]`);
+    const filteredIndex = filteredUsers().findIndex((item) => String(item.id || item._id || '') === String(id));
+    const currentPageFirst = (userListPage - 1) * USER_LIST_PAGE_SIZE;
+    if (!row || filteredIndex < currentPageFirst || filteredIndex >= currentPageFirst + USER_LIST_PAGE_SIZE) {
+      renderUsers();
+      return;
+    }
+    const cells = row.cells;
+    const session = user.session || { status: 'Offline' };
+    const enabled = user.active !== false && user.isActive !== false;
+    const approved = user.approved !== false;
+    cells[1].textContent = user.name || user.username || '-';
+    cells[2].textContent = user.username || '-';
+    cells[3].textContent = user.email || '';
+    cells[4].textContent = roleDisplayName(user.role);
+    cells[5].textContent = dealerAccessDisplay(user.dealerAccess || []);
+    const setBadge = (cell, text, badgeClass) => {
+      const badge = cell.querySelector('.user-status-badge');
+      if (!badge) return;
+      badge.className = `user-status-badge ${badgeClass}`;
+      badge.textContent = text;
+    };
+    setBadge(cells[6], approved ? 'Approved' : 'Pending Approval', approved ? 'user-badge-approved' : 'user-badge-pending');
+    setBadge(cells[7], enabled ? 'Active' : 'Blocked', enabled ? 'user-badge-active' : 'user-badge-blocked');
+    setBadge(cells[8], session.status === 'Active' ? 'Online' : session.status || 'Offline', session.status === 'Active' ? 'user-badge-online' : session.status === 'Expired' ? 'user-badge-expired' : 'user-badge-offline');
+    cells[9].innerHTML = `<span>Login: ${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</span><span>Activity: ${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</span>`;
+    const forceButton = row.querySelector('.user-force-logout-icon');
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const canEndSession = ['admin', 'super_admin'].includes(viewerRole)
+      && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+      && (viewerRole === 'super_admin' || String(user.id) !== String(state.user?.id || state.user?._id || ''));
+    if (forceButton) {
+      forceButton.disabled = !(canEndSession && session.status === 'Active');
+      forceButton.dataset.username = user.username || user.name || '';
+      forceButton.setAttribute('aria-label', `Force logout ${user.username || user.name || 'user'}`);
+    }
+    const menu = row.querySelector('.user-row-actions-menu') || document.getElementById(`user-actions-${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`);
+    if (menu) {
+      menu.dataset.active = enabled ? 'false' : 'true';
+      menu.dataset.email = user.email || '';
+      menu.dataset.username = user.username || user.name || '';
+      const approveButton = menu.querySelector('[data-user-action="approve"]');
+      if (approveButton) approveButton.disabled = user.approved !== false;
+      const toggleButton = menu.querySelector('[data-user-action="toggle"]');
+      if (toggleButton) toggleButton.textContent = enabled ? 'Block' : 'Unblock';
+    }
+    if ($('#selectVisibleUsers')) {
+      const visible = filteredUsers().slice(currentPageFirst, currentPageFirst + USER_LIST_PAGE_SIZE).filter((item) => item.session?.status === 'Active');
+      $('#selectVisibleUsers').checked = visible.length > 0 && visible.every((item) => selectedUserIds.has(String(item.id || item._id || '')));
+    }
+    updateUserBulkButton();
+  }
+
+  function applyReturnedUser(id, returnedUser, extra = {}) {
+    const current = state.users.find((item) => String(item.id || item._id || '') === String(id));
+    patchUserInState(id, { ...(returnedUser || {}), dealerAccess: returnedUser?.dealerAccess || current?.dealerAccess || [], session: current?.session || { status: 'Offline' }, ...extra });
   }
 
   async function handleUserAction(select, action) {
@@ -13706,16 +13797,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       openEditUserModal(id);
       return;
     }
+    if (action === 'dealer-access') {
+      openEditUserModal(id);
+      $('#editUserForm [name="dealerAccess"]')?.focus();
+      return;
+    }
     if (action === 'approve') {
-      await api(`/api/users/${id}/approve`, { method: 'PUT', body: {} });
+      const result = await api(`/api/users/${id}/approve`, { method: 'PUT', body: {} });
+      applyReturnedUser(id, result.user, { approved: true, active: true, isActive: true });
       toast('User approved');
-      await loadUsers();
       return;
     }
     if (action === 'toggle') {
-      await api(`/api/users/${id}/block`, { method: 'PUT', body: { active: select.dataset.active } });
+      const result = await api(`/api/users/${id}/block`, { method: 'PUT', body: { active: select.dataset.active } });
+      const active = select.dataset.active === 'true';
+      applyReturnedUser(id, result.user, { active, isActive: active });
       toast(select.dataset.active === 'true' ? 'User activated' : 'User blocked');
-      await loadUsers();
       return;
     }
     if (action === 'email') {
@@ -13723,7 +13820,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!email) return;
       await api(`/api/auth/users/${id}/email`, { method: 'POST', body: { email } });
       toast('User email updated');
-      await loadUsers();
+      patchUserInState(id, { email: email.trim().toLowerCase() });
       return;
     }
     if (action === 'send-reset') {
@@ -13739,9 +13836,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (action === 'reset-password') {
       const password = window.prompt('Enter new password for this user');
       if (!password) return;
-      await api(`/api/auth/users/${id}/reset-password`, { method: 'POST', body: { password } });
+      const result = await api(`/api/auth/users/${id}/reset-password`, { method: 'POST', body: { password } });
       toast('Password reset by admin');
-      await loadUsers();
+      applyReturnedUser(id, result.user, { session: { status: 'Offline' } });
       return;
     }
     if (action === 'delete') {
@@ -13763,7 +13860,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         throw error;
       }
       toast('User deleted. Login blocked for that user.');
-      loadUsers().catch((error) => toast(error.message, 'error'));
     }
   }
 
@@ -13872,7 +13968,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const pin = String(payload.pin || '').trim();
     if (!id) throw new Error('User not found');
     if (pin && !/^\d{4}$/.test(pin)) throw new Error('PIN must be exactly 4 digits');
-    await api(`/api/users/${id}`, {
+    let result = await api(`/api/users/${id}`, {
       method: 'PUT',
       body: {
         name: payload.name,
@@ -13885,7 +13981,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       }
     });
     if (password || pin) {
-      await api(`/api/users/${id}/password`, {
+      result = await api(`/api/users/${id}/password`, {
         method: 'PUT',
         body: {
           ...(password ? { password } : {}),
@@ -13896,7 +13992,17 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     message.className = 'form-message success';
     message.textContent = 'User updated';
     toast('User updated');
-    await loadUsers();
+    applyReturnedUser(id, result.user, {
+      name: payload.name,
+      username: payload.username,
+      email: payload.email,
+      role: payload.role,
+      dealerAccess: cleanDealerAccessInput(payload.dealerAccess),
+      approved: form.elements.approved.checked,
+      active: form.elements.active.checked,
+      isActive: form.elements.active.checked,
+      ...(password ? { session: { status: 'Offline' } } : {})
+    });
     closeEditUserModal();
   }
 
@@ -18180,7 +18286,7 @@ if (expectedBin && expectedDealer &&
     $('#createUserModal')?.addEventListener('click', (event) => {
       if (event.target.id === 'createUserModal') closeCreateUserModal();
     });
-    $('#refreshUsersBtn').addEventListener('click', () => loadUsers().then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
+    $('#refreshUsersBtn').addEventListener('click', () => loadUsers({ force: true }).then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
     $('#userRows')?.addEventListener('change', onUserActionChange);
     $('#userRows')?.addEventListener('click', (event) => {
       const menuToggle = event.target.closest('.user-row-actions-toggle');
@@ -18188,7 +18294,7 @@ if (expectedBin && expectedDealer &&
         positionUserActionsMenu(menuToggle);
         return;
       }
-      const button = event.target.closest('.forceLogoutUserBtn');
+      const button = event.target.closest('.user-force-logout-icon');
       if (button && !button.disabled) {
         const username = button.dataset.username || 'this user';
         if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
@@ -18197,7 +18303,7 @@ if (expectedBin && expectedDealer &&
           body: { userId: button.dataset.id, reason: 'Force logout from User & Session Control' }
         }).then(async (result) => {
           toast(result.ended ? `${username} was logged out.` : result.message);
-          await loadUsers();
+          if (result.ended) patchUserInState(button.dataset.id, { session: { status: 'Offline' } });
         }).catch((error) => toast(error.message, 'error'));
         return;
       }
@@ -18215,20 +18321,36 @@ if (expectedBin && expectedDealer &&
     }, { passive: true });
     window.addEventListener('resize', syncUserStickyOffsets, { passive: true });
     $('#userRows')?.addEventListener('change', (event) => {
-      if (event.target.matches('.user-row-select')) updateUserBulkButton();
+      if (!event.target.matches('.user-row-select')) return;
+      if (event.target.checked) selectedUserIds.add(String(event.target.dataset.id));
+      else selectedUserIds.delete(String(event.target.dataset.id));
+      updateUserBulkButton();
     });
-    $('#userSearchInput')?.addEventListener('input', () => { userListPage = 1; renderUsers(); });
+    $('#userSearchInput')?.addEventListener('input', () => {
+      if (userSearchTimer) clearTimeout(userSearchTimer);
+      userSearchTimer = setTimeout(() => { userListPage = 1; renderUsers(); }, 250);
+    });
     ['#userRoleFilter', '#userDealerFilter', '#userAccountFilter', '#userSessionFilter'].forEach((selector) => $(selector)?.addEventListener('change', () => { userListPage = 1; renderUsers(); }));
     $('#selectVisibleUsers')?.addEventListener('change', (event) => {
       $('#userRows')?.querySelectorAll('.user-row-select:not(:disabled)').forEach((checkbox) => { checkbox.checked = event.target.checked; });
+      document.querySelectorAll('#userRows .user-row-select').forEach((checkbox) => {
+        if (checkbox.checked) selectedUserIds.add(String(checkbox.dataset.id));
+        else selectedUserIds.delete(String(checkbox.dataset.id));
+      });
       updateUserBulkButton();
+    });
+    $('#clearUserFiltersBtn')?.addEventListener('click', () => {
+      $('#userSearchInput').value = '';
+      ['#userRoleFilter', '#userDealerFilter', '#userAccountFilter', '#userSessionFilter'].forEach((selector) => { if ($(selector)) $(selector).value = ''; });
+      userListPage = 1;
+      renderUsers();
     });
     $('#userPrevPageBtn')?.addEventListener('click', () => { userListPage = Math.max(1, userListPage - 1); renderUsers(); });
     $('#userNextPageBtn')?.addEventListener('click', () => { userListPage += 1; renderUsers(); });
     $('#forceLogoutSelectedBtn')?.addEventListener('click', async () => {
-      const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+      const selected = state.users.filter((user) => selectedUserIds.has(String(user.id || user._id || '')) && user.session?.status === 'Active');
       if (!selected.length) return;
-      const selectedIds = selected.map((checkbox) => checkbox.dataset.id);
+      const selectedIds = selected.map((user) => String(user.id || user._id || ''));
       if (!window.confirm(`Force logout ${selected.length} selected user(s)? Your current administrator session is excluded.`)) return;
       const button = $('#forceLogoutSelectedBtn');
       button.disabled = true;
@@ -18236,10 +18358,13 @@ if (expectedBin && expectedDealer &&
       try {
         for (const userId of selectedIds) {
           const result = await api('/api/auth/force-logout', { method: 'POST', body: { userId, reason: 'Bulk force logout from User & Session Control' } });
-          if (result.ended) ended += 1;
+          if (result.ended) {
+            ended += 1;
+            patchUserInState(userId, { session: { status: 'Offline' } });
+            selectedUserIds.delete(String(userId));
+          }
         }
         toast(`${ended} user session(s) ended.`);
-        await loadUsers();
       } catch (error) {
         toast(error.message, 'error');
       } finally {
