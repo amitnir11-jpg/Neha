@@ -58,6 +58,20 @@ function stableCounts(counts) {
   return Object.fromEntries(Object.keys(counts).sort().map((key) => [key, counts[key]]));
 }
 
+async function mapWithConcurrency(items, concurrency, worker) {
+  const values = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Math.min(values.length || 1, Number(concurrency) || 1));
+  const results = new Array(values.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (nextIndex < values.length) {
+      const index = nextIndex++;
+      results[index] = await worker(values[index], index);
+    }
+  }));
+  return results;
+}
+
 function cleanupSecret() {
   return String(process.env.DEALER_CLEANUP_HMAC_SECRET || process.env.JWT_SECRET || '');
 }
@@ -106,7 +120,7 @@ async function findDealerById(dealerId) {
 async function impactCounts(dealerCode) {
   const code = cleanCode(dealerCode);
   if (!code) throw new CleanupError('Dealer code is missing from the selected dealer record.', 409, 'DEALER_CODE_MISSING');
-  const perTableEntries = await Promise.all(DEALER_DATA_MODELS.map(async (name) => {
+  const perTableEntries = await mapWithConcurrency(DEALER_DATA_MODELS, 6, async (name) => {
     if (name === 'LocalPartEntry') {
       return [name, await getPrismaClient().localPartEntry.count({ where: { dealerCode: code } })];
     }
@@ -116,7 +130,7 @@ async function impactCounts(dealerCode) {
     const Model = registry[name];
     if (!Model || typeof Model.countDocuments !== 'function') throw new Error(`Cleanup model is unavailable: ${name}`);
     return [name, await Model.countDocuments({ dealerCode: code })];
-  }));
+  });
   const perTable = Object.fromEntries(perTableEntries);
   perTable.UserDealerMapping = await UserDealerMapping.countDocuments({ $or: [{ dealerCode: code }, { dealerId: code }] });
   perTable.uniqueParts = await uniquePartCount(code);
@@ -412,5 +426,6 @@ module.exports = {
   verifyPreviewToken,
   deleteBinRowsForCleanup,
   recoverStaleCleanupLock,
+  mapWithConcurrency,
   runDealerCleanup
 };

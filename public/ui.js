@@ -13190,15 +13190,31 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   let permanentCleanupPreviewData = null;
   let permanentCleanupInProgress = false;
 
+  function updatePermanentCleanupActions() {
+    const select = $('#permanentCleanupDealer');
+    const selectedOption = select?.selectedOptions?.[0];
+    const hasDealer = Boolean(select?.value);
+    const locked = selectedOption?.dataset.cleanupStatus === 'DELETING';
+    $('#permanentCleanupPreviewBtn').disabled = !hasDealer || permanentCleanupInProgress;
+    $('#permanentDeleteDataBtn').disabled = !hasDealer || locked || permanentCleanupInProgress;
+    $('#permanentDeleteDealerBtn').disabled = !hasDealer || locked || permanentCleanupInProgress;
+  }
+
   async function loadPermanentCleanupDealers() {
     const select = $('#permanentCleanupDealer');
     if (!select) return;
-    const data = await api('/api/admin-delete/permanent-cleanup/dealers');
-    const selected = select.value;
-    select.innerHTML = '<option value="">Select exact dealer</option>' + (data.dealers || []).map((dealer) =>
-      `<option value="${escapeHtml(dealer.id)}" ${dealer.cleanupStatus === 'DELETING' ? 'disabled' : ''}>${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup locked)' : ''}</option>`
-    ).join('');
-    if (Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
+    try {
+      const data = await api('/api/admin-delete/permanent-cleanup/dealers');
+      const selected = select.value;
+      select.innerHTML = '<option value="">Select exact dealer</option>' + (data.dealers || []).map((dealer) =>
+        `<option value="${escapeHtml(dealer.id)}" data-cleanup-status="${escapeHtml(dealer.cleanupStatus || '')}">${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup may be running; preview to check)' : ''}</option>`
+      ).join('');
+      if (Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
+      updatePermanentCleanupActions();
+    } catch (error) {
+      setText('permanentCleanupResult', `Could not load dealer cleanup status. No deletion was performed. ${error.message}`);
+      throw error;
+    }
   }
 
   function renderPermanentCleanupPreview(data) {
@@ -13224,8 +13240,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if ($('#permanentCleanupDealer')?.value !== dealerId) throw new Error('Dealer changed. Preview the selected dealer again.');
     permanentCleanupPreviewData = data;
     renderPermanentCleanupPreview(data);
-    $('#permanentDeleteDataBtn').disabled = false;
-    $('#permanentDeleteDealerBtn').disabled = false;
+    const selectedOption = $('#permanentCleanupDealer')?.selectedOptions?.[0];
+    if (selectedOption) selectedOption.dataset.cleanupStatus = '';
+    updatePermanentCleanupActions();
     setText('permanentCleanupResult', '');
   }
 
@@ -13238,12 +13255,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const button = $(operation === 'DELETE_DEALER' ? '#permanentDeleteDealerBtn' : '#permanentDeleteDataBtn');
     const label = button.textContent;
     select.disabled = true;
-    $('#permanentDeleteDataBtn').disabled = true;
-    $('#permanentDeleteDealerBtn').disabled = true;
+    updatePermanentCleanupActions();
     try {
       await previewPermanentCleanup();
-      $('#permanentDeleteDataBtn').disabled = true;
-      $('#permanentDeleteDealerBtn').disabled = true;
+      updatePermanentCleanupActions();
       const { dealer, previewToken } = permanentCleanupPreviewData;
       const message = operation === 'DELETE_DEALER'
         ? `Are you sure you want to permanently delete dealer ${dealer.dealerCode} — ${dealer.dealerName} and all their data?`
@@ -13254,18 +13269,38 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const result = await api('/api/admin-delete/permanent-cleanup/execute', {
         method: 'POST', body: { dealerId: dealer.id, previewToken, operation, confirmed: true }
       });
-      setText('permanentCleanupResult', `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} rows. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}`);
+      let localCleanup = { localQueueDeleted: 0 };
+      let localCleanupError = '';
+      try {
+        localCleanup = removeLocalMatching({ dealerCode: dealer.dealerCode });
+      } catch (error) {
+        localCleanupError = error.message || 'local pending scans could not be cleared';
+        console.error('[DEALER CLEANUP] server cleanup committed, but local queue cleanup failed:', localCleanupError);
+      }
+      const committedMessage = `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} server rows and ${Number(localCleanup.localQueueDeleted || 0).toLocaleString()} local pending scans. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}${localCleanupError ? ` Local cleanup failed: ${localCleanupError}.` : ''}`;
       permanentCleanupPreviewData = null;
       if (result.dealerDeleted) select.value = '';
-      await loadPermanentCleanupDealers();
-      await loadDealers({ force: true });
-      await refreshAfterDelete();
+      setText('permanentCleanupResult', committedMessage);
+      const refreshJobs = [
+        ['cleanup dealer list', () => loadPermanentCleanupDealers()],
+        ['dealer selector', () => loadDealers({ force: true })],
+        ['application views', () => refreshAfterDelete()]
+      ];
+      const refreshResults = await Promise.allSettled(refreshJobs.map(([, refresh]) => refresh()));
+      const refreshErrors = refreshResults.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const label = refreshJobs[index][0];
+        console.warn(`[DEALER CLEANUP] ${label} refresh failed after committed cleanup:`, result.reason?.message || result.reason);
+        return [`${label}: ${result.reason?.message || 'refresh failed'}`];
+      });
+      if (refreshErrors.length) {
+        setText('permanentCleanupResult', `${committedMessage} The cleanup is committed; refresh failed: ${refreshErrors.join('; ')}. Reload this page to update the dealer list.`);
+      }
     } finally {
       permanentCleanupInProgress = false;
       select.disabled = false;
       button.textContent = label;
-      $('#permanentDeleteDataBtn').disabled = !select.value;
-      $('#permanentDeleteDealerBtn').disabled = !select.value;
+      updatePermanentCleanupActions();
     }
   }
 
@@ -13452,14 +13487,27 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
     const preview = await checkLocationDeleteCount();
     if (!preview.total) throw new Error('Preview count is 0. Nothing will be deleted.');
-    if (!(await confirmDeleteAction(`Preview count: ${preview.total}. Archive ${criteria.dataType} from ${criteria.dataLocation} for dealer ${criteria.dealerCode}?`))) return;
+    const permanentServerDelete = criteria.dataType === 'full-dealer-data' && ['server', 'both'].includes(criteria.dataLocation);
+    const confirmMessage = permanentServerDelete
+      ? `Preview count: ${preview.total}. Permanently delete dealer ${criteria.dealerCode} and all of its server data? This also removes it from Dealer Master and Admin Delete Manager. This cannot be undone.${criteria.dataLocation === 'both' ? ' Matching local pending scans and sync history will be cleared after the server confirms deletion.' : ''}`
+      : `Preview count: ${preview.total}. Delete ${criteria.dataType} from ${criteria.dataLocation} for dealer ${criteria.dealerCode}?`;
+    if (!(await confirmDeleteAction(confirmMessage))) return;
     const deleteDetails = lastDeleteDetails();
     let local = { deletedCount: 0 };
     let server = { deletedCount: 0 };
+    if (['server', 'both'].includes(criteria.dataLocation)) {
+      server = await api('/api/admin-delete/delete-location-data', {
+        method: 'POST',
+        timeoutMs: permanentServerDelete ? 240000 : undefined,
+        body: { ...criteria, ...deleteDetails }
+      });
+    }
+    // For "both", retain offline data unless the authoritative server delete
+    // succeeds. A timeout/error must never silently discard the local queue.
     if (['local', 'both'].includes(criteria.dataLocation)) local = deleteLocalDealerData(criteria);
-    if (['server', 'both'].includes(criteria.dataLocation)) server = await api('/api/admin-delete/delete-location-data', { method: 'POST', body: { ...criteria, ...deleteDetails } });
     toast(`Delete complete. Local ${local.deletedCount || 0}, Server ${server.totalDeleted || server.deletedCount || 0}`);
     await checkLocationDeleteCount().catch(() => {});
+    if (permanentServerDelete) await loadDealers({ force: true });
     await refreshAfterDelete();
   }
 
@@ -18223,8 +18271,7 @@ if (expectedBin && expectedDealer &&
       permanentCleanupPreviewData = null;
       $('#permanentCleanupPreview').innerHTML = 'Preview the selected dealer to calculate affected record counts.';
       $('#permanentCleanupPreview').classList.add('muted');
-      $('#permanentDeleteDataBtn').disabled = !$('#permanentCleanupDealer').value;
-      $('#permanentDeleteDealerBtn').disabled = !$('#permanentCleanupDealer').value;
+      updatePermanentCleanupActions();
     });
     $('#permanentCleanupPreviewBtn')?.addEventListener('click', () => previewPermanentCleanup().catch((error) => toast(error.message, 'error')));
     $('#permanentDeleteDataBtn')?.addEventListener('click', () => executePermanentCleanup('DELETE_DATA').catch((error) => toast(error.message, 'error')));

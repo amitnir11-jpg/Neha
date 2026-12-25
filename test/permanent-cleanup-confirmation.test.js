@@ -7,7 +7,8 @@ const {
   runDealerCleanup,
   deleteBinRowsForCleanup,
   recoverStaleCleanupLock,
-  DEALER_DATA_MODELS
+  DEALER_DATA_MODELS,
+  mapWithConcurrency
 } = require('../services/PermanentDealerCleanupService');
 
 function harness(confirm) {
@@ -20,10 +21,12 @@ function harness(confirm) {
     '#permanentDeleteDealerBtn': { textContent: 'Permanently Delete Dealer & All Data' } };
   const requests = [];
   const prompts = [];
+  const messages = [];
   const context = {
     permanentCleanupInProgress: false, permanentCleanupPreviewData: null,
     $: id => { assert.ok(buttons[id], `Unexpected extra form field ${id}`); return buttons[id]; },
     window: { confirm: message => { prompts.push(message); return confirm(select); } },
+    updatePermanentCleanupActions() {},
     previewPermanentCleanup: async () => {
       context.permanentCleanupPreviewData = { dealer: { id: select.value, dealerCode: '24064', dealerName: 'SHIVYA' }, previewToken: 'signed-preview' };
     },
@@ -31,11 +34,13 @@ function harness(confirm) {
       requests.push({ path, ...options });
       return { jobId: 'test-job', deletedCounts: {}, dealerDeleted: options.body.operation === 'DELETE_DEALER' };
     },
-    setText() {}, loadPermanentCleanupDealers: async () => {}, loadDealers: async () => {}, refreshAfterDelete: async () => {}
+    setText: (_id, message) => messages.push(message),
+    removeLocalMatching: () => ({ localQueueDeleted: 2, localLogDeleted: 1 }),
+    loadPermanentCleanupDealers: async () => {}, loadDealers: async () => {}, refreshAfterDelete: async () => {}
   };
   vm.createContext(context);
   vm.runInContext(source.slice(start, end), context);
-  return { context, requests, prompts, select };
+  return { context, requests, prompts, select, messages };
 }
 
 test('permanent dealer deletion asks once and sends only explicit confirmation', async () => {
@@ -71,6 +76,64 @@ test('double clicking permanent deletion sends one request and one confirmation'
   assert.equal(requests.length, 1);
 });
 
+test('a post-commit refresh timeout is reported as committed cleanup, not deletion failure', async () => {
+  const { context, requests, messages } = harness(() => true);
+  context.loadPermanentCleanupDealers = async () => { throw new Error('Server response delayed — retry.'); };
+
+  await context.executePermanentCleanup('DELETE_DATA');
+
+  assert.equal(requests.length, 1);
+  assert.match(messages.at(-1), /Cleanup succeeded/);
+  assert.match(messages.at(-1), /cleanup is committed; refresh failed/);
+  assert.match(messages.at(-1), /local pending scans/);
+});
+
+test('server failure preserves local pending scans when deleting from both locations', async () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const start = source.indexOf('  async function deleteLocationData()');
+  const end = source.indexOf('  function resetLocationDelete()', start);
+  let localDeletes = 0;
+  let checks = 0;
+  const context = {
+    locationDeleteCriteria: () => ({ dealerCode: '24064', dataType: 'full-dealer-data', dataLocation: 'both' }),
+    checkLocationDeleteCount: async () => ({ total: checks++ === 0 ? 5 : 0 }),
+    confirmDeleteAction: async () => true,
+    lastDeleteDetails: () => ({}),
+    api: async () => { throw new Error('Server cleanup failed.'); },
+    deleteLocalDealerData: () => { localDeletes += 1; return { deletedCount: 3 }; },
+    toast() {}, refreshAfterDelete: async () => {}
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  await assert.rejects(context.deleteLocationData(), /Server cleanup failed/);
+  assert.equal(localDeletes, 0);
+});
+
+test('full dealer delete from both locations permanently retires the server dealer before local cleanup', async () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const start = source.indexOf('  async function deleteLocationData()');
+  const end = source.indexOf('  function resetLocationDelete()', start);
+  const order = [];
+  let confirmation = '';
+  let serverOptions;
+  const context = {
+    locationDeleteCriteria: () => ({ dealerCode: '24064', dataType: 'full-dealer-data', dataLocation: 'both' }),
+    checkLocationDeleteCount: async () => ({ total: 5 }),
+    confirmDeleteAction: async message => { confirmation = message; return true; },
+    lastDeleteDetails: () => ({}),
+    api: async (_path, options) => { order.push('server'); serverOptions = options; return { totalDeleted: 5 }; },
+    deleteLocalDealerData: () => { order.push('local'); return { deletedCount: 3 }; },
+    toast() {}, loadDealers: async () => { order.push('refresh-dealers'); }, refreshAfterDelete: async () => {}
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  await context.deleteLocationData();
+  assert.match(confirmation, /Permanently delete dealer 24064/);
+  assert.match(confirmation, /cannot be undone/);
+  assert.equal(serverOptions.timeoutMs, 240000);
+  assert.deepEqual(order, ['server', 'local', 'refresh-dealers']);
+});
+
 test('permanent cleanup deletes bins through the transaction delegate without invoking audit hooks', async () => {
   const calls = [];
   const deleted = await deleteBinRowsForCleanup('QA20389576', {
@@ -85,6 +148,21 @@ test('permanent cleanup covers completed-audit counts, scoped catalogue and uplo
   assert.ok(DEALER_DATA_MODELS.includes('AuditCountEvent'));
   assert.ok(DEALER_DATA_MODELS.includes('MasterCatalogue'));
   assert.ok(DEALER_DATA_MODELS.includes('ExcelStockUploadBatch'));
+});
+
+test('permanent cleanup impact counts bound parallel database reads', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const values = await mapWithConcurrency(Array.from({ length: 20 }, (_, index) => index), 6, async value => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setImmediate(resolve));
+    active -= 1;
+    return value * 2;
+  });
+
+  assert.equal(maxActive, 6);
+  assert.deepEqual(values, Array.from({ length: 20 }, (_, index) => index * 2));
 });
 
 test('stale cleanup locks are recovered and marked failed without deleting dealer data', async () => {
@@ -140,6 +218,7 @@ test('deleting a completed dealer from Dealer Master opens permanent cleanup for
     switchAdminDeleteTab: async tab => { calls.push(tab); },
     api: async path => { calls.push(path); return { dealers: [{ id: 'dealer-id', dealerCode: 'QA20389576' }] }; },
     previewPermanentCleanup: async () => { calls.push(`preview:${select.value}`); },
+    executePermanentCleanup: async operation => { calls.push(`execute:${operation}`); },
     toast: message => calls.push(message),
     loadDealers: async () => assert.fail('Completed dealer must not be deactivated')
   };
@@ -147,7 +226,7 @@ test('deleting a completed dealer from Dealer Master opens permanent cleanup for
   vm.runInContext(source.slice(start, end), context);
   await context.deleteDealerMaster('QA20389576', 'Isolated QA');
   assert.deepEqual(calls.slice(0, 4), [
-    'open-tab', 'permanent', '/api/admin-delete/permanent-cleanup/dealers', 'preview:dealer-id'
+    'open-tab', 'permanent', '/api/admin-delete/permanent-cleanup/dealers', 'execute:DELETE_DEALER'
   ]);
 });
 

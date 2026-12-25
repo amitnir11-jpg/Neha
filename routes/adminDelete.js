@@ -11,7 +11,7 @@ const inventory = require('./inventory');
 const scanModification = require('../services/ScanModificationService');
 const { normalizePartNumber } = require('../utils/normalize');
 const permanentCleanup = require('../services/PermanentDealerCleanupService');
-const { getPrismaClient, withDatabaseTransaction } = require('../services/prisma');
+const { getPrismaClient } = require('../services/prisma');
 const masterRoutes = require('./master');
 
 const router = express.Router();
@@ -27,17 +27,10 @@ router.get('/permanent-cleanup/dealers', auth.requireAuth, auth.requireSuperAdmi
       orderBy: { dealerCode: 'asc' },
       select: { id: true, data: true, dealerCode: true, cleanupStatus: true }
     });
-    const recoveredLocks = new Set();
-    await Promise.all(dealers.filter(dealer => dealer.cleanupStatus === 'DELETING').map(async (dealer) => {
-      const recovered = await withDatabaseTransaction(client => permanentCleanup.recoverStaleCleanupLock(
-        client, dealer.id, dealer.dealerCode
-      ), { timeout: 15000, attempts: 1 });
-      if (recovered) recoveredLocks.add(String(dealer.id));
-    }));
     res.json({ success: true, dealers: dealers.map((dealer) => ({
       id: String(dealer.id), dealerCode: dealer.dealerCode || '',
       dealerName: dealer.data?.dealerName || dealer.data?.name || dealer.dealerCode || '',
-      cleanupStatus: recoveredLocks.has(String(dealer.id)) ? null : dealer.cleanupStatus || null
+      cleanupStatus: dealer.cleanupStatus || null
     })) });
   } catch (error) { sendCleanupError(res, error); }
 });
@@ -313,6 +306,35 @@ router.post('/delete-location-data', auth.requireAuth, auth.requireAdmin, async 
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
     const scope = locationScope(req.body.dataType);
+    // "Full Dealer Data" means retiring the dealer and every dealer-scoped
+    // record when the selected location includes the server. The older path
+    // only soft-deleted scans and deactivated the Dealer row, which left the
+    // dealer in master selectors and could time out while walking scan rows.
+    if (scope.dealer && ['server', 'both'].includes(String(req.body.dataLocation || '').toLowerCase())) {
+      const currentDealer = await Dealer.findOne({ dealerCode: code });
+      if (!currentDealer) return res.status(404).json({ success: false, code: 'DEALER_NOT_FOUND', message: 'Dealer was not found on the server.' });
+      const preview = await permanentCleanup.previewDealer(currentDealer._id || currentDealer.id);
+      const cleanup = await permanentCleanup.runDealerCleanup({
+        dealerId: preview.dealer.id,
+        previewToken: preview.previewToken,
+        operation: 'DELETE_DEALER',
+        confirmed: true,
+        actor: req.user,
+        requestIp: req.ip
+      });
+      masterRoutes.invalidateMasterCaches?.();
+      req.io?.emit('dealers:update');
+      req.io?.emit('scan:deleted');
+      req.io?.emit('stats:update');
+      return res.json({
+        success: true,
+        dealerDeleted: cleanup.dealerDeleted,
+        dealerCode: cleanup.dealerCode,
+        deletedCounts: cleanup.deletedCounts,
+        totalDeleted: Object.values(cleanup.deletedCounts || {}).reduce((sum, value) => sum + Number(value || 0), 0),
+        jobId: cleanup.jobId
+      });
+    }
     const result = {
       scansDeleted: scope.scans ? (await scanModification.softDeleteScans(undeletedScans({ dealerCode: code }), req, {
         reason: req.body?.reason,
