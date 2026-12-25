@@ -1260,7 +1260,7 @@
               <div id="dealerDeletePanel" class="admin-delete-panel active">
                 <form id="dealerDeleteForm" class="grid-form admin-delete-form">
                   <label>Dealer Code<select name="dealerCode" id="dealerDeleteDealer" class="cleanupDealerSelect"><option value="">Select Dealer</option></select></label>
-                  <label>Delete Type<select name="deleteType" id="dealerDeleteType"><option value="single-part">Single Part</option><option value="multiple-parts">Multiple Parts</option><option value="selected-parts">Selected Parts From Dealer</option><option value="all-scan-data">All Scan Data</option><option value="unknown-not-master">Unknown / Not in Master Scans</option><option value="bin-data">Bin Data</option><option value="master-parts">Master Parts</option><option value="full-dealer-data">Full Dealer Data</option></select></label>
+                  <label>Delete Type<select name="deleteType" id="dealerDeleteType"><option value="single-part">Single Part</option><option value="multiple-parts">Multiple Parts</option><option value="selected-parts">Selected Parts From Dealer</option><option value="all-scan-data">All Scan Data</option><option value="unknown-not-master">Unknown / Not in Master Scans</option><option value="bin-data">Bin Data</option><option value="master-parts">Master Parts</option><option value="full-dealer-data">Full Dealer Data (Permanent)</option></select></label>
                   <label>Part Number<input name="partNumber" id="dealerDeletePartNumber" placeholder="Part Number"></label>
                   <label class="span-3">Multiple Part Numbers<textarea name="parts" id="dealerDeletePartNumbers" rows="3" placeholder="One part number per line"></textarea></label>
                   <label>Date From<input name="dateFrom" id="dealerDeleteDateFrom" type="date"></label>
@@ -1286,7 +1286,7 @@
                 <form id="locationDeleteForm" class="grid-form admin-delete-form">
                   <label>Dealer Code<select name="dealerCode" id="locationDeleteDealer" class="cleanupDealerSelect"><option value="">Select Dealer</option></select></label>
                   <label>Data Location<select name="dataLocation" id="locationDeleteLocation"><option value="local">Local Storage</option><option value="server">Server</option><option value="both">Both</option></select></label>
-                  <label>Data Type<select name="dataType" id="locationDeleteType"><option value="scan-data">Scan Data</option><option value="master-data">Master Data</option><option value="bin-data">Bin Data</option><option value="transfer-history">Transfer History</option><option value="full-dealer-data">Full Dealer Data</option></select></label>
+                  <label>Data Type<select name="dataType" id="locationDeleteType"><option value="scan-data">Scan Data</option><option value="master-data">Master Data</option><option value="bin-data">Bin Data</option><option value="transfer-history">Transfer History</option><option value="full-dealer-data">Full Dealer Data (Permanent)</option></select></label>
                   <div class="actions span-3 admin-delete-actions">
                     <button id="locationCheckCountBtn" class="btn primary" type="button">Check Data Count</button>
                     <button id="locationDeleteBtn" class="btn danger-soft" type="button">Delete From Selected Location</button>
@@ -1294,6 +1294,7 @@
                     <span id="locationDeleteCount" class="admin-delete-count">Count: 0</span>
                   </div>
                 </form>
+                <p class="muted">Full Dealer Data uses Super Admin preview and confirmation for permanent server deletion. Select Both to also clear this browser's pending sync data.</p>
               </div>
               <div id="permanentCleanupPanel" class="admin-delete-panel super-admin-only hidden">
                 <div class="cleanup-warning"><strong>Super Admin only.</strong> This permanently removes dealer operational data. Normal scan deletion protections remain enabled.</div>

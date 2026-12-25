@@ -5,6 +5,7 @@ const UserDealerMapping = require('../models/UserDealerMapping');
 const registry = require('../models/registry');
 const auth = require('../routes/auth');
 const { Prisma, getPrismaClient, withDatabaseTransaction } = require('./prisma');
+const STALE_CLEANUP_LOCK_MS = 4 * 60 * 1000;
 
 // Explicitly ordered so transfer and scan references are removed before audit
 // parents and the dealer account. Shared rows survive because every operation
@@ -53,6 +54,20 @@ function stableCounts(counts) {
   return Object.fromEntries(Object.keys(counts).sort().map((key) => [key, counts[key]]));
 }
 
+async function mapWithConcurrency(items, concurrency, worker) {
+  const values = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Math.min(values.length || 1, Number(concurrency) || 1));
+  const results = new Array(values.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (nextIndex < values.length) {
+      const index = nextIndex++;
+      results[index] = await worker(values[index], index);
+    }
+  }));
+  return results;
+}
+
 function cleanupSecret() {
   return String(process.env.DEALER_CLEANUP_HMAC_SECRET || process.env.JWT_SECRET || '');
 }
@@ -98,17 +113,44 @@ async function findDealerById(dealerId) {
   return dealer;
 }
 
+async function recoverStaleCleanupLock(client, dealerId, dealerCode, now = Date.now()) {
+  const id = String(dealerId);
+  const current = await client.dealer.findUnique({
+    where: { id },
+    select: { id: true, dealerCode: true, cleanupStatus: true }
+  });
+  if (!current || cleanCode(current.dealerCode) !== cleanCode(dealerCode) || current.cleanupStatus !== 'DELETING') return false;
+  const running = await client.permanentDealerCleanupAudit.findFirst({
+    where: { targetDealerId: id, status: 'RUNNING' },
+    orderBy: { startedAt: 'desc' }
+  });
+  if (running && now - new Date(running.startedAt).getTime() < STALE_CLEANUP_LOCK_MS) return false;
+  await client.dealer.update({ where: { id }, data: { cleanupStatus: null } });
+  if (running) {
+    await client.permanentDealerCleanupAudit.update({
+      where: { jobId: running.jobId },
+      data: {
+        status: 'FAILED',
+        errorMessage: 'Cleanup lock expired before the operation completed. No partial dealer deletion was committed.',
+        completedAt: new Date(now)
+      }
+    });
+  }
+  console.warn('[dealer-cleanup] recovered stale cleanup lock', { dealerId: id, dealerCode: cleanCode(dealerCode), jobId: running?.jobId || '' });
+  return true;
+}
+
 async function impactCounts(dealerCode) {
   const code = cleanCode(dealerCode);
   if (!code) throw new CleanupError('Dealer code is missing from the selected dealer record.', 409, 'DEALER_CODE_MISSING');
-  const perTableEntries = await Promise.all(DEALER_DATA_MODELS.map(async (name) => {
+  const perTableEntries = await mapWithConcurrency(DEALER_DATA_MODELS, 6, async (name) => {
     if (name === 'LocalPartEntry') {
       return [name, await getPrismaClient().localPartEntry.count({ where: { dealerCode: code } })];
     }
     const Model = registry[name];
     if (!Model || typeof Model.countDocuments !== 'function') throw new Error(`Cleanup model is unavailable: ${name}`);
     return [name, await Model.countDocuments({ dealerCode: code })];
-  }));
+  });
   const perTable = Object.fromEntries(perTableEntries);
   perTable.UserDealerMapping = await UserDealerMapping.countDocuments({ $or: [{ dealerCode: code }, { dealerId: code }] });
   perTable.uniqueParts = await uniquePartCount(code);
@@ -144,7 +186,13 @@ async function previewDealer(dealerId) {
   const dealerCode = cleanCode(dealer.dealerCode);
   if (!dealerCode) throw new CleanupError('Dealer record has no dealer code; cleanup is blocked.', 409, 'DEALER_CODE_MISSING');
   const persistedDealer = await getPrismaClient().dealer.findUnique({ where: { id: String(dealer._id || dealer.id) }, select: { cleanupStatus: true } });
-  if (persistedDealer?.cleanupStatus === 'DELETING') throw new CleanupError('This dealer is already locked for cleanup.', 423, 'DEALER_CLEANUP_LOCKED');
+  if (persistedDealer?.cleanupStatus === 'DELETING') {
+    await withDatabaseTransaction(async (client) => {
+      await recoverStaleCleanupLock(client, String(dealer._id || dealer.id), dealerCode);
+    }, { timeout: 15000, attempts: 1 });
+  }
+  const currentDealer = await getPrismaClient().dealer.findUnique({ where: { id: String(dealer._id || dealer.id) }, select: { cleanupStatus: true } });
+  if (currentDealer?.cleanupStatus === 'DELETING') throw new CleanupError('This dealer is already locked for cleanup. Wait for the current cleanup to finish, then preview again.', 423, 'DEALER_CLEANUP_LOCKED');
   const tombstone = await getPrismaClient().deletedDealer.findUnique({ where: { targetDealerCode: dealerCode }, select: { id: true } });
   if (tombstone) throw new CleanupError('This dealer code has already been permanently retired.', 410, 'DEALER_RETIRED');
   const counts = await impactCounts(dealerCode);
@@ -333,5 +381,7 @@ module.exports = {
   previewDealer,
   makePreviewToken,
   verifyPreviewToken,
+  mapWithConcurrency,
+  recoverStaleCleanupLock,
   runDealerCleanup
 };
