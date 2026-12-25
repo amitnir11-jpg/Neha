@@ -18,7 +18,7 @@ class SettingsStore {
   static const localServerUrl = 'http://$localHostname:$localServerPort';
   static const productionServerUrl = String.fromEnvironment(
     'DAKSH_CLOUD_URL',
-    defaultValue: '',
+    defaultValue: 'https://neha-testing-testing.up.railway.app',
   );
   static const _secure = FlutterSecureStorage();
   static const _tokenKey = 'daksh_token';
@@ -86,16 +86,25 @@ class SettingsStore {
   Future<String> get serverUrl async {
     final prefs = await SharedPreferences.getInstance();
     final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
-    if (saved.isNotEmpty && !isPhoneLocalhostUrl(saved)) return saved;
     final production = normalizeServerUrl(productionServerUrl);
+    if (saved.isNotEmpty &&
+        !isPhoneLocalhostUrl(saved) &&
+        saved != normalizeServerUrl(localServerUrl)) {
+      return saved;
+    }
     if (production.isNotEmpty) return production;
+    if (saved.isNotEmpty && !isPhoneLocalhostUrl(saved)) return saved;
     return localServerUrl;
   }
 
   Future<String> get savedServerUrl async {
     final prefs = await SharedPreferences.getInstance();
     final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
-    return saved.isNotEmpty && !isPhoneLocalhostUrl(saved) ? saved : '';
+    return saved.isNotEmpty &&
+            !isPhoneLocalhostUrl(saved) &&
+            saved != normalizeServerUrl(localServerUrl)
+        ? saved
+        : '';
   }
 
   Future<String> get serverId async {

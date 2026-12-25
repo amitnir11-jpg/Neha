@@ -14,6 +14,7 @@ const { calculateInventoryLedger } = require('../services/InventoryCalculationSe
 const { summarizeAuditValuation } = require('../utils/auditValuation');
 const Inventory = require('../models/Inventory');
 const Dealer = require('../models/Dealer');
+const User = require('../models/User');
 const router = reportModule;
 const getDakshReportLogoId = typeof reportModule.getDakshReportLogoId === 'function'
   ? reportModule.getDakshReportLogoId
@@ -1042,6 +1043,34 @@ function groupedScanSummary(scans, keyFn, seedFn, memberFields = {}) {
     delete row.memberSets;
     return { ...row, uniqueParts, totalDealerStockQty: Math.max(0, row.totalQty + row.fittedQty), ...members };
   }).sort((a, b) => Number(b.scanCount || 0) - Number(a.scanCount || 0) || String(a.userName || a.dealerName || a.deviceName || '').localeCompare(String(b.userName || b.dealerName || b.deviceName || '')));
+}
+
+function applyCurrentUserDetails(rows = [], users = []) {
+  const usersByIdentity = new Map();
+  (Array.isArray(users) ? users : []).forEach((user) => {
+    const currentId = String(user.username || user.userId || user.email || '').trim();
+    const identities = [user._id, user.id, user.username, user.email].map((value) => String(value || '').trim()).filter(Boolean);
+    identities.forEach((identity) => usersByIdentity.set(identity.toLowerCase(), { ...user, currentId }));
+  });
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const identities = [row.userId, row.userName, row.loginId, row.staffName].map((value) => String(value || '').trim()).filter(Boolean);
+    const current = identities.map((identity) => usersByIdentity.get(identity.toLowerCase())).find(Boolean);
+    return current ? { ...row, userName: current.name || current.username || row.userName, userId: current.currentId || row.userId } : row;
+  });
+}
+
+async function refreshUserDealerWiseIdentity(rows = []) {
+  const identities = Array.from(new Set(rows.flatMap((row) => [row.userId, row.userName, row.loginId, row.staffName])
+    .map((value) => String(value || '').trim()).filter(Boolean)));
+  if (!identities.length) return rows;
+  const users = await User.find({ $or: [
+    // User IDs are stored as arbitrary strings by the PostgreSQL model. They
+    // can be UUIDs or CUIDs, so do not filter to Mongo-style ObjectIds here.
+    { _id: { $in: identities } },
+    { username: { $in: identities } },
+    { email: { $in: identities.map((value) => value.toLowerCase()) } }
+  ] }).select('_id username email name').lean();
+  return applyCurrentUserDetails(rows, users);
 }
 
 function selectRows(data, type) {
@@ -3629,7 +3658,8 @@ async function handleReport(req, res, type, title) {
       const localParts = await localPartsRoute.buildReportData(localQuery, req.user);
       data.localPartEntries = localParts.entries || [];
     }
-    const rows = selectRows(data, type);
+    let rows = selectRows(data, type);
+    if (type === 'user-dealer-wise') rows = await refreshUserDealerWiseIdentity(rows);
     const totals = reportTotals(data.scans || [], { visibleRows: rows.length });
     if (process.env.REPORT_PERF_LOGS === 'true') console.info('[REPORT_PERF]', JSON.stringify({
       type, durationMs: Math.round(performance.now() - perfStart), rowCount: rows.length, reconciliation: true
@@ -3724,6 +3754,7 @@ async function emailReport(req, res, type, title) {
       rows = await scanRegisterRows(req.body.filters || {});
     } else {
       rows = selectRows(await reportModule.buildReportData(req.body.filters || {}), type);
+      if (type === 'user-dealer-wise') rows = await refreshUserDealerWiseIdentity(rows);
     }
     const attachments = [];
     if (attachmentType === 'excel' || attachmentType === 'both') {
@@ -3966,3 +3997,5 @@ router.post('/device-wise/email', auth.requireAuth, auth.requireAdmin, (req, res
 module.exports = router;
 module.exports.handleReport = handleReport;
 module.exports.emailReport = emailReport;
+module.exports.applyCurrentUserDetails = applyCurrentUserDetails;
+module.exports.refreshUserDealerWiseIdentity = refreshUserDealerWiseIdentity;
