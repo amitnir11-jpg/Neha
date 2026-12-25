@@ -18,7 +18,7 @@
       if (requestedView) document.documentElement.dataset.initialView = requestedView;
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261110-print-labels-alignment-v2">
+  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-v3">
   <link rel="stylesheet" href="/variables.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/layout.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/components.css?v=20260714-app-layout-v1">
@@ -702,14 +702,19 @@
 
       <section id="binTransfer" class="view">
         <div class="toolbar"><button id="refreshBinTransferBtn" class="btn light" type="button">Refresh</button></div>
-        <div class="master-tabs" role="tablist" aria-label="Bin Transfer modes">
-          <button class="bin-transfer-tab active" type="button" role="tab" aria-selected="true" aria-controls="binTransferMainTab" data-bin-transfer-tab="binTransferMainTab">Bin Transfer</button>
-          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binSequenceTab" data-bin-transfer-tab="binSequenceTab">Bin Master</button>
-          <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binLabelPrintTab" data-bin-transfer-tab="binLabelPrintTab">Print Labels</button>
+        <div class="master-tabs bin-workspace-tabs" role="tablist" aria-label="Bin workspaces">
+          <button class="bin-transfer-tab active" type="button" role="tab" aria-selected="true" aria-controls="binWorkspaceTab" data-bin-transfer-tab="binWorkspaceTab">Bin &amp; Label Operations</button>
           <button class="bin-transfer-tab" type="button" role="tab" aria-selected="false" aria-controls="binTransferHistoryTab" data-bin-transfer-tab="binTransferHistoryTab">Transfer History</button>
         </div>
 
-        <section id="binTransferMainTab" class="bin-transfer-panel active" role="tabpanel">
+        <section id="binWorkspaceTab" class="bin-transfer-panel active" role="tabpanel">
+          <div class="bin-workspace-heading"><div><h2>Bin Transfer</h2><p>Transfer parts, manage bin locations, and generate labels.</p></div></div>
+          <div class="bin-operation-switcher" role="tablist" aria-label="Bin and label operations">
+            <button class="bin-operation-tab active" type="button" role="tab" aria-selected="true" data-bin-operation="binTransferMainTab">⇄ Transfer Parts</button>
+            <button class="bin-operation-tab" type="button" role="tab" aria-selected="false" data-bin-operation="binSequenceTab">▦ Create / Manage Bin</button>
+            <button class="bin-operation-tab" type="button" role="tab" aria-selected="false" data-bin-operation="binLabelPrintTab">▧ Generate Labels</button>
+          </div>
+        <section id="binTransferMainTab" class="bin-workspace-panel active" role="tabpanel">
           <section class="card">
             <div class="card-head">
               <h2>Bin Transfer</h2>
@@ -726,7 +731,7 @@
             <form id="binTransferForm" class="filter-grid compact-filter">
               <label>Dealer Code<select name="dealerCode" id="binTransferDealer" class="dealerSelect bin-transfer-dealer" required></select></label>
               <div class="bin-transfer-source-field"><span>Source Bin <small id="binTransferSourceCount" class="bin-transfer-bin-count">0 bins</small></span><div class="bin-transfer-source-picker"><button type="button" class="bin-transfer-source-trigger" aria-expanded="false" aria-haspopup="true" aria-controls="binTransferSourceMenu"><span class="bin-transfer-source-value">Select source bins</span><span class="bin-transfer-source-chevron" aria-hidden="true"></span></button><div id="binTransferSourceMenu" class="bin-transfer-source-menu" role="group" aria-label="Source bins" hidden><label class="bin-transfer-source-option"><input type="checkbox" class="bin-transfer-source-all"> Select All <small class="bin-transfer-source-menu-count bin-transfer-bin-count">0 bins</small></label><input type="search" class="bin-transfer-source-search" aria-label="Search source bins" placeholder="Search source bins"><div class="bin-transfer-source-options"></div></div><select name="sourceBin" id="binTransferFromBin" class="bin-transfer-from" multiple hidden><option value="ALL">All</option></select></div></div>
-              <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
+              <label>Destination Bin <small id="binTransferDestinationCount" class="bin-transfer-bin-count">0 bins</small><input type="search" class="bin-transfer-destination-search" aria-label="Search destination bins" placeholder="Search destination bins"><select name="destinationBin" id="binTransferToBin" class="bin-transfer-to"></select></label>
               <label>Part Number Search<input name="partNumber" id="binTransferPartSearch" placeholder="Enter part number to find bin"></label>
               <button id="binTransferShowPartsBtn" class="btn primary" type="button">Show Parts</button>
             </form>
@@ -759,7 +764,7 @@
           </section>
         </section>
 
-        <section id="binLabelPrintTab" class="bin-transfer-panel" role="tabpanel" hidden>
+        <section id="binLabelPrintTab" class="bin-workspace-panel" role="tabpanel" hidden>
           <div class="print-labels-workspace">
             <section class="card print-labels-form-card">
               <div class="card-head"><div><h2>Generate Labels</h2><p class="muted">Choose a process, then generate matching text or QR labels.</p></div></div>
@@ -797,48 +802,42 @@
           <section id="plainBinShowPanel" class="card" hidden><div class="card-head"><h2>Bin Location List</h2><span id="plainBinShowCount" class="muted">0 bin locations</span></div><div class="table-wrap"><table class="plain-bin-list-table"><thead><tr><th>Bin Location</th><th>Dealer</th><th>Category</th><th>Status</th></tr></thead><tbody id="plainBinShowRows"><tr><td colspan="4" class="muted">Click Show Bins to load bin locations.</td></tr></tbody></table></div></section>
         </section>
 
-        <section id="binSequenceTab" class="bin-transfer-panel" role="tabpanel" hidden>
-          <section class="card">
-            <div class="card-head"><h2>Single Bin Create</h2></div>
-            <form id="binMasterForm" class="grid-form master-form">
-              <label>Dealer Code<select name="dealerCode" class="dealerSelect"></select></label>
-              <label>Bin Code<input name="binCode" placeholder="Bin Code" required></label>
-              <label>Category<input name="category" placeholder="Category"></label>
-              <button class="btn primary admin-only form-action" type="submit">Save Bin</button>
-            </form>
-          </section>
-
-          <section class="card">
-            <div class="card-head"><h2>Sequence Bin Create</h2><span id="bulkBinStats" class="muted"></span></div>
-            <form id="bulkBinForm" class="grid-form master-form">
-              <label>Dealer Code<select name="dealerCode" class="dealerSelect"></select></label>
-              <label>Prefix<input name="prefix" placeholder="Prefix e.g. B"></label>
-              <label>Suffix<input name="suffix" placeholder="Suffix optional"></label>
-              <label>Start Number<input name="start" type="number" min="0" value="1" placeholder="Start Number" required></label>
-              <label>End Number<input name="end" type="number" min="0" value="20" placeholder="End Number" required></label>
-              <label>Padding<input name="padding" type="number" min="0" max="8" value="0" placeholder="Padding"></label>
-              <label>Category<input name="category" placeholder="Category"></label>
-              <button class="btn primary admin-only form-action" type="submit">Create Sequence</button>
-            </form>
-          </section>
-
+        <section id="binSequenceTab" class="bin-workspace-panel" role="tabpanel" hidden>
           <section class="card">
             <div class="card-head">
               <h2>BIN Management</h2>
               <div class="actions">
                 <button id="refreshBinManagementBtn" class="btn light" type="button">Refresh</button>
+                <button id="openBinCreateDialogBtn" class="btn primary admin-only" type="button">＋ Create Bin</button>
                 <button id="exportBinMasterBtn" class="btn light" type="button">Export Bin Master</button>
                 <button id="deleteSelectedBinsBtn" class="btn danger-soft admin-only" type="button">Delete Selected</button>
                 <button id="deleteAllDealerBinsBtn" class="btn danger-soft admin-only" type="button">Delete All for Dealer</button>
+                <button id="printSelectedBinsBtn" class="btn light" type="button">Print Selected</button>
               </div>
             </div>
             <div class="grid-form compact">
               <label>Dealer Code<select id="binManagementDealer" class="dealerSelect"></select></label>
               <label>Search BIN<input id="binManagementSearch" placeholder="Search BIN, name or category"></label>
+              <label>Category<select id="binManagementCategory"><option value="">All Categories</option></select></label>
+              <label>Status<select id="binManagementFilterStatus"><option value="">All Status</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
             </div>
             <div id="binManagementStatus" class="form-message"></div>
-            <div class="table-wrap master-table-wrap bin-management-wrap"><table class="bin-management-table"><thead><tr><th class="select-col"><input id="selectAllBins" type="checkbox" aria-label="Select all BINs"></th><th>Bin</th><th>Dealer</th><th>Category</th><th>Status</th><th>Available Stock</th><th class="action-col">Action</th></tr></thead><tbody id="binMasterRows"></tbody></table></div>
+            <div class="table-wrap master-table-wrap bin-management-wrap"><table class="bin-management-table"><thead><tr><th class="select-col"><input id="selectAllBins" type="checkbox" aria-label="Select all BINs on this page"></th><th>#</th><th>Bin Location</th><th>Dealer Code</th><th>Category</th><th>Status</th><th>Available Stock</th><th class="action-col">Actions</th></tr></thead><tbody id="binMasterRows"></tbody></table></div>
+            <footer class="bin-management-pagination"><span id="binMasterPageInfo">Showing 0 bins</span><div><label>Rows <select id="binMasterPageSize"><option>25</option><option>50</option><option>100</option></select></label><button id="binMasterPrevPageBtn" class="btn light" type="button">‹</button><span id="binMasterPageButtons">1 / 1</span><button id="binMasterNextPageBtn" class="btn light" type="button">›</button></div></footer>
           </section>
+        </section>
+
+        <dialog id="binCreateDialog" class="bin-create-dialog" aria-labelledby="binCreateDialogTitle">
+          <div class="bin-create-dialog-card"><header><div><h2 id="binCreateDialogTitle">Create Bin</h2><p>Choose single bin or sequence creation.</p></div><button id="closeBinCreateDialogBtn" class="btn light" type="button" aria-label="Close">×</button></header>
+            <div class="bin-create-choice"><button id="showSingleBinCreateBtn" class="btn primary" type="button">Single Bin</button><button id="showSequenceBinCreateBtn" class="btn light" type="button">Sequence Bin</button></div>
+            <form id="binMasterForm" class="grid-form master-form bin-create-form">
+              <label>Dealer Code<select name="dealerCode" class="dealerSelect"></select></label><label>Bin Code<input name="binCode" placeholder="Bin Code" required></label><label>Category<input name="category" placeholder="Category"></label><button class="btn primary admin-only form-action" type="submit">Save Bin</button>
+            </form>
+            <form id="bulkBinForm" class="grid-form master-form bin-create-form" hidden>
+              <label>Dealer Code<select name="dealerCode" class="dealerSelect"></select></label><label>Prefix<input name="prefix" placeholder="Prefix e.g. B"></label><label>Suffix<input name="suffix" placeholder="Suffix optional"></label><label>Start Number<input name="start" type="number" min="0" value="1" required></label><label>End Number<input name="end" type="number" min="0" value="20" required></label><label>Padding<input name="padding" type="number" min="0" max="8" value="0"></label><label>Category<input name="category" placeholder="Category"></label><button class="btn primary admin-only form-action" type="submit">Create Sequence</button><span id="bulkBinStats" class="muted"></span>
+            </form>
+          </div>
+        </dialog>
         </section>
 
         <section id="binTransferHistoryTab" class="bin-transfer-panel" role="tabpanel" hidden>
@@ -1010,7 +1009,7 @@
         <div class="master-tabs" role="tablist" aria-label="Master Data sections">
           <button class="master-tab active" type="button" role="tab" aria-selected="true" aria-controls="partMasterTab" data-master-tab="partMasterTab">Part Master</button>
           <button class="master-tab" type="button" role="tab" aria-selected="false" aria-controls="dealerAuditTab" data-master-tab="dealerAuditTab">Dealer Master / Audit Setup</button>
-          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="userApprovalTab" data-master-tab="userApprovalTab">User Login Approval</button>
+          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="userApprovalTab" data-master-tab="userApprovalTab">User &amp; Session Control</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="adminDeleteMasterTab" data-master-tab="adminDeleteMasterTab">Admin Delete Manager</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="scanModificationHistoryTab" data-master-tab="scanModificationHistoryTab">Scan Modification History</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="backupTab" data-master-tab="backupTab">Backup</button>
@@ -1161,12 +1160,47 @@
           </section>
 
           <section id="userApprovalTab" class="master-tab-panel admin-only" role="tabpanel" hidden>
-            <section class="card admin-only">
-              <div class="card-head">
-                <h2>User Login Approval</h2>
-                <div class="actions"><button id="refreshUsersBtn" class="btn light" type="button">Refresh Users</button></div>
+            <section class="user-session-page">
+              <header class="user-session-heading"><div><h2>User Login Approval</h2><p>Create, approve and manage application users.</p></div><div class="user-session-heading-actions"><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh Users</button><button id="openCreateUserModalBtn" class="btn primary" type="button">＋ Create User</button></div></header>
+              <div class="user-session-summary" aria-live="polite">
+                <article class="user-summary-card"><span>Total Users</span><strong id="userSummaryTotal">0</strong></article>
+                <article class="user-summary-card enabled"><span>Enabled Users</span><strong id="userSummaryEnabled">0</strong></article>
+                <article class="user-summary-card logged"><span>Logged-In Users</span><strong id="userSummaryLoggedIn">0</strong></article>
+                <article class="user-summary-card offline"><span>Offline Users</span><strong id="userSummaryOffline">0</strong></article>
+                <article class="user-summary-card sessions"><span>Active Sessions</span><strong id="userSummarySessions">0</strong></article>
               </div>
-              <form id="createUserForm" class="grid-form">
+              <form id="userManagementFilters" class="user-session-filters" onsubmit="return false">
+                <label class="user-filter-search">Search<input id="userSearchInput" type="search" placeholder="User name, User ID or email..."></label>
+                <label>Role<select id="userRoleFilter"><option value="">All Roles</option><option value="super_admin">Super Admin</option><option value="admin">Admin</option><option value="audit_user">Audit User</option><option value="mobile_user">Mobile User</option></select></label>
+                <label>Dealer<select id="userDealerFilter"><option value="">All Dealers</option></select></label>
+                <label>Account<select id="userAccountFilter"><option value="">All Status</option><option value="enabled">Enabled</option><option value="blocked">Blocked</option><option value="approved">Approved</option><option value="pending">Pending</option></select></label>
+                <label>Session<select id="userSessionFilter"><option value="">All Sessions</option><option value="Active">Logged In</option><option value="Offline">Offline</option><option value="Expired">Expired</option></select></label>
+                <button id="forceLogoutSelectedBtn" class="btn danger user-bulk-logout" type="button" disabled>⏻ Force Logout Selected (0)</button>
+              </form>
+              <section class="card admin-only user-management-card">
+              <div class="table-wrap user-management-table-wrap">
+                <table class="user-management-table">
+                  <colgroup><col class="user-col-select"><col class="user-col-name"><col class="user-col-id"><col class="user-col-email"><col class="user-col-role"><col class="user-col-dealer"><col class="user-col-approval"><col class="user-col-account"><col class="user-col-session"><col class="user-col-login"><col class="user-col-activity"><col class="user-col-device"><col class="user-col-actions"></colgroup>
+                  <thead>
+                    <tr>
+                      <th class="user-sticky-select"><input id="selectVisibleUsers" type="checkbox" aria-label="Select visible users"></th>
+                      <th class="user-sticky-name">User Name</th>
+                      <th class="user-sticky-id">User ID</th>
+                      <th>Registered Email</th><th>Role</th><th>Dealer Access</th><th>Approval Status</th><th>Account Status</th><th>Session Status</th><th>Login Time</th><th>Last Activity</th><th>Device</th>
+                      <th class="user-sticky-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="userRows"></tbody>
+                </table>
+              </div>
+              <footer class="user-management-pagination"><span id="userPageInfo">Showing 0 users</span><div><button id="userPrevPageBtn" class="btn light" type="button">‹</button><span id="userPageButtons"></span><button id="userNextPageBtn" class="btn light" type="button">›</button></div></footer>
+            </section>
+            </section>
+
+            <div id="createUserModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="createUserTitle">
+              <div class="modal-card user-edit-card">
+                <div class="card-head"><h2 id="createUserTitle">Create User</h2><button id="closeCreateUserModalBtn" class="btn light" type="button">Close</button></div>
+                <form id="createUserForm" class="grid-form user-edit-form">
                 <label>Name<input name="name" required></label>
                 <label>Username<input name="username" required></label>
                 <label>Registered Email<input name="email" type="email" required></label>
@@ -1176,31 +1210,10 @@
                 <label class="span-3">Dealer Access<select name="dealerAccess" id="createUserDealerAccess" class="dealer-access-select"></select><span id="createUserDealerAccessBox" class="dealer-access-selected-box">Select dealer access</span></label>
                 <label class="toggle"><input name="approved" type="checkbox" checked>Approve login now</label>
                 <label class="toggle"><input name="active" type="checkbox" checked>Active</label>
-                <div class="actions span-3">
-                  <button class="btn primary" type="submit">Create User</button>
-                </div>
-              </form>
-              <div class="table-wrap user-management-table-wrap">
-                <table class="user-management-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>User ID</th>
-                      <th>Registered Email</th>
-                      <th>Role</th>
-                      <th>Dealer Access</th>
-                      <th>Approved</th>
-                      <th>Active</th>
-                      <th>Session Status</th>
-                      <th>Last Activity</th>
-                      <th>Device</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="userRows"></tbody>
-                </table>
+                  <div class="actions span-3 user-edit-actions"><button id="cancelCreateUserBtn" class="btn light" type="button">Cancel</button><button class="btn primary" type="submit">Create User</button></div>
+                </form>
               </div>
-            </section>
+            </div>
 
             <div id="editUserModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editUserTitle">
               <div class="modal-card user-edit-card">
@@ -1220,6 +1233,7 @@
                   <label class="toggle"><input name="approved" type="checkbox">Approved</label>
                   <label class="toggle"><input name="active" type="checkbox">Active</label>
                   <div class="actions span-3">
+                    <button id="cancelEditUserBtn" class="btn light" type="button">Cancel</button>
                     <button class="btn primary" type="submit">Save User</button>
                     <span id="editUserMessage" class="form-message"></span>
                   </div>
@@ -1825,7 +1839,8 @@
   <script src="/js/excel-upload-history.js?v=20261019-review-v1"></script>
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
-  <script src="/ui.js?v=20261223-reliable-logout-v1"></script>
+  <script src="/js/bin-transfer-search.js?v=20261225-search-v1"></script>
+  <script src="/ui.js?v=20261225-user-approval-layout-v3"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261225-inline-tabs-v1"></script>
 </body>

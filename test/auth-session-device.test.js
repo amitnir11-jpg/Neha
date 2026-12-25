@@ -150,15 +150,16 @@ test('simultaneous logins serialize so only one device acquires the session', as
   }
 });
 
-test('an abandoned session stays active until explicit logout', () => {
+test('abandoned sessions expire after the configured inactivity timeout', () => {
   const now = Date.now();
-  const user = { activeSessionId: 'stale-session', activeSessionLastActivityAt: new Date(now - 60001) };
-  assert.equal(current(user, 'stale-session', now), true);
-  assert.equal(sessionInfo(user, DEFAULT_SESSION_SETTINGS, now).status, 'Active');
+  const user = { activeSessionId: 'stale-session', activeSessionLastActivityAt: new Date(now - 61000) };
+  const settings = { ...DEFAULT_SESSION_SETTINGS, sessionExpiryTimeoutSeconds: 60 };
+  assert.equal(current(user, 'stale-session', now, 60000), false);
+  assert.equal(sessionInfo(user, settings, now).status, 'Expired');
   assert.deepEqual(sessionInfo({ activeSessionId: '' }, DEFAULT_SESSION_SETTINGS, now).status, 'Offline');
 });
 
-test('a later login cannot replace a session until explicit logout', async () => {
+test('a later login recovers an abandoned session after timeout', async () => {
   const original = {
     findOne: User.findOne,
     findOneAndUpdate: User.findOneAndUpdate,
@@ -169,8 +170,8 @@ test('a later login cannot replace a session until explicit logout', async () =>
     _id: 'user-expired',
     username: 'operator',
     activeSessionId: 'old-session',
-    activeSessionStartedAt: new Date(Date.now() - 120000),
-    activeSessionLastActivityAt: new Date(Date.now() - 120000),
+    activeSessionStartedAt: new Date(Date.now() - 7200000),
+    activeSessionLastActivityAt: new Date(Date.now() - 7200000),
     activeSessionDeviceId: 'APK-OLD',
     activeSessionDeviceType: 'Android APK'
   };
@@ -183,9 +184,10 @@ test('a later login cannot replace a session until explicit logout', async () =>
       return { ...user };
     };
     AuditLog.create = async entry => { events.push(entry); return {}; };
-    await assert.rejects(start(user, windowsRequest('WEB-PC-999')), error => error.code === 'ACTIVE_SESSION_EXISTS');
-    assert.equal(user.activeSessionId, 'old-session');
-    assert.equal(events.some(entry => entry.eventType === 'auth.session.timeout'), false);
+    const result = await start(user, windowsRequest('WEB-PC-999'));
+    assert.notEqual(result.sessionId, 'old-session');
+    assert.equal(user.activeSessionId, result.sessionId);
+    assert.equal(events.some(entry => entry.eventType === 'auth.session.timeout'), true);
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;
@@ -194,7 +196,7 @@ test('a later login cannot replace a session until explicit logout', async () =>
   }
 });
 
-test('old sessions remain valid beyond the former inactivity timeout', async () => {
+test('heartbeat expires an abandoned session after the configured timeout', async () => {
   const original = {
     findOne: User.findOne,
     findOneAndUpdate: User.findOneAndUpdate,
@@ -205,8 +207,8 @@ test('old sessions remain valid beyond the former inactivity timeout', async () 
     _id: 'user-timeout',
     username: 'operator',
     activeSessionId: 'expired-session',
-    activeSessionLastActivityAt: new Date(Date.now() - 120000),
-    activeSessionStartedAt: new Date(Date.now() - 180000),
+    activeSessionLastActivityAt: new Date(Date.now() - 7200000),
+    activeSessionStartedAt: new Date(Date.now() - 7200000),
     activeSessionDeviceId: 'APK-OLD',
     activeSessionDeviceType: 'Android APK'
   };
@@ -219,9 +221,9 @@ test('old sessions remain valid beyond the former inactivity timeout', async () 
       return { ...user };
     };
     AuditLog.create = async entry => { events.push(entry); return {}; };
-    assert.equal(await validate(user, 'expired-session', windowsRequest('WEB-PC-999')), true);
-    assert.equal(user.activeSessionId, 'expired-session');
-    assert.equal(events.filter(entry => entry.eventType === 'auth.session.timeout').length, 0);
+    assert.equal(await validate(user, 'expired-session', windowsRequest('WEB-PC-999')), false);
+    assert.equal(user.activeSessionId, '');
+    assert.equal(events.filter(entry => entry.eventType === 'auth.session.timeout').length, 1);
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;
@@ -264,6 +266,8 @@ test('force logout revokes the active session and records the administrator acti
     assert.equal(await validate(user, 'session-to-revoke', windowsRequest('APK-OLD')), false);
     assert.equal(events[0].eventType, 'auth.force_logout');
     assert.equal(events[0].metadata.performedByUserId, 'admin-1');
+    assert.equal(events[0].actorId, 'admin-1');
+    assert.equal(events[0].metadata.affectedUserId, 'user-force');
   } finally {
     User.findOne = original.findOne;
     User.findOneAndUpdate = original.findOneAndUpdate;

@@ -90,7 +90,8 @@ async function saveSettings(input = {}, updatedBy = '') {
 }
 
 function timeoutMs(settings = DEFAULT_SESSION_SETTINGS) {
-  return Number.MAX_SAFE_INTEGER;
+  const timeoutSeconds = Number(settings?.sessionExpiryTimeoutSeconds);
+  return (Number.isFinite(timeoutSeconds) ? Math.max(30, Math.min(3600, timeoutSeconds)) : 3600) * 1000;
 }
 
 function deviceType(req = {}) {
@@ -126,13 +127,14 @@ function canForceLogoutRole(actorRole, targetRole) {
 }
 
 async function audit(eventType, user, req, extras = {}) {
+  const forcedByAdmin = eventType === 'auth.force_logout' && req?.user;
   return AuditLog.create({
     eventType,
     module: 'authentication',
     severity: eventType.includes('failed') || eventType.includes('rejected') ? 'warning' : 'info',
-    actorId: clean(user?._id || user?.id),
-    actorName: clean(user?.username || req?.body?.username || req?.body?.login),
-    actorRole: clean(user?.role),
+    actorId: clean(forcedByAdmin ? req.user.id : user?._id || user?.id),
+    actorName: clean(forcedByAdmin ? req.user.username : user?.username || req?.body?.username || req?.body?.login),
+    actorRole: clean(forcedByAdmin ? req.user.role : user?.role),
     sessionId: clean(extras.sessionId),
     deviceId: clean(extras.deviceId || req?.body?.deviceId || user?.activeSessionDeviceId),
     dealerCode: clean(extras.dealerCode || req?.body?.dealerCode || user?.activeSessionDealerCode).toUpperCase(),
@@ -143,7 +145,10 @@ async function audit(eventType, user, req, extras = {}) {
       deviceType: clean(extras.deviceType || user?.activeSessionDeviceType || deviceType(req)),
       reason: clean(extras.reason),
       performedByUserId: clean(req?.user?.id),
-      performedByUsername: clean(req?.user?.username)
+      performedByUsername: clean(req?.user?.username),
+      affectedUserId: clean(user?._id || user?.id),
+      affectedUsername: clean(user?.username),
+      affectedUserRole: clean(user?.role)
     }
   });
 }
