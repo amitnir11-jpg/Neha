@@ -247,7 +247,6 @@ async function hydratePlainBinAvailableParts(items = [], input = {}) {
       continue;
     }
     const parts = await findBinParts({ dealerCode, binLocation: item.binLocation, category: input.category });
-    if (!parts.length) continue;
     const partNumbers = new Set();
     parts.forEach((part) => {
       if (part.partNumber) partNumbers.add(cleanCode(part.partNumber));
@@ -809,10 +808,16 @@ router.post('/bin-location-label-pdf', auth.requireAuth, async (req, res) => {
     if (!items.length) return res.status(400).json({ success: false, message: 'At least one bin location is required' });
     const format = clean(req.body.format || 'pdf').toLowerCase();
     if (clean(req.body.outputMode).toLowerCase() === 'part-bin-qr') {
-      const labels = partBinQrLabelItems(items);
-      if (!labels.length) return res.status(400).json({ success: false, message: 'Enter Part Numbers or choose Selected Bin + Available Parts for QR + Bin + Part Number labels.' });
-      if (format === 'json') return res.json({ success: true, outputMode: 'part-bin-qr', items: await attachQrImages(labels, 'part', 'combined') });
-      const pdf = await renderLabelsPdf(labels, { ...req.body, mode: 'combined' }, 'part');
+      let labels = partBinQrLabelItems(items);
+      // A selected bin is still a valid label when it currently has no stock.
+      // In that case generate a bin-only QR label instead of dropping the bin
+      // and misleading the user that no bin was selected.
+      const binOnlyFallback = labels.length === 0 && items.some(item => item.includeAvailableParts);
+      if (binOnlyFallback) labels = items.map(item => ({ ...item, binOnly: true }));
+      if (!labels.length) return res.status(400).json({ success: false, message: 'Enter Part Numbers or select a bin with available parts for QR + Bin + Part Number labels.' });
+      const labelType = binOnlyFallback ? 'bin' : 'part';
+      if (format === 'json') return res.json({ success: true, outputMode: 'part-bin-qr', items: await attachQrImages(labels, labelType, 'combined'), binOnlyFallback });
+      const pdf = await renderLabelsPdf(labels, { ...req.body, mode: 'combined' }, labelType);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', 'attachment; filename="Daksh_QR_Bin_Part_Labels.pdf"');
       return res.send(pdf);

@@ -14070,6 +14070,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }
     const first = items[0];
     if (outputMode === 'part-bin-qr') {
+      if (first.binOnly) {
+        target.innerHTML = `<article class="plain-label-preview-sheet qr"><img src="${escapeHtml(first.dataUrl || '')}" alt="QR for bin ${escapeHtml(first.binLocation || '')}"><div><strong>${escapeHtml(first.binLocation || '')}</strong><b>Bin label</b><small>No available parts</small></div></article>`;
+        return;
+      }
       target.innerHTML = `<article class="plain-label-preview-sheet qr"><img src="${escapeHtml(first.dataUrl || '')}" alt="QR for ${escapeHtml(first.partNumber || '')}"><div><strong>${escapeHtml(first.binLocation || '')}</strong><b>${escapeHtml(first.partNumber || '')}</b><small>QR + Bin + Part Number</small></div></article>`;
       return;
     }
@@ -14090,7 +14094,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const data = await api('/api/qr/bin-location-label-pdf', { method: 'POST', body: { items, format: 'json', ...options } });
     if (requestId !== plainBinPreviewRequestId) return;
     renderPlainBinPreview(data.items || [], options.outputMode);
-    setText('plainBinPreviewStatus', `${data.items?.length || 0} label${data.items?.length === 1 ? '' : 's'} ready. Preview uses the same label data as the PDF.`);
+    setText('plainBinPreviewStatus', data.binOnlyFallback
+      ? `${data.items?.length || 0} bin label${data.items?.length === 1 ? '' : 's'} ready. No available parts were found; the selected bin QR label is shown.`
+      : `${data.items?.length || 0} label${data.items?.length === 1 ? '' : 's'} ready. Preview uses the same label data as the PDF.`);
   }
 
   function schedulePlainBinPreview() {
