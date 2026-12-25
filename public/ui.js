@@ -11741,7 +11741,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           }))
         }
       });
-      selectedParts.forEach((part) => state.binTransferPartDrafts.delete(binTransferPartDraftKey(part.partNumber, part.currentBin)));
+      selectedParts.forEach((part) => {
+        state.binTransferPartDrafts.delete(binTransferPartDraftKey(part.partNumber, part.currentBin));
+        const row = $$('#binTransferPartsRows tr[data-part]').find((item) =>
+          binTransferPartDraftKey(item.dataset.part, item.dataset.currentBin) === binTransferPartDraftKey(part.partNumber, part.currentBin)
+        );
+        const checkbox = row?.querySelector('.bin-transfer-check');
+        if (checkbox) checkbox.checked = false;
+      });
       captureBinTransferPartDrafts();
       await refreshAfterBinTransfer();
       state.binTransferExplicitDestinationBin = '';
@@ -11761,7 +11768,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (criteria.fromBins.length === 1) await loadBinTransferDestinationBins(criteria.dealerCode, criteria.fromBins[0], criteria.toBin).catch(() => null);
     await Promise.all([
       loadBinTransferHistory().catch(() => null),
-      loadBinTransferParts(activeBinTransferForm()).catch(() => null),
       loadScanHistory().catch(() => null)
     ]);
     queueDashboardRefresh(300);
