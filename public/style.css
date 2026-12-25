@@ -12968,16 +12968,16 @@ tbody tr:hover td {
 .user-management-table .user-sticky-select { left:0; }
 .user-management-table .user-sticky-name { left:40px; }
 .user-management-table .user-sticky-id { left:185px; }
-.user-management-table thead .user-sticky-select,.user-management-table thead .user-sticky-name,.user-management-table thead .user-sticky-id { z-index:5; background:#eaf1fc; }
+.user-management-table thead .user-sticky-select,.user-management-table thead .user-sticky-name,.user-management-table thead .user-sticky-id { z-index:8 !important; background:#eaf1fc; }
 .user-management-table .user-sticky-actions { position:sticky; right:0; z-index:2; background:#fff; box-shadow:-4px 0 8px #17243b0c; }
 .user-management-table tbody tr:nth-child(even) .user-sticky-actions { background:#f8fbff; }
-.user-management-table thead .user-sticky-actions { z-index:5; background:#eaf1fc; }
+.user-management-table thead .user-sticky-actions { z-index:8 !important; background:#eaf1fc; }
 .user-actions-content { display:flex; align-items:center; justify-content:flex-end; gap:6px; overflow:visible; }
 .user-actions-cell .forceLogoutUserBtn { min-height:30px; padding:5px 9px; font-size:11px; white-space:nowrap; }
 .user-actions-cell .forceLogoutUserBtn:disabled { opacity:.48; cursor:not-allowed; }
 .user-row-actions-toggle { width:34px; height:32px; border:1px solid #cbd5e1; border-radius:7px; background:#fff; color:#25344b; font-size:17px; font-weight:800; cursor:pointer; }
 .user-row-actions-menu { position:fixed; inset:auto; margin:0; padding:5px; width:205px; max-height:70vh; overflow:auto; border:1px solid #d6dfeb; border-radius:9px; background:white; box-shadow:0 12px 32px #17243b33; z-index:1200; }
-.user-row-actions-menu:popover-open { position:fixed; }
+.user-row-actions-menu[hidden] { display:none !important; }
 .user-row-actions-menu button { display:block; width:100%; padding:8px 10px; border:0; border-radius:5px; background:transparent; color:#26364f; text-align:left; font-size:12px; cursor:pointer; }
 .user-row-actions-menu button:hover { background:#f0f4fa; }
 .user-row-actions-menu button:disabled { color:#9aa5b5; cursor:not-allowed; }

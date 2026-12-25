@@ -11760,8 +11760,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     $$('.bin-transfer-from').forEach((select) => setSourceBins(select, criteria.fromBin && criteria.fromBin !== 'ALL' ? criteria.fromBin.split(',') : ['ALL']));
     if (criteria.fromBins.length === 1) await loadBinTransferDestinationBins(criteria.dealerCode, criteria.fromBins[0], criteria.toBin).catch(() => null);
     await Promise.all([
-      loadBinTransferParts(activeBinTransferForm()).catch(() => null),
       loadBinTransferHistory().catch(() => null),
+      loadBinTransferParts(activeBinTransferForm()).catch(() => null),
       loadScanHistory().catch(() => null)
     ]);
     queueDashboardRefresh(300);
@@ -13611,6 +13611,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const visibleUsers = rows.slice((userListPage - 1) * USER_LIST_PAGE_SIZE, userListPage * USER_LIST_PAGE_SIZE);
     const userRows = $('#userRows');
     if (!userRows) return;
+    document.querySelectorAll('.user-row-actions-menu[data-portal="true"]').forEach((menu) => menu.remove());
     userRows.innerHTML = visibleUsers.map((user) => {
       const session = user.session || { status: 'Offline' };
       const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
@@ -13638,7 +13639,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         <td class="user-actions-cell user-sticky-actions">
           <div class="user-actions-content">
           <button class="btn danger forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻ Force Logout</button>
-          <button class="user-row-actions-toggle" type="button" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" popover="auto">
+          <button class="user-row-actions-toggle" type="button" data-menu-id="${menuId}" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" hidden>
             <button type="button" data-user-action="edit">Edit</button>
             <button type="button" data-user-action="approve" ${user.approved ? 'disabled' : ''}>Approve</button>
             <button type="button" data-user-action="toggle">${user.active ? 'Block' : 'Unblock'}</button>
@@ -13654,10 +13655,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     `;
     }).join('');
     userRows.querySelectorAll('.user-row-actions-menu').forEach((menu) => {
-      menu.addEventListener('toggle', (event) => {
-        if (event.newState === 'closed') menu.parentElement?.querySelector('.user-row-actions-toggle')?.setAttribute('aria-expanded', 'false');
+      menu.addEventListener('click', (event) => {
+        const actionButton = event.target.closest('[data-user-action]');
+        if (!actionButton || actionButton.disabled) return;
+        closeUserActionsMenu(menu);
+        handleUserAction({ dataset: menu.dataset }, actionButton.dataset.userAction).catch((error) => toast(error.message, 'error'));
       });
     });
+    syncUserStickyOffsets();
     const pageInfo = $('#userPageInfo');
     if (pageInfo) pageInfo.textContent = rows.length ? `Showing ${(userListPage - 1) * USER_LIST_PAGE_SIZE + 1} to ${Math.min(userListPage * USER_LIST_PAGE_SIZE, rows.length)} of ${rows.length} users` : 'Showing 0 users';
     const buttons = $('#userPageButtons');
@@ -13795,17 +13800,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function positionUserActionsMenu(button) {
-    const menu = button?.parentElement?.querySelector('.user-row-actions-menu');
+    const menu = button?.dataset?.menuId ? document.getElementById(button.dataset.menuId) : null;
     if (!menu) return;
-    document.querySelectorAll('.user-row-actions-menu:popover-open').forEach((openMenu) => {
-      if (openMenu !== menu) openMenu.hidePopover();
+    document.querySelectorAll('.user-row-actions-menu:not([hidden])').forEach((openMenu) => {
+      if (openMenu !== menu) closeUserActionsMenu(openMenu);
     });
-    if (menu.matches(':popover-open')) {
-      menu.hidePopover();
-      button.setAttribute('aria-expanded', 'false');
+    if (!menu.hidden) {
+      closeUserActionsMenu(menu);
       return;
     }
-    try { menu.showPopover(); } catch { return; }
+    document.body.appendChild(menu);
+    menu.dataset.portal = 'true';
+    menu.hidden = false;
     button.setAttribute('aria-expanded', 'true');
     const anchor = button.getBoundingClientRect();
     const width = menu.offsetWidth || 200;
@@ -13817,6 +13823,23 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       : Math.max(8, anchor.top - height - 6);
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeUserActionsMenu(menu) {
+    if (!menu) return;
+    menu.hidden = true;
+    const button = document.querySelector(`.user-row-actions-toggle[data-menu-id="${CSS.escape(menu.id)}"]`);
+    button?.setAttribute('aria-expanded', 'false');
+  }
+
+  function syncUserStickyOffsets() {
+    const table = $('.user-management-table');
+    const header = table?.tHead?.rows?.[0];
+    if (!header) return;
+    const selectWidth = header.querySelector('.user-sticky-select')?.getBoundingClientRect().width || 40;
+    const nameWidth = header.querySelector('.user-sticky-name')?.getBoundingClientRect().width || 145;
+    table.querySelectorAll('.user-sticky-name').forEach((cell) => { cell.style.left = `${Math.round(selectWidth)}px`; });
+    table.querySelectorAll('.user-sticky-id').forEach((cell) => { cell.style.left = `${Math.round(selectWidth + nameWidth)}px`; });
   }
 
   async function saveEditedUser(event) {
@@ -18160,16 +18183,19 @@ if (expectedBin && expectedDealer &&
         }).catch((error) => toast(error.message, 'error'));
         return;
       }
-      const actionButton = event.target.closest('[data-user-action]');
-      if (actionButton) {
-        const data = actionButton.closest('tr')?.querySelector('.user-action-data');
-        if (!data || actionButton.disabled) return;
-        const control = { dataset: data.dataset };
-        handleUserAction(control, actionButton.dataset.userAction).catch((error) => toast(error.message, 'error'));
-        actionButton.closest('[popover]')?.hidePopover?.();
-        actionButton.closest('tr')?.querySelector('.user-row-actions-toggle')?.setAttribute('aria-expanded', 'false');
-      }
     });
+    document.addEventListener('pointerdown', (event) => {
+      if (event.target.closest?.('.user-row-actions-menu, .user-row-actions-toggle')) return;
+      document.querySelectorAll('.user-row-actions-menu:not([hidden])').forEach(closeUserActionsMenu);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll('.user-row-actions-menu:not([hidden])').forEach(closeUserActionsMenu);
+    });
+    $('.user-management-table-wrap')?.addEventListener('scroll', () => {
+      document.querySelectorAll('.user-row-actions-menu:not([hidden])').forEach(closeUserActionsMenu);
+    }, { passive: true });
+    window.addEventListener('resize', syncUserStickyOffsets, { passive: true });
     $('#userRows')?.addEventListener('change', (event) => {
       if (event.target.matches('.user-row-select')) updateUserBulkButton();
     });

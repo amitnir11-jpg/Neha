@@ -15,12 +15,16 @@ test('User name and user ID have distinct fixed columns and logout remains in Ac
   assert.match(css, /\.user-management-table \.user-sticky-id \{ left:185px; \}/);
 });
 
-test('User action popovers are positioned beside their row and constrained to the viewport', () => {
+test('User action menus are moved out of table overflow and positioned beside their row', () => {
   assert.match(ui, /positionUserActionsMenu\(menuToggle\)/);
-  assert.match(ui, /menu\.showPopover\(\)/);
+  assert.match(ui, /document\.body\.appendChild\(menu\)/);
   assert.match(ui, /window\.innerWidth - width - 8/);
   assert.match(ui, /anchor\.top - height - 6/);
-  assert.match(css, /\.user-row-actions-menu:popover-open \{ position:fixed; \}/);
+  assert.match(ui, /document\.addEventListener\('pointerdown'/);
+  assert.match(ui, /event\.key !== 'Escape'/);
+  assert.match(css, /\.user-row-actions-menu\[hidden\] \{ display:none !important; \}/);
+  assert.match(css, /user-sticky-id \{ left:185px; \}/);
+  assert.match(ui, /syncUserStickyOffsets\(\)/);
 });
 
 test('Create and Edit use centered compact dialogs and retain blank credential reset fields', () => {
