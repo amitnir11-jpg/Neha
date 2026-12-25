@@ -9959,18 +9959,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return params.toString();
   }
 
-  function syncPartMasterSelectionFromTable() {
-    const body = $('#partMasterRows');
-    if (!body) return Array.from(state.partMasterSelected);
-    $$('.part-row-select', body).forEach((checkbox) => {
-      const code = String(checkbox.dataset.partNumber || '').trim();
-      if (!code) return;
-      if (checkbox.checked) state.partMasterSelected.add(code);
-      else state.partMasterSelected.delete(code);
-    });
-    return Array.from(state.partMasterSelected);
-  }
-
   function clearPartSearch(message = '') {
     state.partSearchRequestId += 1;
     state.masterSearch = { ...state.masterSearch, q: '', page: 1, limit: 10, total: 0 };
@@ -10516,7 +10504,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const target = auditPriceRefreshTarget();
       if (!target.dealer || !target.ongoing) throw new Error('Select one dealer with an ongoing current audit.');
       const updateFor = $('input[name="updateFor"]:checked')?.value || 'all';
-      const partNumbers = updateFor === 'selected' ? syncPartMasterSelectionFromTable() : null;
+      const partNumbers = updateFor === 'selected' ? Array.from(state.partMasterSelected) : null;
       if (updateFor === 'selected' && !partNumbers.length) throw new Error('Select one or more parts from the current Part List first.');
       const uploadFile = $('#auditPriceUploadFile')?.files?.[0];
       const source = $('input[name="priceSource"]:checked')?.value || 'master';
@@ -17698,7 +17686,7 @@ if (expectedBin && expectedDealer &&
     $('#cancelPartEditBtn')?.addEventListener('click', () => { $('#partEntryForm').reset(); setPartEntryMode('add'); });
     $('#addPartTopBtn')?.addEventListener('click', () => setPartEntryMode('add'));
     $('#editPartTopBtn')?.addEventListener('click', () => {
-      const selected = syncPartMasterSelectionFromTable();
+      const selected = Array.from(state.partMasterSelected);
       if (selected.length !== 1) return toast('Select exactly one part in the Part List to edit.', 'error');
       editPartEntry(selected[0]);
     });
