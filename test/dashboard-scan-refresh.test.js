@@ -70,3 +70,15 @@ test('scan socket events update only the bounded recent-scan list', () => {
   assert.match(source, /socket\.on\('scan:new', \(scan = \{\}\) => prependRecentScan\(scan\)\)/);
   assert.match(source, /socket\.on\('scan:saved', \(scan = \{\}\) => prependRecentScan\(scan\)\)/);
 });
+
+test('scan events mark loaded dashboard values stale without forcing an aggregate', () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const start = source.indexOf('  function scheduleDashboardRefreshAfterScan() {');
+  const end = source.indexOf('\n  async function handleNewScan(', start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const schedule = source.slice(start, end);
+  assert.match(schedule, /updateDashboardRefreshMeta\('A scan was saved/);
+  assert.doesNotMatch(schedule, /loadDashboard\s*\(/);
+  assert.doesNotMatch(schedule, /800/);
+});

@@ -95,6 +95,17 @@ class LocalDatabase {
         where: 'localId = ?', whereArgs: [record.localId]);
   }
 
+  Future<void> updateResolvedScans(List<ScanRecord> records) async {
+    if (records.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final record in records) {
+        await txn.update('scans', record.toMap(),
+            where: 'localId = ?', whereArgs: [record.localId]);
+      }
+    });
+  }
+
   Future<List<ScanRecord>> pendingScans(
       {int limit = 200, bool includeFailed = false}) async {
     final db = await database;

@@ -199,6 +199,7 @@ async function optionalAuth(req, res, next) {
     if (!freshUser || !isUserActive(freshUser) || !sessionIsCurrent(claims, freshUser)
       || !await authSessions.validate(freshUser, claims.sid, req)) throw new Error('Session is no longer active');
     req.user = claims;
+    req.authenticatedUser = freshUser;
     return next();
   } catch (error) {
     req.user = null;
@@ -228,9 +229,11 @@ async function requireAuth(req, res, next) {
         message: req.authTokenPresent ? 'Auth expired: please login again' : 'Login required'
       });
     }
-    const freshUser = await User.findOne({ _id: req.user.id, approved: { $ne: false } }).lean();
-    if (!freshUser || !isUserActive(freshUser) || !sessionIsCurrent(req.user, freshUser)
-      || !await authSessions.validate(freshUser, req.user.sid, req)) {
+    // optionalAuth already fetched this user and checked the current session
+    // during this request. Reuse that result so requireAuth does not repeat
+    // two database validations while still checking revocation on every request.
+    const freshUser = req.authenticatedUser;
+    if (!freshUser) {
       return res.status(401).json({
         success: false,
         message: 'User is inactive or not approved'

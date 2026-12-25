@@ -206,13 +206,23 @@ class SyncService {
       final data = await ApiClient(settings).syncBulk(pending);
       // Camera adapters queue raw input. The shared backend parser supplies the
       // authoritative part, UPI, description and quantity after online/offline sync.
+      final recordByKey = <String, ScanRecord>{};
+      for (final record in pending) {
+        for (final key in _recordKeys(record)) {
+          recordByKey.putIfAbsent(key, () => record);
+        }
+      }
+      final resolvedByLocalId = <String, ScanRecord>{};
       for (final item in (data['insertedRecords'] as List? ?? const [])) {
         if (item is! Map) continue;
         final saved = Map<String, dynamic>.from(item);
-        final keys = _logKeys(saved);
-        for (final record in pending) {
-          if (!_intersects(_recordKeys(record), keys)) continue;
-          await database.updateResolvedScan(record.copyWith(
+        ScanRecord? record;
+        for (final key in _logKeys(saved)) {
+          record = recordByKey[key];
+          if (record != null) break;
+        }
+        if (record != null) {
+          resolvedByLocalId[record.localId] = record.copyWith(
             partNumber: (saved['partNumber'] ?? '').toString(),
             quantity:
                 int.tryParse('${saved['qty'] ?? saved['quantity'] ?? 1}') ?? 1,
@@ -223,8 +233,11 @@ class SyncService {
               ...saved,
               'rawDecodedValue': record.rawValue
             },
-          ));
+          );
         }
+      }
+      if (resolvedByLocalId.isNotEmpty) {
+        await database.updateResolvedScans(resolvedByLocalId.values.toList());
       }
       // Check for server-provided date diagnostics and warn if device clock is skewed
       var hasClockSkew = false;

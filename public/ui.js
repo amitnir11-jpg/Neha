@@ -4842,12 +4842,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let scanDashboardRefreshTimer = null;
   function scheduleDashboardRefreshAfterScan() {
+    // Keep the current figures on screen while scans continue. The existing
+    // five-minute freshness checks and the manual Refresh button perform the
+    // next aggregate; a scan must not trigger a forced dashboard calculation.
     if (scanDashboardRefreshTimer) clearTimeout(scanDashboardRefreshTimer);
-    scanDashboardRefreshTimer = setTimeout(() => {
-      scanDashboardRefreshTimer = null;
-      if (!$('#dashboard')?.classList.contains('active')) return;
-      loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] scan refresh failed', error.message));
-    }, 800);
+    scanDashboardRefreshTimer = null;
+    if (state.dashboardLoaded) updateDashboardRefreshMeta('A scan was saved; figures refresh within five minutes.');
   }
 
   async function handleNewScan(scan = {}, options = {}) {

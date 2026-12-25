@@ -142,9 +142,20 @@ function scopeKey(scope = {}) {
 function scopeVersionKeys(scope = {}) {
   const dealerCode = normalizeDealerCode(scope.dealerCode || scope.activeDealerId || '');
   const auditId = normalizeAuditId(scope.auditId || scope.audit || '');
-  const keys = ['scope:global'];
+  const keys = [];
+  if (!dealerCode && !auditId) keys.push('scope:global');
   if (dealerCode) keys.push(`scope:dealer:${dealerCode}`);
   if (dealerCode && auditId) keys.push(`scope:audit:${dealerCode}|${auditId}`);
+  return keys;
+}
+
+function tagVersionKeys(tag, scope = {}) {
+  const normalizedTag = clean(tag);
+  const dealerCode = normalizeDealerCode(scope.dealerCode || scope.activeDealerId || '');
+  const auditId = normalizeAuditId(scope.auditId || scope.audit || '');
+  const keys = [`tag:${normalizedTag}:global`];
+  if (dealerCode) keys.push(`tag:${normalizedTag}:dealer:${dealerCode}`);
+  if (dealerCode && auditId) keys.push(`tag:${normalizedTag}:audit:${dealerCode}|${auditId}`);
   return keys;
 }
 
@@ -165,7 +176,7 @@ function currentDataVersion(tags = [], scope = {}) {
     parts.push(`${key}=${currentCounter(key)}`);
   });
   uniqueTags.forEach((tag) => {
-    parts.push(`tag:${tag}=${currentCounter(`tag:${tag}`)}`);
+    tagVersionKeys(tag, scope).forEach((key) => parts.push(`${key}=${currentCounter(key)}`));
   });
   return parts.join('|');
 }
@@ -247,11 +258,13 @@ function invalidateCache(match = {}) {
   const tags = Array.from(new Set([].concat(match.tags || []).map((tag) => clean(tag)).filter(Boolean)));
   const scope = match.scope || {};
   const namespaces = [].concat(match.namespaces || []).map((item) => clean(item)).filter(Boolean);
+  const hasDealerScope = Boolean(normalizeDealerCode(scope.dealerCode || scope.activeDealerId || ''));
   if (!tags.length && !scope.dealerCode && !scope.activeDealerId && !scope.auditId && !scope.audit && !namespaces.length) {
     bumpCounter('scope:global');
   }
   scopeVersionKeys(scope).forEach((key) => bumpCounter(key));
-  tags.forEach((tag) => bumpCounter(`tag:${tag}`));
+  tags.forEach((tag) => tagVersionKeys(tag, scope).slice(hasDealerScope ? 1 : 0)
+    .forEach((key) => bumpCounter(key)));
   clearCache({ namespaces, scope, tags });
   return currentDataVersion(tags, scope);
 }
@@ -277,37 +290,27 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
   const ttlMs = Math.max(5_000, Number(mergedOptions.ttlMs || defaults.ttlMs || DEFAULT_TTL_MS));
   const refreshRequested = ['1', 'true', 'yes', 'on'].includes(String((query && (query.refresh ?? query.forceRefresh ?? query.cacheBust)) ?? '').trim().toLowerCase());
   if (mergedOptions.skipCache === true || refreshRequested) {
+    if (inFlight.has(prepared.key)) return inFlight.get(prepared.key);
     const dataVersion = currentDataVersion(prepared.tags, prepared.scope);
-    const payload = await Promise.resolve().then(() => builder(prepared.normalizedQuery, {
-      namespace,
-      scope: prepared.scope,
-      cacheVersion: DEFAULT_CACHE_VERSION,
-      dataVersion,
-      cacheHit: false,
-      cacheStatus: 'Fresh generated'
-    }));
-    const endVersion = currentDataVersion(prepared.tags, prepared.scope);
-    if (payload !== undefined && dataVersion === endVersion) {
-      cache.set(prepared.key, {
-        data: payload,
-        savedAt: Date.now(),
-        expiresAt: Date.now() + ttlMs,
-        namespace,
-        scope: prepared.scope,
-        tags: prepared.tags,
-        dataVersion
-      });
-      lruTouch(prepared.key, cache.get(prepared.key));
-    }
-    return {
-      data: payload,
-      cacheHit: false,
-      cacheStatus: 'Fresh generated',
-      cacheVersion: DEFAULT_CACHE_VERSION,
-      dataVersion: endVersion,
-      scope: prepared.scope,
-      key: prepared.key
-    };
+    const pending = Promise.resolve().then(() => builder(prepared.normalizedQuery, {
+      namespace, scope: prepared.scope, cacheVersion: DEFAULT_CACHE_VERSION,
+      dataVersion, cacheHit: false, cacheStatus: 'Fresh generated'
+    })).then((payload) => {
+      const endVersion = currentDataVersion(prepared.tags, prepared.scope);
+      if (payload !== undefined && dataVersion === endVersion && !pending.invalidated && inFlight.get(prepared.key) === pending) {
+        const entry = { data: payload, savedAt: Date.now(), expiresAt: Date.now() + ttlMs,
+          namespace, scope: prepared.scope, tags: prepared.tags, dataVersion };
+        cache.set(prepared.key, entry);
+        lruTouch(prepared.key, entry);
+      }
+      return { data: payload, cacheHit: false, cacheStatus: 'Fresh generated',
+        cacheVersion: DEFAULT_CACHE_VERSION, dataVersion: endVersion, scope: prepared.scope, key: prepared.key };
+    }).finally(() => {
+      if (inFlight.get(prepared.key) === pending) inFlight.delete(prepared.key);
+    });
+    pending.entryMeta = { namespace, scope: prepared.scope, tags: prepared.tags };
+    inFlight.set(prepared.key, pending);
+    return pending;
   }
   const existing = cache.get(prepared.key);
   const now = Date.now();
@@ -342,39 +345,15 @@ async function getCachedResponse(namespace, query, builder, options = {}) {
     const payload = await buildOnce(startVersion);
     const endVersion = currentDataVersion(prepared.tags, prepared.scope);
     if (endVersion !== startVersion) {
-      const retryVersion = currentDataVersion(prepared.tags, prepared.scope);
-      const retryPayload = await buildOnce(retryVersion);
-      const retryEndVersion = currentDataVersion(prepared.tags, prepared.scope);
-      if (retryEndVersion !== retryVersion) {
-        return {
-          data: retryPayload,
-          cacheHit: false,
-          cacheStatus: 'Fresh generated',
-          cacheVersion: DEFAULT_CACHE_VERSION,
-          dataVersion: retryEndVersion,
-          scope: prepared.scope,
-          key: prepared.key
-        };
-      }
-      const retryEntry = {
-        data: retryPayload,
-        savedAt: now,
-        expiresAt: now + ttlMs,
-        namespace,
-        scope: prepared.scope,
-        tags: prepared.tags,
-        dataVersion: retryVersion
-      };
-      if (retryPayload !== undefined && !pending.invalidated && inFlight.get(prepared.key) === pending) {
-        cache.set(prepared.key, retryEntry);
-        lruTouch(prepared.key, retryEntry);
-      }
+      // A mutation landed during this calculation. Return the current
+      // response, but do not cache it or launch another expensive build for
+      // every waiter. The next request will calculate against the new version.
       return {
-        data: retryPayload,
+        data: payload,
         cacheHit: false,
         cacheStatus: 'Fresh generated',
         cacheVersion: DEFAULT_CACHE_VERSION,
-        dataVersion: retryVersion,
+        dataVersion: endVersion,
         scope: prepared.scope,
         key: prepared.key
       };
