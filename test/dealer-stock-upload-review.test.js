@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const prices = require('../utils/partMasterPrice');
+const { convertQuantity } = require('../utils/inventoryQuantity');
 
 const originalLookup = prices.getPricesFromPartMaster;
 prices.getPricesFromPartMaster = async (parts) => new Map(parts.filter(part => !part.startsWith('UNKNOWN')).map(part => [part, {
@@ -58,6 +59,38 @@ test('required dealer heading and whole nonnegative DMS quantities are enforced'
   assert.equal(invalidQuantity.records.length, 0);
 });
 
+test('liquid oil DMS quantities preserve decimal precision and piece stock stays whole', async () => {
+  const oilHeadings = [...headings.slice(0, 3), 'Product Category', ...headings.slice(3)];
+  const result = await rowsToStockRecords([oilHeadings,
+    ['1168A', 'SPDMCYL03SS', 'HHML oil', 'HHML Oil', '0.38', '', '', ''],
+    ['1168A', 'SPDSCOT01SS', 'HHML shocker oil', 'HHML Shocker Oil', '12.2', '', '', ''],
+    ['1168A', 'SPDPART001', 'Piece', 'Electrical', '2.5', '', '', ''],
+    ['1168A', 'SPDPART002', 'Oil zero', 'HHML Oil', '0', '', '', '']
+  ], '1168A', 'AUDIT-1', 'Tester');
+  assert.deepEqual(result.reviewRows.map(item => item.status), ['VALID', 'VALID', 'REJECTED', 'VALID']);
+  assert.deepEqual(result.records.map(item => item.dmsStock), [0.38, 12.2, 0]);
+  assert.deepEqual(result.records.map(item => item.originalDmsStock), [0.38, 12.2, 0]);
+  assert.deepEqual(result.records.map(item => item.inventoryQty), [0.38, 12.2, 0]);
+  assert.deepEqual(result.records.map(item => item.stockValue), [3.8, 122, 0]);
+});
+
+test('explicit DMS volume units convert through actual pack size only when they form whole packs', () => {
+  assert.deepEqual(convertQuantity(0.9, 'L', 'ML', { packSize: '900 ml' }), { quantity: 900, converted: true });
+  assert.deepEqual(convertQuantity(1.8, 'L', 'BOTTLE', { packSize: '900 ml' }), { quantity: 2, converted: true });
+  assert.match(convertQuantity(1, 'L', 'BOTTLE', { packSize: '900 ml' }).error, /whole number of Part Master packs/);
+});
+
+test('upload stores original DMS quantity beside the explicit normalized inventory quantity', async () => {
+  const conversionHeadings = ['Dealer Code', 'Part Number', 'Unit of Measurement', 'DMS Stock Unit', 'Dms Stock'];
+  const result = await rowsToStockRecords([conversionHeadings, ['1168A', 'SPDMCYL03SS', 'ML', 'L', '0.9']], '1168A', 'AUDIT-1', 'Tester');
+  assert.equal(result.records[0].originalDmsStock, 0.9);
+  assert.equal(result.records[0].dmsStockUnit, 'L');
+  assert.equal(result.records[0].inventoryQty, 900);
+  assert.equal(result.records[0].dmsStock, 900);
+  assert.equal(result.records[0].quantityUnit, 'ML');
+  assert.equal(result.records[0].stockValue, 9000);
+});
+
 test('an unresolved question-mark part is rejected even if a legacy lookup could return pricing', async () => {
   const result = await rowsToStockRecords([headings, row('1168A', 'VD?53172ACP320S', '2')], '1168A', 'AUDIT-1', 'Tester');
   assert.equal(result.reviewRows[0].status, 'REJECTED');
@@ -80,10 +113,12 @@ test('HTTP review uploads only selected valid rows, then accepts a corrected dea
   const Audit = require('../models/Audit');
   const DealerStock = require('../models/DealerStock');
   const ScanAuditLog = require('../models/ScanAuditLog');
+  const authSessions = require('../services/AuthSessionService');
   const { prisma } = require('../services/prisma');
   const originals = [];
   const replace = (model, method, implementation) => { originals.push([model, method, model[method]]); model[method] = implementation; };
   t.after(() => originals.forEach(([model, method, original]) => { model[method] = original; }));
+  replace(authSessions, 'validate', async (_user, sessionId) => sessionId === 'test-session');
   const query = value => ({ lean: async () => value, sort() { return this; }, select() { return this; } });
   replace(User, 'findOne', () => query({ _id: 'admin', username: 'admin', role: 'admin', approved: true, isActive: true }));
   replace(Mapping, 'find', () => query([]));
@@ -106,7 +141,7 @@ test('HTTP review uploads only selected valid rows, then accepts a corrected dea
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const token = jwt.sign({ id: 'admin' }, process.env.JWT_SECRET || 'daksh_inventory_secret');
+  const token = jwt.sign({ id: 'admin', sid: 'test-session' }, process.env.JWT_SECRET || 'daksh_inventory_secret');
   const send = async (confirmed, csv, selectedRows = '[2]', corrections = '{}') => {
     const body = new FormData();
     body.set('dealerCode', '1168A');
@@ -210,7 +245,7 @@ test('browser review retains only exceptions after upload and selects revalidate
       sent.push(options.body.fields); const response = responses.shift(); if (response instanceof Error) throw response; return response;
     },
     cleanDealerCode: value => String(value || '').toUpperCase(), activeReconDealer: () => '1168A',
-    clean: value => String(value || ''), wholeNumber: String, money2: value => Number(value || 0).toFixed(2),
+    clean: value => String(value || ''), wholeNumber: String, stockQuantityText: String, money2: value => Number(value || 0).toFixed(2),
     escapeHtml: value => String(value || ''), enhanceDataTable: () => {},
     setText: (id, value) => { $(`#${id}`).textContent = value; }
   };

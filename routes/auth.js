@@ -22,7 +22,7 @@ const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
 const DEFAULT_ADMIN_USERNAME = String(process.env.DEFAULT_ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const DEFAULT_ADMIN_PASSWORD = String(process.env.DEFAULT_ADMIN_PASSWORD || 'admin');
-const MOBILE_TOKEN_TTL = String(process.env.MOBILE_JWT_EXPIRES_IN || '30d').trim() || '30d';
+const MOBILE_TOKEN_TTL = String(process.env.MOBILE_JWT_EXPIRES_IN || '3650d').trim() || '3650d';
 const AUTH_COOKIE_NAME = 'daksh_auth';
 // Keep browser sessions alive until explicit logout. Server side session state
 // remains authoritative and can still be ended by logout or an administrator.
@@ -194,6 +194,7 @@ async function optionalAuth(req, res, next) {
       return next();
     }
     const claims = jwt.verify(token, JWT_SECRET);
+    req.authTokenExpiresAt = Number(claims.exp || 0);
     const freshUser = await User.findOne({ _id: claims.id, approved: { $ne: false } }).lean();
     if (!freshUser || !isUserActive(freshUser) || !sessionIsCurrent(claims, freshUser)
       || !await authSessions.validate(freshUser, claims.sid, req)) throw new Error('Session is no longer active');
@@ -210,6 +211,18 @@ async function requireAuth(req, res, next) {
   try {
     await optionalAuth(req, res, () => {});
     if (!req.user) {
+      const authError = req.authError;
+      const isTokenError = ['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError']
+        .includes(authError?.name);
+      if (authError && !isTokenError && authError.message !== 'Session is no longer active') {
+        const databaseUnavailable = isDatabaseConnectionError(authError);
+        return res.status(503).json({
+          success: false,
+          message: databaseUnavailable
+            ? 'Database connection is temporarily unavailable. Your login session is retained; please retry.'
+            : 'Authentication could not be verified right now. Your login session is retained; please retry.'
+        });
+      }
       return res.status(401).json({
         success: false,
         message: req.authTokenPresent ? 'Auth expired: please login again' : 'Login required'
@@ -254,7 +267,10 @@ async function requireAuth(req, res, next) {
       }
       if (scopedRequest) {
         const dealer = await Dealer.findOne({ dealerCode: access.requestedDealer }).lean();
-        if (!dealer || dealer.active === false || dealer.isActive === false || dealer.isDeleted === true) {
+        // Super Admin must be able to finish the current audit after disabling
+        // a dealer, so permanent cleanup can be started from its completed state.
+        const allowInactiveForCompletion = isSuperAdminAuditCompletion(req);
+        if (!dealer || dealer.isDeleted === true || (!allowInactiveForCompletion && (dealer.active === false || dealer.isActive === false))) {
           return res.status(400).json({ success: false, message: 'Selected dealer does not exist or is inactive.' });
         }
         req.authorizedDealer = { id: dealer._id || dealer.id, dealerCode: dealer.dealerCode };
@@ -295,8 +311,12 @@ async function requireAuth(req, res, next) {
     }
     const matrixError = matrixAccessError(req.user, req);
     if (matrixError) return res.status(403).json({ success: false, message: matrixError });
+    // Admin Delete Manager has its own scan and permanent-cleanup audit trails.
+    // Do not add a second dealer-scoped AuditLog write here: during permanent
+    // cleanup the database guard intentionally rejects writes for that dealer,
+    // which otherwise turns its read-only preview/count requests into 500s.
     if (writeMethod && ['/api/scans', '/api/scan', '/api/inventory', '/api/mobile', '/api/sync',
-      '/api/bin-transfer', '/api/reconciliation', '/api/dealer-stock', '/api/admin-delete']
+      '/api/bin-transfer', '/api/reconciliation', '/api/dealer-stock']
       .includes(String(req.baseUrl || '').toLowerCase())) {
       const serverDateTime = new Date();
       const dealerCode = String(req.activeDealerId || req.authorizedDealer?.dealerCode || extractRequestDealer(req) || '').trim().toUpperCase();
@@ -522,6 +542,29 @@ async function userDealerAccessCodes(user = {}) {
   return legacyAccess;
 }
 
+async function userDealerAccessCodesByUser(users = []) {
+  const usersWithIds = users.filter((user) => user && (user._id || user.id));
+  if (!usersWithIds.length) {
+    return new Map(users.map((user) => [String(user?._id || user?.id || ''), normalizeDealerAccess(user?.dealerAccess)]));
+  }
+  const userIds = usersWithIds.map((user) => user._id || user.id);
+  const mappings = await UserDealerMapping.find({ userId: { $in: userIds }, isActive: true })
+    .select('userId dealerId').lean();
+  const mappedByUser = new Map();
+  mappings.forEach((row) => {
+    const key = String(row.userId || '');
+    const codes = mappedByUser.get(key) || [];
+    codes.push(row.dealerId);
+    mappedByUser.set(key, codes);
+  });
+  return new Map(users.map((user) => {
+    const userId = String(user?._id || user?.id || '');
+    const mappedAccess = normalizeDealerAccess(mappedByUser.get(userId) || []);
+    // Preserve the legacy embedded access list when no active mappings exist.
+    return [userId, mappedAccess.length ? mappedAccess : normalizeDealerAccess(user?.dealerAccess)];
+  }));
+}
+
 async function activeDealersForUser(user = {}) {
   const access = await userDealerAccessCodes(user);
   const canSeeAll = normalizeRole(user.role) === 'super_admin';
@@ -553,6 +596,12 @@ function isPermanentCleanupRequest(req = {}) {
 
 function extractRequestDealer(req) {
   if (isPermanentCleanupRequest(req)) return '';
+  const base = String(req.baseUrl || '').toLowerCase();
+  if (base === '/api/master' && req.params?.dealerCode) return normalizeAccessCode(req.params.dealerCode);
+  if (base === '/api/admin-delete') {
+    const explicitDealer = req.body?.dealerCode || req.query?.dealerCode || req.body?.activeDealerId || req.query?.activeDealerId;
+    if (explicitDealer) return normalizeAccessCode(explicitDealer);
+  }
   const firstScan = Array.isArray(req.body) ? req.body[0] : null;
   let scanIdentity = req.body?.scanIdentity;
   if (typeof scanIdentity === 'string') {
@@ -570,6 +619,14 @@ function extractRequestDealer(req) {
 
 function extractRequestDealerCodes(req = {}) {
   if (isPermanentCleanupRequest(req)) return [];
+  const base = String(req.baseUrl || '').toLowerCase();
+  if (base === '/api/master' && req.params?.dealerCode) return [normalizeAccessCode(req.params.dealerCode)];
+  if (base === '/api/admin-delete') {
+    // Admin Delete Manager requests name their target explicitly. Ignore the
+    // dashboard's ambient dealer query, which can refer to a different dealer.
+    const explicitDealer = req.body?.dealerCode || req.query?.dealerCode || req.body?.activeDealerId || req.query?.activeDealerId;
+    return explicitDealer ? [normalizeAccessCode(explicitDealer)] : [];
+  }
   const values = [];
   const add = (source) => {
     if (!source || typeof source !== 'object') return;
@@ -634,6 +691,13 @@ function isDealerScopedRequest(req) {
     '/api/parts',
     '/api/master'
   ].includes(base);
+}
+
+function isSuperAdminAuditCompletion(req) {
+  return normalizeRole(req.user?.role) === 'super_admin'
+    && String(req.baseUrl || '').toLowerCase() === '/api/audit'
+    && String(req.method || '').toUpperCase() === 'POST'
+    && /^\/[^/]+\/status\/complete$/i.test(String(req.path || ''));
 }
 
 async function validateUserDealerAccess(user, dealerCode, resolvedAccess = undefined) {
@@ -914,6 +978,40 @@ router.post('/login', async (req, res, next) => {
   }
 });
 
+// Let an account holder release their own single-device session from the
+// browser login page when the original device is no longer available. A
+// fresh password or PIN is required; the request cannot target another user.
+router.post('/logout-active-session', async (req, res, next) => {
+  try {
+    const username = cleanUsername(req.body?.username || req.body?.userId || req.body?.login || req.body?.email);
+    const secret = String(req.body?.password || req.body?.pin || req.body?.passwordOrPin || '');
+    const user = await findUserByLogin(username);
+    const ruleError = loginRuleError(user, ['super_admin', 'admin', 'audit_user', 'mobile_user']);
+    if (ruleError) return res.status(401).json({ success: false, message: 'Invalid username or password' });
+
+    const role = normalizeRole(user.role);
+    let valid = false;
+    if (isAdminRole(role)) {
+      valid = await compareAndUpgradeSecret(user, secret, ['passwordHash', 'password']);
+    } else if (role === 'audit_user') {
+      valid = await compareAndUpgradeSecret(user, secret, ['pinHash', 'pin']);
+      if (!valid) valid = await compareAndUpgradeSecret(user, secret, ['passwordHash', 'password']);
+    } else {
+      valid = await compareAndUpgradeSecret(user, secret, ['passwordHash', 'password']);
+      if (!valid) valid = await compareAndUpgradeSecret(user, secret, ['pinHash', 'pin']);
+    }
+    if (!valid) return res.status(401).json({ success: false, message: 'Invalid username or password' });
+    if (!user.activeSessionId) return res.json({ success: true, ended: false, message: 'There is no active session to log out.' });
+
+    const ended = await authSessions.end(user._id, user.activeSessionId, req, 'auth.logout', 'Account holder ended the active session from the local login page.');
+    if (!ended) return res.status(409).json({ success: false, message: 'The active session changed. Please try logging in again.' });
+    return res.json({ success: true, ended: true, message: 'The active session was logged out. You can now log in here.' });
+  } catch (error) {
+    if (isDatabaseConnectionError(error)) return next(error);
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Could not log out the active session.' });
+  }
+});
+
 async function mobileLoginHandler(req, res, next) {
   recordRejectedLogin(req, res);
   try {
@@ -1108,8 +1206,15 @@ router.post('/logout', async (req, res) => {
 router.post('/heartbeat', requireAuth, async (req, res) => {
   try {
     const settings = await authSessions.getSettings();
+    const tokenNearExpiry = Number(req.authTokenExpiresAt || 0)
+      <= Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
     return res.json({
       success: true,
+      // Refresh older APK bearer tokens while the user is still active so a
+      // mobile session cannot end at its former 30-day token deadline.
+      ...(tokenNearExpiry
+        ? { token: signToken({ ...req.user, _id: req.user.id }, req.user.sessionId) }
+        : {}),
       heartbeatIntervalSeconds: settings.heartbeatIntervalSeconds,
       activityMonitoringEnabled: settings.activityMonitoringEnabled,
       serverTime: new Date().toISOString()
@@ -1119,13 +1224,19 @@ router.post('/heartbeat', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/force-logout', requireAuth, requireSuperAdmin, async (req, res) => {
+router.post('/force-logout', requireAuth, requireAdmin, async (req, res) => {
   try {
     const userId = String(req.body.userId || '').trim();
     const reason = String(req.body.reason || '').trim();
     if (!userId || !reason) return res.status(400).json({ success: false, message: 'User ID and reason are required.' });
     const target = await User.findOne({ _id: userId }).lean();
     if (!target) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!authSessions.canForceLogoutRole(req.user.role, target.role)) {
+      return res.status(403).json({ success: false, message: 'Admins cannot terminate a Super Admin session.' });
+    }
+    if (normalizeRole(req.user.role) === 'admin' && String(req.user.id || req.user._id || '') === String(target._id || target.id || '')) {
+      return res.status(403).json({ success: false, message: 'Admins cannot terminate their own session here.' });
+    }
     const ended = await authSessions.end(userId, target.activeSessionId, req, 'auth.force_logout', reason);
     return res.json({ success: true, ended, message: ended ? 'Active session ended.' : 'User has no active session.' });
   } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
@@ -1526,6 +1637,7 @@ module.exports.normalizeDealerAccess = normalizeDealerAccess;
 module.exports.dealerAccessIncludes = dealerAccessIncludes;
 module.exports.syncUserDealerMappings = syncUserDealerMappings;
 module.exports.userDealerAccessCodes = userDealerAccessCodes;
+module.exports.userDealerAccessCodesByUser = userDealerAccessCodesByUser;
 module.exports.activeDealersForUser = activeDealersForUser;
 module.exports.extractRequestDealer = extractRequestDealer;
 module.exports.extractRequestDealerCodes = extractRequestDealerCodes;

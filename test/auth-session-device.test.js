@@ -8,6 +8,7 @@ const {
   end,
   browserCloseNotice,
   sessionInfo,
+  canForceLogoutRole,
   normalizeSessionSettings,
   DEFAULT_SESSION_SETTINGS
 } = require('../services/AuthSessionService');
@@ -271,18 +272,29 @@ test('force logout revokes the active session and records the administrator acti
   }
 });
 
-test('pagehide notices do not revoke the current browser session', async () => {
-  const original = { findOne: User.findOne, auditCreate: AuditLog.create };
-  const user = { _id: 'user-pagehide', username: 'operator', activeSessionId: 'live-session' };
+test('admin session management can end non-super-admin sessions only', () => {
+  assert.equal(canForceLogoutRole('admin', 'admin'), true);
+  assert.equal(canForceLogoutRole('admin', 'audit_user'), true);
+  assert.equal(canForceLogoutRole('admin', 'super_admin'), false);
+  assert.equal(canForceLogoutRole('super_admin', 'super_admin'), true);
+  assert.equal(canForceLogoutRole('audit_user', 'audit_user'), false);
+});
+
+test('a pagehide notice never logs out an active browser session', async () => {
+  const original = { findOne: User.findOne, findOneAndUpdate: User.findOneAndUpdate, auditCreate: AuditLog.create };
+  const user = { _id: 'user-pagehide', username: 'operator', activeSessionId: 'live-session', activeSessionLastActivityAt: new Date() };
   const events = [];
   try {
     User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async () => ({ ...user });
     AuditLog.create = async entry => { events.push(entry); return {}; };
     assert.equal(await browserCloseNotice('user-pagehide', 'live-session', windowsRequest('WEB-PC-100')), true);
     assert.equal(user.activeSessionId, 'live-session');
     assert.equal(events[0].eventType, 'auth.browser_close_notice');
+    assert.equal(events[0].message, 'Browser page hidden; the authenticated session remains active.');
   } finally {
     User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
     AuditLog.create = original.auditCreate;
   }
 });

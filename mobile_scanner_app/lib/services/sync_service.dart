@@ -117,6 +117,61 @@ class SyncService {
     });
   }
 
+  /// Applies an operator-confirmed quantity addition after the server reports
+  /// an existing manual inward part in the same bin. Reusing the scan's local
+  /// ID makes retries idempotent on the server.
+  Future<SyncResult> confirmManualQuantityAddition(ScanRecord record) async {
+    if (record.scanType.toUpperCase() != 'INWARD' ||
+        record.quantity <= 0 ||
+        record.localId.trim().isEmpty) {
+      return SyncResult(false, 'This scan cannot add manual quantity.',
+          synced: 0, serverReached: false);
+    }
+    final confirmed = record.copyWith(metadata: {
+      ...record.metadata,
+      'confirmAddQuantity': true,
+      'addManualQuantity': true,
+      'manualAddRequestId': record.localId,
+      'requestedQty': record.quantity,
+    });
+    try {
+      final data = await ApiClient(settings).syncBulk([confirmed]);
+      final logs = data['logs'] as List? ?? const [];
+      final successLog = logs.whereType<Map>().any((item) {
+        final status = (item['status'] ?? '').toString().toLowerCase();
+        return status == 'synced' || status == 'inserted';
+      });
+      if (data['success'] != true || !successLog) {
+        final failed = logs.whereType<Map>().firstWhere(
+              (item) =>
+                  (item['status'] ?? '').toString().toLowerCase() == 'failed',
+              orElse: () => const {},
+            );
+        final message = (failed['errorMessage'] ??
+                failed['reason'] ??
+                data['message'] ??
+                'Could not add the scanned quantity.')
+            .toString();
+        return SyncResult(false, message, synced: 0, serverReached: true);
+      }
+      final message = logs.whereType<Map>().map((item) {
+        return (item['errorMessage'] ?? item['reason'] ?? '').toString();
+      }).firstWhere((value) => value.isNotEmpty,
+          orElse: () =>
+              'Added ${record.quantity} more to ${record.binLocation}.');
+      await database.updateStatus(record.localId, 'Synced',
+          serverSyncId: (data['completedAt'] ?? '').toString(),
+          errorMessage: '');
+      return SyncResult(true, message, synced: 1, serverReached: true);
+    } on ApiException catch (error) {
+      return SyncResult(false, error.message,
+          synced: 0, serverReached: error.statusCode != null);
+    } catch (error) {
+      return SyncResult(false, error.toString(),
+          synced: 0, serverReached: false);
+    }
+  }
+
   Future<SyncResult> _syncPendingBatch({required bool includeFailed}) async {
     if (!await hasNetwork) {
       return SyncResult(false, 'Offline', synced: 0, serverReached: false);
@@ -125,11 +180,13 @@ class SyncService {
     final queued = await database.pendingScans(includeFailed: includeFailed);
     // Each batch retains its original dealer even after the login dealer changes.
     final batchDealer = queued.isEmpty ? '' : queued.first.dealerCode;
-    final pending = queued.where((record) => record.dealerCode == batchDealer).toList();
+    final pending =
+        queued.where((record) => record.dealerCode == batchDealer).toList();
     if (pending.isNotEmpty && batchDealer.trim().isEmpty) {
       for (final record in pending) {
         await database.updateStatus(record.localId, 'Failed',
-            errorMessage: 'Original dealer is missing. Review this scan before syncing.');
+            errorMessage:
+                'Original dealer is missing. Review this scan before syncing.');
       }
       return SyncResult(false, 'Queued scans have no original dealer',
           synced: 0, serverReached: false);
@@ -265,7 +322,8 @@ class SyncService {
                 errorMessage: duplicateByKey[duplicateKey] ?? '');
             duplicateRecords.add(record.copyWith(
                 status: 'Duplicate',
-                errorMessage: duplicateByKey[duplicateKey] ?? 'This code was already scanned.'));
+                errorMessage: duplicateByKey[duplicateKey] ??
+                    'This code was already scanned.'));
             touchedLocalIds.add(record.localId);
             continue;
           }
@@ -294,7 +352,9 @@ class SyncService {
       }
 
       return SyncResult(true, (data['message'] ?? 'Sync completed').toString(),
-          synced: synced, serverReached: true, hasClockSkew: hasClockSkew,
+          synced: synced,
+          serverReached: true,
+          hasClockSkew: hasClockSkew,
           duplicateRecords: duplicateRecords);
     } on ApiException catch (error) {
       final statusCode = error.statusCode ?? 0;

@@ -11,7 +11,8 @@ const inventory = require('./inventory');
 const scanModification = require('../services/ScanModificationService');
 const { normalizePartNumber } = require('../utils/normalize');
 const permanentCleanup = require('../services/PermanentDealerCleanupService');
-const { getPrismaClient } = require('../services/prisma');
+const { getPrismaClient, withDatabaseTransaction } = require('../services/prisma');
+const masterRoutes = require('./master');
 
 const router = express.Router();
 
@@ -26,10 +27,17 @@ router.get('/permanent-cleanup/dealers', auth.requireAuth, auth.requireSuperAdmi
       orderBy: { dealerCode: 'asc' },
       select: { id: true, data: true, dealerCode: true, cleanupStatus: true }
     });
+    const recoveredLocks = new Set();
+    await Promise.all(dealers.filter(dealer => dealer.cleanupStatus === 'DELETING').map(async (dealer) => {
+      const recovered = await withDatabaseTransaction(client => permanentCleanup.recoverStaleCleanupLock(
+        client, dealer.id, dealer.dealerCode
+      ), { timeout: 15000, attempts: 1 });
+      if (recovered) recoveredLocks.add(String(dealer.id));
+    }));
     res.json({ success: true, dealers: dealers.map((dealer) => ({
       id: String(dealer.id), dealerCode: dealer.dealerCode || '',
       dealerName: dealer.data?.dealerName || dealer.data?.name || dealer.dealerCode || '',
-      cleanupStatus: dealer.cleanupStatus || null
+      cleanupStatus: recoveredLocks.has(String(dealer.id)) ? null : dealer.cleanupStatus || null
     })) });
   } catch (error) { sendCleanupError(res, error); }
 });
@@ -47,6 +55,8 @@ router.post('/permanent-cleanup/execute', auth.requireAuth, auth.requireSuperAdm
       actor: req.user,
       requestIp: req.ip
     });
+    masterRoutes.invalidateMasterCaches?.();
+    req.io?.emit('dealers:update');
     req.io?.emit('scan:deleted');
     req.io?.emit('stats:update');
     res.json({ success: true, ...result });

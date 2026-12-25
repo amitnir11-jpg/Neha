@@ -26,6 +26,17 @@
     }
   }
 
+  function updateRotatedAuthToken(token) {
+    const value = String(token || '').trim();
+    if (!value) return;
+    state.token = value;
+    if (storageGet('dakshSessionPersistence') === 'session') {
+      sessionStorageSet('dakshToken', value);
+    } else {
+      storageSet('dakshToken', value);
+    }
+  }
+
   function storageRemove(key) {
     try {
       if (window.localStorage) localStorage.removeItem(key);
@@ -498,39 +509,21 @@
     }
   }
 
-  function logout() {
-    pageHideNoticeSent = true;
-    fetch(apiUrl('/api/auth/logout'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ token: state.token })
-    }).catch(() => {});
-    clearSession();
-    navigateTo('/', { replace: true });
-  }
-
-  let pageHideNoticeSent = false;
-  function notifyPageHidden() {
-    if (pageHideNoticeSent || !state.token) return;
-    pageHideNoticeSent = true;
-    const url = apiUrl('/api/auth/logout');
-    const body = JSON.stringify({ token: state.token, browserCloseNotice: true });
+  async function logout() {
     try {
-      if (navigator.sendBeacon) {
-        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
-        return;
-      }
-      fetch(url, {
+      await fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',
         credentials: 'include',
-        keepalive: true,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-        body
-      }).catch(() => {});
-    } catch (_) {}
+        body: JSON.stringify({ token: state.token })
+      });
+    } catch (_) {
+      // Clear the browser copy even when the server is unreachable.
+    } finally {
+      clearSession();
+      navigateTo('/', { replace: true });
+    }
   }
-  window.addEventListener('pagehide', notifyPageHidden);
 
   // Maintain the server-side single-login lease while this authenticated
   // browser page is open. The server expires the lease if these heartbeats
@@ -551,7 +544,10 @@
         },
         body: '{}'
       });
-      if (response.status === 401 || response.status === 403) {
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        updateRotatedAuthToken(data.token);
+      } else if (response.status === 401) {
         clearSession();
         window.location.replace('/?sessionExpired=1');
       }
@@ -835,7 +831,7 @@
       }
     });
 
-    function showLoginFailure(message, error) {
+    function showLoginFailure(message, error, form) {
       message.className = 'form-message error';
       if (error.data?.code !== 'ACTIVE_SESSION_EXISTS') {
         message.textContent = error.message;
@@ -850,29 +846,55 @@
       copy.textContent = 'Copy Message';
       copy.addEventListener('click', () => navigator.clipboard.writeText(warning));
       message.append(document.createElement('br'), copy);
+      const release = document.createElement('button');
+      release.type = 'button';
+      release.className = 'text-link';
+      release.textContent = 'Log out active session';
+      release.addEventListener('click', async () => {
+        const values = formValues(form);
+        const credentials = {
+          username: values.username || values.userId || values.login || values.email,
+          password: values.password || '',
+          pin: values.pin || values.passwordOrPin || ''
+        };
+        release.disabled = true;
+        try {
+          const result = await api('/api/auth/logout-active-session', { method: 'POST', body: credentials });
+          message.className = 'form-message success';
+          message.textContent = result.message || 'The active session was logged out. You can now log in here.';
+        } catch (logoutError) {
+          message.className = 'form-message error';
+          message.textContent = logoutError.message || 'Could not log out the active session.';
+        } finally {
+          release.disabled = false;
+        }
+      });
+      message.append(document.createElement('br'), release);
     }
 
     $('#adminLoginForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       const message = $('#loginMessage');
+      const form = event.currentTarget;
       try {
-        const payload = { ...formValues(event.currentTarget), deviceId: clientDeviceId() };
+        const payload = { ...formValues(form), deviceId: clientDeviceId() };
         const data = await api('/api/auth/login', { method: 'POST', body: payload });
         handleLoginSuccess(data, message, payload.rememberMe === 'on');
       } catch (error) {
-        showLoginFailure(message, error);
+        showLoginFailure(message, error, form);
       }
     });
 
     $('#staffLoginForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       const message = $('#loginMessage');
+      const form = event.currentTarget;
       try {
-        const payload = { ...formValues(event.currentTarget), deviceId: clientDeviceId() };
+        const payload = { ...formValues(form), deviceId: clientDeviceId() };
         const data = await api('/api/auth/login', { method: 'POST', body: payload });
         handleLoginSuccess(data, message, payload.rememberMe === 'on');
       } catch (error) {
-        showLoginFailure(message, error);
+        showLoginFailure(message, error, form);
       }
     });
 

@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { getAvailableQrStock } = require('../services/QrAvailableStockService');
+const Inventory = require('../models/Inventory');
+const { prisma } = require('../services/prisma');
 
 test('QR bins match positive physical stock, excluding emptied, fitted-away and deleted stock', async()=>{
   let sequence=0;
@@ -42,6 +44,44 @@ test('the centralized ledger includes positive manual/local stock and ignores em
     ]
   });
   assert.deepEqual(Array.from(stock.bins.entries()).sort(),[['A34',2],['A35',1]]);
+});
+
+test('QR stock query projects only local-part fields needed for bin summaries', async()=>{
+  const inventoryFind = Inventory.find;
+  const localFindMany = prisma.localPartEntry.findMany;
+  let localQuery;
+  try {
+    Inventory.find = () => ({ sort() { return this; }, async lean() { return []; } });
+    prisma.localPartEntry.findMany = async args => {
+      localQuery = args;
+      return [{
+        partNumber: 'LOCAL-1', normalizedPartNumber: 'LOCAL-1',
+        partDescription: 'Local part', category: 'Electrical', quantity: 2, binLocation: 'A34'
+      }];
+    };
+
+    const stock = await getAvailableQrStock('24644', {
+      resolveCurrentAudit: async () => ({ dealerCode: '24644', auditId: 'CURRENT', auditStatus: 'ACTIVE' }),
+      loadRows: async () => []
+    });
+
+    assert.deepEqual(localQuery.select, {
+      partNumber: true,
+      normalizedPartNumber: true,
+      partDescription: true,
+      category: true,
+      quantity: true,
+      binLocation: true
+    });
+    assert.deepEqual(Array.from(stock.bins.entries()), [['A34', 2]]);
+    assert.deepEqual(stock.parts.map(({ partNumber, partDescription, category, binLocation, qty }) =>
+      ({ partNumber, partDescription, category, binLocation, qty })), [{
+      partNumber: 'LOCAL-1', partDescription: 'Local part', category: 'Electrical', binLocation: 'A34', qty: 2
+    }]);
+  } finally {
+    Inventory.find = inventoryFind;
+    prisma.localPartEntry.findMany = localFindMany;
+  }
 });
 
 test('selected/range bins cannot restore empty, inactive, or other-dealer choices',async()=>{

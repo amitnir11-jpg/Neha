@@ -2889,6 +2889,31 @@ function applyPartwiseFilters(rows, query = {}) {
   return filtered;
 }
 
+function attachReportModifications(groups, changes) {
+  const groupsByScanId = new Map();
+  groups.forEach((group) => {
+    const ids = new Set(group.scans.map(scan => String(scan.uniqueScanId || scan.scanId || scan._id || '')));
+    ids.forEach((id) => {
+      const matches = groupsByScanId.get(id) || [];
+      matches.push(group);
+      groupsByScanId.set(id, matches);
+    });
+    group.modifications = [];
+  });
+  // `changes` is already ordered by timestamp. Indexing scan IDs once avoids
+  // filtering the full change log separately for every report group.
+  changes.forEach((change) => {
+    const matchingGroups = groupsByScanId.get(String(change.scanId || '')) || [];
+    matchingGroups.forEach((group) => group.modifications.push(change));
+  });
+  groups.forEach((group) => {
+    group.modifications.forEach((change) => {
+      if (new Date(change.timestamp) > new Date(group.lastScanTime || 0)) group.lastScanTime = change.timestamp;
+    });
+  });
+  return groups;
+}
+
 async function buildPartwiseInventoryAuditReport(query = {}) {
   const startTime = performance.now();
   const log = (stage, extra = {}) => {
@@ -2964,13 +2989,7 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
     ...(query.dealerCode ? { dealerCode: query.dealerCode } : {}), scanId: { $in: scanIds },
     action: { $in: ['UPDATE', 'EDIT', 'QUANTITY_UPDATE'] }
   }).sort({ timestamp: 1 }).lean() : [];
-  groups.forEach(group => {
-    const ids = new Set(group.scans.map(scan => String(scan.uniqueScanId || scan.scanId || scan._id || '')));
-    group.modifications = changes.filter(change => ids.has(String(change.scanId || '')));
-    group.modifications.forEach(change => {
-      if (new Date(change.timestamp) > new Date(group.lastScanTime || 0)) group.lastScanTime = change.timestamp;
-    });
-  });
+  attachReportModifications(Array.from(groups.values()), changes);
 
   const scannedParts = Array.from(new Set(Array.from(groups.values()).map((group) => group.partNo).filter(Boolean)));
   const systemFilter = {};
@@ -4971,6 +4990,7 @@ module.exports.createWorkbook = createWorkbook;
 module.exports.buildCategoryWiseVarianceSummary = cachedBuildCategoryWiseVarianceSummary;
 module.exports.buildStockSummaryReport = cachedBuildStockSummaryReport;
 module.exports.buildPartwiseInventoryAuditReport = cachedBuildPartwiseInventoryAuditReport;
+module.exports.attachReportModifications = attachReportModifications;
 module.exports.resolveReportAuditQuery = resolveReportAuditQuery;
 module.exports.buildPartsInventoryRefreshRows = cachedBuildPartsInventoryRefreshRows;
 module.exports.addStockSummarySheet = addStockSummarySheet;

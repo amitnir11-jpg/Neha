@@ -538,7 +538,10 @@ app.use(express.static(PUBLIC_DIR, {
 }));
 
 app.get(['/apk', '/download-apk', '/api/apk/download'], (req, res) => {
-  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-mobile-scanner.apk');
+  // The universal APK is intentionally ignored from Railway source uploads.
+  // Serve the current arm64 release here as well so the primary download link
+  // always resolves to the APK packaged with the deployment.
+  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-lite-scanner.apk');
   res.download(apkPath, 'daksh-mobile-scanner.apk');
 });
 
@@ -731,14 +734,18 @@ app.use('/api/license', licenseRoutes);
 app.use('/api/auth', licenseService.middleware());
 
 app.use('/api/auth', async (req, res, next) => {
-  // Railway can serve the login page before the background PostgreSQL and
-  // schema initialization has completed. Join that startup attempt so the
-  // first login does not fail just because the server is still warming up.
-  if (!applicationReady()) {
+  // Railway can serve the login page before PostgreSQL finishes waking. Keep
+  // the first auth request attached to startup retries instead of returning a
+  // transient 503 after a single unsuccessful connection attempt.
+  const startupDeadline = Date.now() + 60000;
+  while (!applicationReady() && Date.now() < startupDeadline) {
     try {
       await initializeDatabaseInBackground();
     } catch (_) {
       // The readiness response below remains the public, non-sensitive error.
+    }
+    if (!applicationReady() && Date.now() < startupDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     }
   }
   if (applicationReady()) return next();
@@ -1323,6 +1330,22 @@ async function initializeDatabaseInBackground() {
 }
 
 async function start() {
+  // Railway starts the API and PostgreSQL as separate services. Hold the API
+  // listener until PostgreSQL, migrations, schema checks, and startup tasks
+  // are all ready so the first browser request cannot race database startup.
+  const databaseStartupDeadline = Date.now() + 4 * 60 * 1000;
+  while (!applicationReady()) {
+    await initializeDatabaseInBackground();
+    if (applicationReady()) break;
+    if (databaseStartupState.status === 'failed') {
+      throw new Error(`Database initialization failed: ${databaseStartupState.lastError || 'unknown startup error'}`);
+    }
+    if (Date.now() >= databaseStartupDeadline) {
+      throw new Error(`PostgreSQL did not become ready within 4 minutes: ${databaseStartupState.lastError || 'connection unavailable'}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+
   const activePort = await listenOnConfiguredPort(PORT);
   app.locals.activePort = activePort;
   const portMarkerRoot = process.env.DAKSH_DATA_ROOT || __dirname;
@@ -1358,16 +1381,12 @@ async function start() {
     if (typeof healthBroadcastTimer.unref === 'function') healthBroadcastTimer.unref();
   };
   startHealthBroadcast();
-  if (!isDatabaseReady()) {
-    console.warn('Server started before PostgreSQL was ready. /health is live, while API routes may return 503 until database startup completes.');
-  }
   console.log(`Server started successfully on port ${activePort}`);
   const info = serverInfo(activePort);
   console.log(`PC app URL: ${info.serverUrl}`);
   console.log(`LAN app URL: ${info.lanUrl}/dashboard`);
   console.log(`Mobile web URL for same WiFi/hotspot: ${info.mobileWebUrl || info.mobileScannerUrl}`);
   console.log(`Server identity: ${serverIdentity.get(activePort).serverId}`);
-  scheduleDatabaseInitialization(0);
 }
 
 start().catch((error) => {

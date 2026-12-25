@@ -12,7 +12,7 @@ import '../models/scan_record.dart';
 import '../models/session.dart';
 import 'settings_store.dart';
 
-const mobileAppVersionName = 'Daksh Scan Lite v1.2.41';
+const mobileAppVersionName = 'Daksh Scan Lite v1.2.44';
 
 class ApiException implements Exception {
   ApiException(this.message,

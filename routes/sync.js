@@ -1681,8 +1681,19 @@ async function findManualPartBinDuplicate(scan = {}) {
     query.uniqueScanId = { $nin: excludedIds };
     query.scanId = { $nin: excludedIds };
   }
-  const rows = await Inventory.find(query).sort({ timestamp: 1, createdAt: 1 }).lean();
-  return rows.find(row => !upiCodeValue(row) && require('../utils/stockQuantity').activeStockTransaction(row)) || null;
+  const sort = { timestamp: 1, createdAt: 1 };
+  const isEligibleDuplicate = row => Boolean(row)
+    && !upiCodeValue(row)
+    && require('../utils/stockQuantity').activeStockTransaction(row);
+  // This policy needs only the first eligible duplicate. Fetch one ordered row
+  // first so PostgreSQL can stop at LIMIT 1 instead of returning every matching
+  // inventory row to Node. Keep the full legacy scan as a fallback when that
+  // first row is inactive or has a tracked UPI, preserving the existing rule.
+  const candidate = await Inventory.findOne(query).sort(sort).lean();
+  if (isEligibleDuplicate(candidate)) return candidate;
+  if (!candidate) return null;
+  const rows = await Inventory.find(query).sort(sort).lean();
+  return rows.find(isEligibleDuplicate) || null;
 }
 
 async function scanPolicyResult(scan = {}) {

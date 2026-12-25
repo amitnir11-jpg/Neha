@@ -26,6 +26,7 @@ const { getPricesFromPartMaster, savedAuditPrice } = require('../utils/partMaste
 const { resolveCategoryFromMaster } = require('../utils/categoryResolver');
 const { applyCacheHeaders, getCachedResponse, invalidateCache } = require('../utils/safeCache');
 const { withDatabaseTransaction, getPrismaClient } = require('../services/prisma');
+const { validStockQuantity, cleanUnit, convertQuantity, dlcUnit, partUnit, packSize } = require('../utils/inventoryQuantity');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024 } });
@@ -176,6 +177,9 @@ const HEADER_ALIASES = {
   year: ['YEAR', 'MANUFACTURING YEAR', 'MFG YEAR'],
   productGroup: ['PRODUCT GROUP', 'GROUP', 'PG'],
   partSubGroup: ['PRODUCT SUBGROUP', 'PART SUBGROUP', 'SUB GROUP', 'SUBGROUP', 'SPG'],
+  packSize: ['PACK SIZE', 'PACK SIZE ML', 'PACK VOLUME'],
+  unitOfMeasurement: ['UNIT OF MEASUREMENT', 'UNIT', 'UOM', 'STOCK UNIT', 'INVENTORY UNIT'],
+  dmsStockUnit: ['DMS STOCK UNIT', 'DMS UNIT', 'SOURCE STOCK UNIT'],
   mrp: ['MRP', 'PRICE', 'MAX RETAIL PRICE'],
   dlp: ['DLP', 'DLC', 'DLC DLP', 'DLP DLC', 'DEALER LANDING COST', 'LANDING COST', 'DEALER LIST PRICE'],
   moq: ['MOQ', 'MIN ORDER QTY', 'MINIMUM ORDER QTY'],
@@ -334,6 +338,7 @@ function mergeRecord(target, item) {
     'manufacturingYear',
     'productGroup',
     'partSubGroup',
+    'unitOfMeasurement',
     'binLoc1',
     'binLoc2',
     'binLoc3',
@@ -352,6 +357,8 @@ function mergeRecord(target, item) {
   });
   target.dmsStock += Number(item.dmsStock || 0);
   target.systemQty = target.dmsStock;
+  target.originalDmsStock = Number(target.originalDmsStock || 0) + Number(item.originalDmsStock || 0);
+  target.inventoryQty = Number(target.inventoryQty || 0) + Number(item.inventoryQty || 0);
   target.reservedQty += Number(item.reservedQty || 0);
   target.pendingOrder += Number(item.pendingOrder || 0);
   target.stockValue = money(target.dmsStock * Number(target.dlp || target.dlc || 0));
@@ -396,6 +403,8 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
   let skippedCount = 0;
 
   const sourceRows = rows.slice(headerInfo.index + 1);
+  const sourcePartNumbers = sourceRows.map(values => normalizePart(valueForKey(values || [], columnsByKey.partNumber || [], 'partNumber'))).filter(Boolean);
+  const sourceMasterPrices = await getPricesFromPartMaster(sourcePartNumbers, selectedDealerCode, { exact: true });
   for (let offset = 0; offset < sourceRows.length; offset += 1) {
     const values = sourceRows[offset];
     if (!values || !values.some((value) => clean(value))) {
@@ -414,6 +423,23 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
     const fileDealerCode = dealerCodeFromCell(item.dealerCode);
     const dealerCode = selectedDealerCode || fileDealerCode;
     const partNumber = normalizePart(item.partNumber);
+    const masterPrice = sourceMasterPrices.get(partNumber) || {};
+    const master = masterPrice.masterRecord || masterPrice;
+    const quantityPart = {
+      ...master,
+      productCategory: item.productCategory || master.productCategory || master.category,
+      partDescription: item.partDescription || master.description || master.partDescription || master.partName,
+      unitOfMeasurement: item.unitOfMeasurement || partUnit(master),
+      packSize: item.packSize || packSize(master)
+    };
+    const originalDmsStock = Number(item.dmsStock);
+    const sourceUnit = clean(item.dmsStockUnit || item.unitOfMeasurement || partUnit(master));
+    const inventoryUnit = clean(partUnit(quantityPart) || sourceUnit);
+    const conversion = Number.isFinite(originalDmsStock)
+      ? convertQuantity(originalDmsStock, sourceUnit, inventoryUnit, quantityPart)
+      : { quantity: NaN };
+    const inventoryQty = conversion.quantity;
+    const dlcBasis = clean(dlcUnit(master));
     const errors = [];
     if (!dealerCode) errors.push('Dealer code missing');
     if (!fileDealerCode) errors.push('Dealer code missing');
@@ -421,7 +447,13 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
     if (!partNumber) errors.push('Part number blank');
     const partError = invalidDealerStockPartReason(item.partNumber);
     if (partError) errors.push(partError);
-    if (!Number.isSafeInteger(item.dmsStock) || item.dmsStock < 0) errors.push('DMS stock must be a non-negative whole number');
+    if (conversion.error) errors.push(conversion.error);
+    if (dlcBasis && inventoryUnit && cleanUnit(dlcBasis) !== cleanUnit(inventoryUnit)) {
+      errors.push(`DLC unit ${dlcBasis} does not match inventory unit ${inventoryUnit}`);
+    }
+    if (!validStockQuantity(inventoryQty, quantityPart)) errors.push(quantityPart.unitOfMeasurement
+      ? 'DMS stock must be a non-negative quantity valid for the Part Master unit'
+      : 'DMS stock must be a non-negative whole number unless the part is liquid oil stock');
     if (columnsByKey.mrp && !Number.isFinite(item.mrp)) errors.push('MRP must be numeric when provided');
     if (columnsByKey.dlp && !Number.isFinite(item.dlp)) errors.push('DLC / DLP must be numeric when provided');
     if (errors.length) {
@@ -475,12 +507,18 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
       manufacturingYear: clean(item.year),
       productGroup: upper(item.productGroup),
       partSubGroup: upper(item.partSubGroup),
+      originalDmsStock,
+      dmsStockUnit: sourceUnit,
+      inventoryQty,
+      quantityUnit: inventoryUnit,
+      dlcUnit: clean(dlcUnit(master) || inventoryUnit),
+      packSizeMl: quantityPart.packSize ? packSize(quantityPart) : null,
       mrp: Number(item.mrp || 0),
       dlp: Number(item.dlp || 0),
       dlc: Number(item.dlp || 0),
       moq: Number(item.moq || 0),
-      dmsStock: Number(item.dmsStock || 0),
-      systemQty: Number(item.dmsStock || 0),
+      dmsStock: inventoryQty,
+      systemQty: inventoryQty,
       actualStock: Number(item.actualStock || 0),
       inventoryLocation: clean(item.inventoryLocation),
       source: 'DEALER_STOCK_UPLOAD',
@@ -498,13 +536,16 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
       safetyStock: Number(item.safetyStock || 0),
       rop: Number(item.rop || 0),
       pendingOrder: Number(item.pendingOrder || 0),
-      stockValue: money(Number(item.dmsStock || 0) * Number(item.dlp || 0)),
+      stockValue: money(inventoryQty * Number(item.dlp || 0)),
       uploadedBy: userName,
       uploadedAt: now
     };
     if (originalPart && originalPart !== partNumber) record.sourcePartNumbers = [originalPart];
 
-    reviewRows.push({ rowNumber, dealerCode, partNumber, partDescription: record.partDescription, dmsStock: record.dmsStock, binLoc1: record.binLoc1, binLoc2: record.binLoc2, binLoc3: record.binLoc3, status: 'VALID', reason: '' });
+    reviewRows.push({ rowNumber, dealerCode, partNumber, partDescription: record.partDescription, dmsStock: record.dmsStock,
+      originalDmsStock: record.originalDmsStock, dmsStockUnit: record.dmsStockUnit, inventoryQty: record.inventoryQty,
+      quantityUnit: record.quantityUnit, dlcUnit: record.dlcUnit, packSizeMl: record.packSizeMl,
+      binLoc1: record.binLoc1, binLoc2: record.binLoc2, binLoc3: record.binLoc3, status: 'VALID', reason: '' });
 
     const existing = byPart.get(partNumber);
     if (existing) {
@@ -535,6 +576,8 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
       row.partDescription = clean(price.description || price.partDescription || price.partName);
       row.dlc = Number(price.dlc);
       row.mrp = Number(price.mrp);
+      row.quantityUnit = clean(row.quantityUnit || partUnit(price.masterRecord || price));
+      row.packSizeMl = row.packSizeMl || packSize(price.masterRecord || price);
     }
   }
   const validParts = new Set(reviewRows.filter(row => row.status === 'VALID').map(row => row.partNumber));
@@ -542,7 +585,10 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
     const price = prices.get(record.partNumber);
     const dlc = Number(price.dlc);
     const mrp = Number(price.mrp);
-    return { ...record, partDescription: clean(price.description || price.partDescription || price.partName), dlc, dlp: dlc, mrp, stockValue: money(record.dmsStock * dlc) };
+    return { ...record, partDescription: clean(price.description || price.partDescription || price.partName),
+      quantityUnit: clean(record.quantityUnit || partUnit(price.masterRecord || price)),
+      packSizeMl: record.packSizeMl || packSize(price.masterRecord || price),
+      dlc, dlp: dlc, mrp, stockValue: money(record.inventoryQty * dlc) };
   });
   for (const row of reviewRows) {
     if (!['WRONG_PART', 'MISSING_PRICE'].includes(row.status)) continue;
@@ -587,6 +633,12 @@ function publicStock(row, pricing = null) {
     dlc: dlp,
     dmsStock,
     systemQty: dmsStock,
+    originalDmsStock: Number(row.originalDmsStock ?? dmsStock),
+    inventoryQty: Number(row.inventoryQty ?? dmsStock),
+    quantityUnit: clean(row.quantityUnit || partUnit(pricing || {})),
+    dmsStockUnit: clean(row.dmsStockUnit || row.quantityUnit || partUnit(pricing || {})),
+    dlcUnit: clean(row.dlcUnit || dlcUnit(pricing || {})),
+    packSizeMl: Number(row.packSizeMl || packSize(pricing || {}) || 0) || null,
     model: hasMasterRecord ? clean(pricing.model || '') : '',
     year: hasMasterRecord ? clean(pricing.manufacturingYear || pricing.year || '') : '',
     manufacturingYear: hasMasterRecord ? clean(pricing.manufacturingYear || pricing.year || '') : '',

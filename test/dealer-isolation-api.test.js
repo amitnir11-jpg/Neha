@@ -17,6 +17,24 @@ const auth = require('../routes/auth');
 const authSessions = require('../services/AuthSessionService');
 const { matchesFilter } = require('../models/prismaModel');
 
+test('admin dealer management ignores a stale dashboard dealer when the request names its target', () => {
+  const dealerDelete = {
+    baseUrl: '/api/master', path: '/dealers/QA20389576',
+    params: { dealerCode: 'QA20389576' },
+    query: { activeDealerId: '1234', dealerCode: '1234' }, body: {}
+  };
+  assert.equal(auth.extractRequestDealer(dealerDelete), 'QA20389576');
+  assert.deepEqual(auth.extractRequestDealerCodes(dealerDelete), ['QA20389576']);
+
+  const adminDeletePreview = {
+    baseUrl: '/api/admin-delete', path: '/preview', params: {},
+    query: { activeDealerId: '1234', dealerCode: '1234' },
+    body: { dealerCode: 'QA20389576', activeDealerId: 'QA20389576' }
+  };
+  assert.equal(auth.extractRequestDealer(adminDeletePreview), 'QA20389576');
+  assert.deepEqual(auth.extractRequestDealerCodes(adminDeletePreview), ['QA20389576']);
+});
+
 test('authenticated APIs isolate pending scans, mobile totals and bin modifications', async t => {
   const originalSessionValidate = authSessions.validate;
   authSessions.validate = async (user, sessionId) => Boolean(sessionId && user.activeSessionId === sessionId);

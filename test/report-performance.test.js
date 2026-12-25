@@ -33,6 +33,31 @@ function cachedReportHarness() {
   return { reports: context.module.exports, fixture, rawData };
 }
 
+test('Part Inventory Audit modification attachment matches legacy results using scan ID indexing', () => {
+  const groups = [
+    { scans: [{ uniqueScanId: 'S1' }, { uniqueScanId: 'S1' }, { _id: 'S2' }], lastScanTime: '2026-01-01T00:00:00Z' },
+    { scans: [{ scanId: 'S1' }], lastScanTime: '2026-01-02T00:00:00Z' },
+    { scans: [{}], lastScanTime: null }
+  ];
+  const changes = [
+    { scanId: 'S2', timestamp: '2026-01-03T00:00:00Z', action: 'EDIT' },
+    { scanId: 'S1', timestamp: '2026-01-04T00:00:00Z', action: 'UPDATE' },
+    { timestamp: '2026-01-05T00:00:00Z', action: 'QUANTITY_UPDATE' }
+  ];
+  const legacy = groups.map((group) => {
+    const ids = new Set(group.scans.map(scan => String(scan.uniqueScanId || scan.scanId || scan._id || '')));
+    const modifications = changes.filter(change => ids.has(String(change.scanId || '')));
+    let lastScanTime = group.lastScanTime;
+    modifications.forEach(change => {
+      if (new Date(change.timestamp) > new Date(lastScanTime || 0)) lastScanTime = change.timestamp;
+    });
+    return { modifications, lastScanTime };
+  });
+  const actual = groups.map(group => ({ ...group, scans: group.scans.map(scan => ({ ...scan })) }));
+  reports.attachReportModifications(actual, changes);
+  assert.deepEqual(actual.map(({ modifications, lastScanTime }) => ({ modifications, lastScanTime })), legacy);
+});
+
 test('cached stock and category builders do not treat cache metadata as report rows', async () => {
   const { reports } = cachedReportHarness();
   const query = { dealerCode: 'D01', auditId: 'AUD1' };
