@@ -13636,8 +13636,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         <td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td>
         <td>${escapeHtml(session.deviceType || session.deviceId || '-')}</td>
         <td class="user-actions-cell user-sticky-actions">
+          <div class="user-actions-content">
           <button class="btn danger forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻ Force Logout</button>
-          <button class="user-row-actions-toggle" type="button" popovertarget="${menuId}" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" popover>
+          <button class="user-row-actions-toggle" type="button" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" popover="auto">
             <button type="button" data-user-action="edit">Edit</button>
             <button type="button" data-user-action="approve" ${user.approved ? 'disabled' : ''}>Approve</button>
             <button type="button" data-user-action="toggle">${user.active ? 'Block' : 'Unblock'}</button>
@@ -13647,10 +13648,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
             <button type="button" data-user-action="delete">Delete</button>
           </div>
           <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
+          </div>
         </td>
       </tr>
     `;
     }).join('');
+    userRows.querySelectorAll('.user-row-actions-menu').forEach((menu) => {
+      menu.addEventListener('toggle', (event) => {
+        if (event.newState === 'closed') menu.parentElement?.querySelector('.user-row-actions-toggle')?.setAttribute('aria-expanded', 'false');
+      });
+    });
     const pageInfo = $('#userPageInfo');
     if (pageInfo) pageInfo.textContent = rows.length ? `Showing ${(userListPage - 1) * USER_LIST_PAGE_SIZE + 1} to ${Math.min(userListPage * USER_LIST_PAGE_SIZE, rows.length)} of ${rows.length} users` : 'Showing 0 users';
     const buttons = $('#userPageButtons');
@@ -13774,6 +13781,42 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function closeEditUserModal() {
     $('#editUserModal')?.classList.add('hidden');
+  }
+
+  function openCreateUserModal() {
+    const modal = $('#createUserModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    setTimeout(() => modal.querySelector('[name="name"]')?.focus(), 0);
+  }
+
+  function closeCreateUserModal() {
+    $('#createUserModal')?.classList.add('hidden');
+  }
+
+  function positionUserActionsMenu(button) {
+    const menu = button?.parentElement?.querySelector('.user-row-actions-menu');
+    if (!menu) return;
+    document.querySelectorAll('.user-row-actions-menu:popover-open').forEach((openMenu) => {
+      if (openMenu !== menu) openMenu.hidePopover();
+    });
+    if (menu.matches(':popover-open')) {
+      menu.hidePopover();
+      button.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    try { menu.showPopover(); } catch { return; }
+    button.setAttribute('aria-expanded', 'true');
+    const anchor = button.getBoundingClientRect();
+    const width = menu.offsetWidth || 200;
+    const height = menu.offsetHeight || 260;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, anchor.right - width));
+    const below = anchor.bottom + 6;
+    const top = below + height <= window.innerHeight - 8
+      ? below
+      : Math.max(8, anchor.top - height - 6);
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
   }
 
   async function saveEditedUser(event) {
@@ -18075,6 +18118,7 @@ if (expectedBin && expectedDealer &&
         $('[name="active"]', form).checked = true;
         showCreatedUser(data.user);
         renderAuditUserOptions();
+        closeCreateUserModal();
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -18085,12 +18129,24 @@ if (expectedBin && expectedDealer &&
       message.textContent = error.message || 'User update failed';
     }));
     $('#closeEditUserModalBtn')?.addEventListener('click', closeEditUserModal);
+    $('#cancelEditUserBtn')?.addEventListener('click', closeEditUserModal);
     $('#editUserModal')?.addEventListener('click', (event) => {
       if (event.target.id === 'editUserModal') closeEditUserModal();
+    });
+    $('#openCreateUserModalBtn')?.addEventListener('click', openCreateUserModal);
+    $('#closeCreateUserModalBtn')?.addEventListener('click', closeCreateUserModal);
+    $('#cancelCreateUserBtn')?.addEventListener('click', closeCreateUserModal);
+    $('#createUserModal')?.addEventListener('click', (event) => {
+      if (event.target.id === 'createUserModal') closeCreateUserModal();
     });
     $('#refreshUsersBtn').addEventListener('click', () => loadUsers().then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
     $('#userRows')?.addEventListener('change', onUserActionChange);
     $('#userRows')?.addEventListener('click', (event) => {
+      const menuToggle = event.target.closest('.user-row-actions-toggle');
+      if (menuToggle) {
+        positionUserActionsMenu(menuToggle);
+        return;
+      }
       const button = event.target.closest('.forceLogoutUserBtn');
       if (button && !button.disabled) {
         const username = button.dataset.username || 'this user';
@@ -18111,6 +18167,7 @@ if (expectedBin && expectedDealer &&
         const control = { dataset: data.dataset };
         handleUserAction(control, actionButton.dataset.userAction).catch((error) => toast(error.message, 'error'));
         actionButton.closest('[popover]')?.hidePopover?.();
+        actionButton.closest('tr')?.querySelector('.user-row-actions-toggle')?.setAttribute('aria-expanded', 'false');
       }
     });
     $('#userRows')?.addEventListener('change', (event) => {

@@ -18,7 +18,7 @@
       if (requestedView) document.documentElement.dataset.initialView = requestedView;
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-v1">
+  <link rel="stylesheet" href="/style.css?v=20261225-user-session-control-v2">
   <link rel="stylesheet" href="/variables.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/layout.css?v=20260714-app-layout-v1">
   <link rel="stylesheet" href="/components.css?v=20260714-app-layout-v1">
@@ -1161,7 +1161,7 @@
 
           <section id="userApprovalTab" class="master-tab-panel admin-only" role="tabpanel" hidden>
             <section class="user-session-page">
-              <header class="user-session-heading"><div><h2>User &amp; Session Control</h2><p>Manage application users, login status and active sessions.</p></div><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh</button></header>
+              <header class="user-session-heading"><div><h2>User Login Approval</h2><p>Create, approve and manage application users.</p></div><div class="user-session-heading-actions"><button id="refreshUsersBtn" class="btn light" type="button">↻ Refresh Users</button><button id="openCreateUserModalBtn" class="btn primary" type="button">＋ Create User</button></div></header>
               <div class="user-session-summary" aria-live="polite">
                 <article class="user-summary-card"><span>Total Users</span><strong id="userSummaryTotal">0</strong></article>
                 <article class="user-summary-card enabled"><span>Enabled Users</span><strong id="userSummaryEnabled">0</strong></article>
@@ -1178,38 +1178,15 @@
                 <button id="forceLogoutSelectedBtn" class="btn danger user-bulk-logout" type="button" disabled>⏻ Force Logout Selected (0)</button>
               </form>
               <section class="card admin-only user-management-card">
-              <details class="user-create-details"><summary>Create User</summary>
-              <form id="createUserForm" class="grid-form">
-                <label>Name<input name="name" required></label>
-                <label>Username<input name="username" required></label>
-                <label>Registered Email<input name="email" type="email" required></label>
-                <label>Password<input name="password" type="password"></label>
-                <label>4-digit PIN<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"></label>
-                <label>Role<select name="role"><option value="super_admin">Super Admin</option><option value="admin">Admin</option><option value="audit_user" selected>Audit User</option><option value="mobile_user">Mobile User</option></select></label>
-                <label class="span-3">Dealer Access<select name="dealerAccess" id="createUserDealerAccess" class="dealer-access-select"></select><span id="createUserDealerAccessBox" class="dealer-access-selected-box">Select dealer access</span></label>
-                <label class="toggle"><input name="approved" type="checkbox" checked>Approve login now</label>
-                <label class="toggle"><input name="active" type="checkbox" checked>Active</label>
-                <div class="actions span-3">
-                  <button class="btn primary" type="submit">Create User</button>
-                </div>
-              </form>
-              </details>
               <div class="table-wrap user-management-table-wrap">
                 <table class="user-management-table">
+                  <colgroup><col class="user-col-select"><col class="user-col-name"><col class="user-col-id"><col class="user-col-email"><col class="user-col-role"><col class="user-col-dealer"><col class="user-col-approval"><col class="user-col-account"><col class="user-col-session"><col class="user-col-login"><col class="user-col-activity"><col class="user-col-device"><col class="user-col-actions"></colgroup>
                   <thead>
                     <tr>
                       <th class="user-sticky-select"><input id="selectVisibleUsers" type="checkbox" aria-label="Select visible users"></th>
                       <th class="user-sticky-name">User Name</th>
                       <th class="user-sticky-id">User ID</th>
-                      <th>Registered Email</th>
-                      <th>Role</th>
-                      <th>Dealer Access</th>
-                      <th>Approval Status</th>
-                      <th>Account Status</th>
-                      <th>Session Status</th>
-                      <th>Login Time</th>
-                      <th>Last Activity</th>
-                      <th>Device</th>
+                      <th>Registered Email</th><th>Role</th><th>Dealer Access</th><th>Approval Status</th><th>Account Status</th><th>Session Status</th><th>Login Time</th><th>Last Activity</th><th>Device</th>
                       <th class="user-sticky-actions">Actions</th>
                     </tr>
                   </thead>
@@ -1219,6 +1196,24 @@
               <footer class="user-management-pagination"><span id="userPageInfo">Showing 0 users</span><div><button id="userPrevPageBtn" class="btn light" type="button">‹</button><span id="userPageButtons"></span><button id="userNextPageBtn" class="btn light" type="button">›</button></div></footer>
             </section>
             </section>
+
+            <div id="createUserModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="createUserTitle">
+              <div class="modal-card user-edit-card">
+                <div class="card-head"><h2 id="createUserTitle">Create User</h2><button id="closeCreateUserModalBtn" class="btn light" type="button">Close</button></div>
+                <form id="createUserForm" class="grid-form user-edit-form">
+                <label>Name<input name="name" required></label>
+                <label>Username<input name="username" required></label>
+                <label>Registered Email<input name="email" type="email" required></label>
+                <label>Password<input name="password" type="password"></label>
+                <label>4-digit PIN<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"></label>
+                <label>Role<select name="role"><option value="super_admin">Super Admin</option><option value="admin">Admin</option><option value="audit_user" selected>Audit User</option><option value="mobile_user">Mobile User</option></select></label>
+                <label class="span-3">Dealer Access<select name="dealerAccess" id="createUserDealerAccess" class="dealer-access-select"></select><span id="createUserDealerAccessBox" class="dealer-access-selected-box">Select dealer access</span></label>
+                <label class="toggle"><input name="approved" type="checkbox" checked>Approve login now</label>
+                <label class="toggle"><input name="active" type="checkbox" checked>Active</label>
+                  <div class="actions span-3 user-edit-actions"><button id="cancelCreateUserBtn" class="btn light" type="button">Cancel</button><button class="btn primary" type="submit">Create User</button></div>
+                </form>
+              </div>
+            </div>
 
             <div id="editUserModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editUserTitle">
               <div class="modal-card user-edit-card">
@@ -1238,6 +1233,7 @@
                   <label class="toggle"><input name="approved" type="checkbox">Approved</label>
                   <label class="toggle"><input name="active" type="checkbox">Active</label>
                   <div class="actions span-3">
+                    <button id="cancelEditUserBtn" class="btn light" type="button">Cancel</button>
                     <button class="btn primary" type="submit">Save User</button>
                     <span id="editUserMessage" class="form-message"></span>
                   </div>
@@ -1844,7 +1840,7 @@
   <script src="/js/navigation-guard.js?v=2.0.75-autosave"></script>
   <script src="/js/bin-label-autosave.js?v=2.0.75"></script>
   <script src="/js/bin-transfer-search.js?v=20261225-search-v1"></script>
-  <script src="/ui.js?v=20261225-bin-transfer-search-v1"></script>
+  <script src="/ui.js?v=20261225-user-approval-layout-v2"></script>
   <script src="/js/select-system.js?v=20260908-enterprise-select-v3"></script>
   <script src="/js/app-layout.js?v=20261030-access-control-v2"></script>
 </body>
