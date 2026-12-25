@@ -442,7 +442,15 @@ router.post('/scans/delete-selected', auth.requireAuth, auth.requireAdmin, async
   try {
     const ids = Array.isArray(req.body.ids) ? req.body.ids.filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ success: false, message: 'Select scans to delete' });
-    const result = await scanModification.softDeleteScans({ $or: ids.map(scanIdMatch) }, req, { reason: req.body?.reason, remarks: req.body?.remarks });
+    const selectedIds = Array.from(new Set(ids.map((id) => String(id).trim()).filter(Boolean)));
+    // History rows send their stable document IDs. Use a few indexed IN
+    // clauses instead of expanding every ID into several OR terms.
+    const result = await scanModification.softDeleteScans({ $or: [
+      { _id: { $in: selectedIds } },
+      { id: { $in: selectedIds } },
+      { scanId: { $in: selectedIds } },
+      { uniqueScanId: { $in: selectedIds } }
+    ] }, req, { reason: req.body?.reason, remarks: req.body?.remarks });
     await emitRefresh(req);
     res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0 });
   } catch (error) {

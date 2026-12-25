@@ -5347,6 +5347,21 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         { dealerName: { $regex: dealer, $options: 'i' } }
       ];
     }
+    if (req.query.idsOnly === 'true') {
+      let totalRecords = await Inventory.countDocuments(filter);
+      if (exactPartSearch && totalRecords === 0) {
+        filter.$and[partSearchClauseIndex] = scanHistoryPartClause(partSearchValue, { exactPart: false });
+        totalRecords = await Inventory.countDocuments(filter);
+      }
+      const records = totalRecords
+        ? await Inventory.find(filter).sort({ timestamp: -1, createdAt: -1 }).skip(skip).limit(limit).select('_id').lean()
+        : [];
+      return res.json({
+        success: true,
+        ids: records.map((record) => String(record._id || record.id || '')).filter(Boolean),
+        pagination: { page, limit, skip, totalRows: totalRecords, totalPages: Math.max(1, Math.ceil(totalRecords / limit)) }
+      });
+    }
     const duplicateFilter = {};
     if (filter.dealerCode) duplicateFilter.dealerCode = filter.dealerCode;
     if (filter.auditId) duplicateFilter.auditId = filter.auditId;

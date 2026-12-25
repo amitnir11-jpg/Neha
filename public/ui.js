@@ -12801,21 +12801,28 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function selectedScanIdsForDelete() {
     if (!state.scanHistorySelectAllMatching) return selectedScanIds();
 
-    // The header checkbox represents every result under the active history
-    // filters.  Load their stable IDs before deleting so pagination cannot
-    // leave later pages behind.
+    // Fetch only stable IDs. The regular history endpoint also runs dashboard
+    // totals, inventory summaries and master lookups, none of which deletion
+    // needs. Finish the read before deleting so offset pagination cannot skip
+    // rows as pages shrink.
     const params = scanHistoryQueryParams();
     params.set('page', '1');
     params.set('limit', '500');
+    params.set('idsOnly', 'true');
     const firstPage = await api(`/api/scans/history?${params.toString()}`);
     const pages = Math.max(1, Number(firstPage.pagination?.totalPages || 1));
-    const responses = [firstPage];
-    for (let page = 2; page <= pages; page += 1) {
-      params.set('page', String(page));
-      responses.push(await api(`/api/scans/history?${params.toString()}`));
+    const ids = [...(firstPage.ids || [])];
+    const pageNumbers = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => index + 2);
+    for (let start = 0; start < pageNumbers.length; start += 3) {
+      const batch = pageNumbers.slice(start, start + 3);
+      const responses = await Promise.all(batch.map((page) => {
+        const pageParams = new URLSearchParams(params);
+        pageParams.set('page', String(page));
+        return api(`/api/scans/history?${pageParams.toString()}`);
+      }));
+      responses.forEach((response) => ids.push(...(response.ids || [])));
     }
-    return Array.from(new Set(responses.flatMap((response) => (response.records || [])
-      .map((scan) => cleanId(scanHistoryRecordId(scan))).filter(Boolean))));
+    return Array.from(new Set(ids.map(cleanId).filter(Boolean)));
   }
 
   function cleanupCriteriaFromForm() {
@@ -12963,30 +12970,50 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function deleteSelectedScans() {
-    const ids = await selectedScanIdsForDelete();
-    if (!ids.length) {
-      toast('Select scans first', 'error');
-      return;
-    }
-    const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
-    if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
-    const deleteDetails = lastDeleteDetails();
-    const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
+    const button = $('#scanHistoryDeleteSelectedBtn');
+    const previousLabel = button?.textContent || '';
+    const wasDisabled = Boolean(button?.disabled);
+    let totalSelected = 0;
+    let deletedCount = 0;
     try {
+      if (button) {
+        button.disabled = true;
+        button.textContent = state.scanHistorySelectAllMatching ? 'Loading scan IDs…' : 'Preparing…';
+      }
+      const ids = await selectedScanIdsForDelete();
+      totalSelected = ids.length;
+      if (!ids.length) {
+        toast('Select scans first', 'error');
+        return;
+      }
+      const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
+      if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
+      const deleteDetails = lastDeleteDetails();
+      const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
       // Keep each database query and request body bounded for large histories.
       const batchSize = 500;
       for (let start = 0; start < ids.length; start += batchSize) {
-        await api('/api/admin/scans/delete-selected', {
-          method: 'POST', body: { ids: ids.slice(start, start + batchSize), ...deleteDetails }
+        const batchIds = ids.slice(start, start + batchSize);
+        if (button) button.textContent = `Deleting ${Math.min(start + batchIds.length, ids.length)} / ${ids.length}…`;
+        const result = await api('/api/admin/scans/delete-selected', {
+          method: 'POST', body: { ids: batchIds, ...deleteDetails }
         });
+        deletedCount += Number(result.deletedCount || 0);
       }
+      state.scanHistorySelectAllMatching = false;
+      removeScanHistoryRecords(scans);
+      toast(`${deletedCount} scan(s) deleted`);
+      await refreshAfterDelete();
     } catch (error) {
-      throw deleteFailureError(error);
+      const failure = deleteFailureError(error);
+      if (deletedCount) failure.message = `Deleted ${deletedCount} of ${totalSelected} selected scans before the next batch failed. ${failure.message} Retry to process the remaining matches.`;
+      throw failure;
+    } finally {
+      if (button) {
+        button.disabled = wasDisabled;
+        button.textContent = previousLabel;
+      }
     }
-    state.scanHistorySelectAllMatching = false;
-    removeScanHistoryRecords(scans);
-    toast(`${ids.length} scan(s) deleted`);
-    await refreshAfterDelete();
   }
 
   async function cleanUnknownParts(criteria = {}) {

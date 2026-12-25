@@ -321,6 +321,27 @@ function applySelect(row, select) {
   return next;
 }
 
+function selectProjectionSql(select, mirrorFields = MIRROR_FIELDS) {
+  if (!select || select.mode !== 'include') return null;
+  const columns = new Set(['id']);
+  const jsonFields = new Set();
+  for (const requested of select.fields) {
+    const field = requested === '_id' ? 'id' : requested;
+    // Nested projections need JSON-path reconstruction to preserve the legacy
+    // document shape. Keep those on the compatibility path for now.
+    if (!field || field.includes('.')) return null;
+    if (field === 'id' || mirrorFields.includes(field)) columns.add(field);
+    else jsonFields.add(field);
+  }
+  const expressions = Array.from(columns, (field) => Prisma.raw(quoteIdent(field)));
+  if (jsonFields.size) {
+    const pairs = [];
+    for (const field of jsonFields) pairs.push(Prisma.sql`${field}, "data"->${field}`);
+    expressions.push(Prisma.sql`jsonb_build_object(${Prisma.join(pairs, ', ')}) AS "data"`);
+  }
+  return Prisma.join(expressions, ', ');
+}
+
 function getPath(row, path) {
   if (path === '$$ROOT') return row;
   if (typeof path !== 'string') return undefined;
@@ -670,7 +691,8 @@ class Query {
       sort: this.sortSpec,
       limit: this.limitValue,
       skip: this.skipValue,
-      single: this.single
+      single: this.single,
+      select: this.selectSpec
     });
     const selected = rows.map((row) => applySelect(row, this.selectSpec));
     const result = this.asLean
@@ -1098,10 +1120,14 @@ function createModel(config) {
       const order = orderSql(options.sort, resolvedMirrorFields);
       const limitSql = where.supported && limit ? Prisma.sql` LIMIT ${limit}` : Prisma.empty;
       const offsetSql = where.supported && skip ? Prisma.sql` OFFSET ${skip}` : Prisma.empty;
-      const sql = Prisma.sql`SELECT * FROM ${Prisma.raw(quoteIdent(tableName))} WHERE ${where.sql}${order}${limitSql}${offsetSql}`;
+      const projection = where.supported ? selectProjectionSql(options.select, resolvedMirrorFields) : null;
+      const sql = projection
+        ? Prisma.sql`SELECT ${projection} FROM ${Prisma.raw(quoteIdent(tableName))} WHERE ${where.sql}${order}${limitSql}${offsetSql}`
+        : Prisma.sql`SELECT * FROM ${Prisma.raw(quoteIdent(tableName))} WHERE ${where.sql}${order}${limitSql}${offsetSql}`;
       let records = await getPrismaClient().$queryRaw(sql);
       const membershipCache = new WeakMap();
-      let rows = records.map((record) => publicRow(record, resolvedMirrorFields)).filter((row) => matchesFilter(row, filter, membershipCache));
+      let rows = records.map((record) => publicRow(record, resolvedMirrorFields));
+      if (!where.supported || !projection) rows = rows.filter((row) => matchesFilter(row, filter, membershipCache));
       if (!where.supported) {
         rows = sortRows(rows, options.sort || {});
         if (skip) rows = rows.slice(skip);
