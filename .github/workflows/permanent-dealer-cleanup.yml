@@ -1,0 +1,49 @@
+name: Permanent dealer cleanup regression
+
+on:
+  push:
+    branches: ["deploy/recovery-change"]
+    paths:
+      - 'services/PermanentDealerCleanupService.js'
+      - 'routes/adminDelete.js'
+      - 'public/ui.js'
+      - 'prisma/migrations/**'
+      - 'test/permanent-cleanup*.test.js'
+      - 'test/permanent-dealer-cleanup*.test.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/permanent-dealer-cleanup.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: daksh_ci
+          POSTGRES_PASSWORD: daksh_ci
+          POSTGRES_DB: daksh_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U daksh_ci -d daksh_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://daksh_ci:daksh_ci@localhost:5432/daksh_ci?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx prisma migrate deploy
+      - run: npm run test:cleanup:regression
