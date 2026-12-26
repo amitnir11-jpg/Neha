@@ -10702,16 +10702,13 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const dealer = dealerByCode(code);
     const auditStatus = normalizeAuditWorkflowStatus(dealer?.auditStatus || dealer?.status || 'NONE');
     if (auditStatus === 'COMPLETED') {
+      if (normalizeUiRole(state.user?.role) !== 'super_admin') {
+        throw new Error('Only a Super Admin can permanently delete a completed dealer and its data.');
+      }
       const adminDeleteTab = $('.master-tab[data-master-tab="adminDeleteMasterTab"]');
       if (!adminDeleteTab || adminDeleteTab.classList.contains('hidden')) throw new Error('Admin Delete Manager is unavailable for this account.');
       adminDeleteTab.click();
-      await switchAdminDeleteTab('permanent');
-      const dealers = await api('/api/admin-delete/permanent-cleanup/dealers');
-      const target = (dealers.dealers || []).find(item => cleanDealerCode(item.dealerCode) === code);
-      if (!target) throw new Error(`Dealer ${code} is no longer available. Refresh the dealer list and try again.`);
-      const select = $('#permanentCleanupDealer');
-      select.value = String(target.id);
-      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await selectPermanentCleanupDealerByCode(code);
       await executePermanentCleanup('DELETE_DEALER');
       return;
     }
@@ -13202,7 +13199,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const data = await api('/api/admin-delete/permanent-cleanup/dealers');
       const selected = select.value;
       select.innerHTML = '<option value="">Select exact dealer</option>' + (data.dealers || []).map((dealer) =>
-        `<option value="${escapeHtml(dealer.id)}" data-cleanup-status="${escapeHtml(dealer.cleanupStatus || '')}">${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup may be running; preview to check)' : ''}</option>`
+        `<option value="${escapeHtml(dealer.id)}" data-dealer-code="${escapeHtml(dealer.dealerCode)}" data-cleanup-status="${escapeHtml(dealer.cleanupStatus || '')}">${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup may be running; preview to check)' : ''}</option>`
       ).join('');
       if (Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
       updatePermanentCleanupActions();
@@ -13210,6 +13207,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       setText('permanentCleanupResult', `Could not load dealer cleanup status. No deletion was performed. ${error.message}`);
       throw error;
     }
+  }
+
+  async function selectPermanentCleanupDealerByCode(dealerCode) {
+    if (normalizeUiRole(state.user?.role) !== 'super_admin') {
+      throw new Error('Only a Super Admin can permanently delete a complete dealer and its server data.');
+    }
+    await switchAdminDeleteTab('permanent');
+    const select = $('#permanentCleanupDealer');
+    const option = Array.from(select?.options || []).find((item) =>
+      cleanDealerCode(item.dataset.dealerCode) === cleanDealerCode(dealerCode)
+    );
+    if (!option) throw new Error(`Dealer ${dealerCode} is no longer available for permanent cleanup.`);
+    select.value = option.value;
+    permanentCleanupPreviewData = null;
+    updatePermanentCleanupActions();
+    return option.value;
   }
 
   function renderPermanentCleanupPreview(data) {
@@ -13241,7 +13254,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('permanentCleanupResult', '');
   }
 
-  async function executePermanentCleanup(operation) {
+  async function executePermanentCleanup(operation, options = {}) {
     if (permanentCleanupInProgress) return;
     const select = $('#permanentCleanupDealer');
     const dealerId = select?.value;
@@ -13266,13 +13279,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       });
       let localCleanup = { localQueueDeleted: 0 };
       let localCleanupError = '';
-      try {
-        localCleanup = removeLocalMatching({ dealerCode: dealer.dealerCode });
-      } catch (error) {
-        localCleanupError = error.message || 'local pending scans could not be cleared';
-        console.error('[DEALER CLEANUP] server cleanup committed, but local queue cleanup failed:', localCleanupError);
+      if (options.clearLocal !== false) {
+        try {
+          localCleanup = removeLocalMatching({ dealerCode: dealer.dealerCode });
+        } catch (error) {
+          localCleanupError = error.message || 'local pending scans could not be cleared';
+          console.error('[DEALER CLEANUP] server cleanup committed, but local queue cleanup failed:', localCleanupError);
+        }
       }
-      const committedMessage = `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} server rows and ${Number(localCleanup.localQueueDeleted || 0).toLocaleString()} local pending scans. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}${localCleanupError ? ` Local cleanup failed: ${localCleanupError}.` : ''}`;
+      const committedMessage = `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} server rows${options.clearLocal === false ? '' : ` and ${Number(localCleanup.localQueueDeleted || 0).toLocaleString()} local pending scans`}. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}${localCleanupError ? ` Local cleanup failed: ${localCleanupError}.` : ''}`;
       permanentCleanupPreviewData = null;
       if (result.dealerDeleted) select.value = '';
       setText('permanentCleanupResult', committedMessage);
@@ -13404,6 +13419,11 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function deleteAllForDealer() {
     const criteria = dealerDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
+    if (String(criteria.deleteType).toLowerCase() === 'full-dealer-data') {
+      await selectPermanentCleanupDealerByCode(criteria.dealerCode);
+      await executePermanentCleanup('DELETE_DEALER');
+      return;
+    }
     const preview = await previewDealerDelete({ allDealer: true });
     const count = Number(preview.totalCount ?? preview.count ?? 0);
     if (!count) throw new Error('Preview count is 0. Nothing will be deleted.');
@@ -13467,9 +13487,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const criteria = locationDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
     const local = ['local', 'both'].includes(criteria.dataLocation) ? localDealerDeleteCount(criteria) : { count: 0 };
-    const server = ['server', 'both'].includes(criteria.dataLocation)
-      ? await api('/api/admin-delete/check-location-count', { method: 'POST', body: criteria })
-      : { totalCount: 0 };
+    let server = { totalCount: 0 };
+    if (['server', 'both'].includes(criteria.dataLocation)) {
+      server = await api('/api/admin-delete/check-location-count', { method: 'POST', body: criteria });
+    }
     const total = Number(local.count || 0) + Number(server.totalCount || server.count || 0);
     state.locationDeleteLastCount = { criteria, local, server, total };
     setText('locationDeleteCount', `Count: ${total} | Local: ${local.count || 0} | Server: ${server.totalCount || server.count || 0}`);
@@ -13480,6 +13501,11 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function deleteLocationData() {
     const criteria = locationDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
+    if (criteria.dataType === 'full-dealer-data' && ['server', 'both'].includes(criteria.dataLocation)) {
+      await selectPermanentCleanupDealerByCode(criteria.dealerCode);
+      await executePermanentCleanup('DELETE_DEALER', { clearLocal: criteria.dataLocation === 'both' });
+      return;
+    }
     const preview = await checkLocationDeleteCount();
     if (!preview.total) throw new Error('Preview count is 0. Nothing will be deleted.');
     const permanentServerDelete = criteria.dataType === 'full-dealer-data' && ['server', 'both'].includes(criteria.dataLocation);

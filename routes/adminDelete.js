@@ -251,6 +251,13 @@ router.post('/delete-all-dealer', auth.requireAuth, auth.requireAdmin, async (re
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
     const type = String(req.body.deleteType || '').toLowerCase();
+    if (type === 'full-dealer-data') {
+      return res.status(409).json({
+        success: false,
+        code: 'PERMANENT_CLEANUP_REQUIRED',
+        message: 'Full dealer deletion requires the Super Admin Permanent Cleanup preview and confirmation.'
+      });
+    }
     const result = { scansDeleted: 0, duplicateLogsDeleted: 0, masterDeleted: 0, binsDeleted: 0, transferDeleted: 0, dealersDeleted: 0, verificationDeleted: 0 };
     if (['single-part', 'multiple-parts', 'selected-parts', 'all-scan-data', 'unknown-not-master'].includes(type)) {
       result.scansDeleted = (await scanModification.softDeleteScans(scanFilter(req.body), req, {
@@ -262,17 +269,6 @@ router.post('/delete-all-dealer', auth.requireAuth, auth.requireAdmin, async (re
       result.binsDeleted = (await Bin.deleteMany(binFilter(req.body))).deletedCount || 0;
     } else if (type === 'master-parts') {
       result.masterDeleted = (await MasterPart.deleteMany(masterFilter(req.body))).deletedCount || 0;
-    } else if (type === 'full-dealer-data') {
-      result.scansDeleted = (await scanModification.softDeleteScans(undeletedScans({ dealerCode: code }), req, {
-        reason: req.body?.reason,
-        remarks: req.body?.remarks
-      })).deletedCount || 0;
-      result.duplicateLogsDeleted = (await DuplicateScanLog.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.masterDeleted = (await MasterPart.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.binsDeleted = (await Bin.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.transferDeleted = (await BinTransferHistory.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.verificationDeleted = (await VerificationLog.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.dealerDeactivated = Boolean(await Dealer.findOneAndUpdate({ dealerCode: code }, { active: false }, { new: true }));
     }
     req.io.emit('scan:deleted');
     req.io.emit('stats:update');
@@ -287,6 +283,19 @@ router.post('/check-location-count', auth.requireAuth, auth.requireAdmin, async 
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
     const scope = locationScope(req.body.dataType);
+    if (String(req.body.dataType || '').toLowerCase() === 'full-dealer-data') {
+      const impact = await permanentCleanup.impactCounts(code);
+      const dealerCount = await Dealer.countDocuments({ dealerCode: code });
+      const counts = {
+        scanCount: Number(impact.perTable.Inventory || 0) + Number(impact.perTable.Scan || 0),
+        masterCount: Number(impact.perTable.MasterPart || 0) + Number(impact.perTable.MasterCatalogue || 0),
+        binCount: Number(impact.perTable.Bin || 0) + Number(impact.perTable.PartBinLocation || 0),
+        transferCount: Number(impact.perTable.BinTransferHistory || 0),
+        dealerCount,
+        totalCount: Number(impact.totalOperationalRecords || 0) + dealerCount
+      };
+      return res.json({ success: true, ...counts, count: counts.totalCount });
+    }
     const counts = {
       scanCount: scope.scans ? await Inventory.countDocuments(undeletedScans({ dealerCode: code })) : 0,
       masterCount: scope.master ? await MasterPart.countDocuments({ dealerCode: code }) : 0,
@@ -305,36 +314,14 @@ router.post('/delete-location-data', auth.requireAuth, auth.requireAdmin, async 
   try {
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
-    const scope = locationScope(req.body.dataType);
-    // "Full Dealer Data" means retiring the dealer and every dealer-scoped
-    // record when the selected location includes the server. The older path
-    // only soft-deleted scans and deactivated the Dealer row, which left the
-    // dealer in master selectors and could time out while walking scan rows.
-    if (scope.dealer && ['server', 'both'].includes(String(req.body.dataLocation || '').toLowerCase())) {
-      const currentDealer = await Dealer.findOne({ dealerCode: code });
-      if (!currentDealer) return res.status(404).json({ success: false, code: 'DEALER_NOT_FOUND', message: 'Dealer was not found on the server.' });
-      const preview = await permanentCleanup.previewDealer(currentDealer._id || currentDealer.id);
-      const cleanup = await permanentCleanup.runDealerCleanup({
-        dealerId: preview.dealer.id,
-        previewToken: preview.previewToken,
-        operation: 'DELETE_DEALER',
-        confirmed: true,
-        actor: req.user,
-        requestIp: req.ip
-      });
-      masterRoutes.invalidateMasterCaches?.();
-      req.io?.emit('dealers:update');
-      req.io?.emit('scan:deleted');
-      req.io?.emit('stats:update');
-      return res.json({
-        success: true,
-        dealerDeleted: cleanup.dealerDeleted,
-        dealerCode: cleanup.dealerCode,
-        deletedCounts: cleanup.deletedCounts,
-        totalDeleted: Object.values(cleanup.deletedCounts || {}).reduce((sum, value) => sum + Number(value || 0), 0),
-        jobId: cleanup.jobId
+    if (String(req.body.dataType || '').toLowerCase() === 'full-dealer-data') {
+      return res.status(409).json({
+        success: false,
+        code: 'PERMANENT_CLEANUP_REQUIRED',
+        message: 'Full dealer deletion requires the Super Admin Permanent Cleanup preview and confirmation.'
       });
     }
+    const scope = locationScope(req.body.dataType);
     const result = {
       scansDeleted: scope.scans ? (await scanModification.softDeleteScans(undeletedScans({ dealerCode: code }), req, {
         reason: req.body?.reason,
