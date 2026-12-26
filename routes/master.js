@@ -788,9 +788,6 @@ router.post('/dealers', auth.requireAuth, auth.requireAdmin, async (req, res) =>
     if (!dealerCode || !dealerName) {
       return res.status(400).json({ success: false, message: 'Dealer name and dealer code are required' });
     }
-    if (await Dealer.findOne({ dealerCode }).select('_id').lean()) {
-      return res.status(409).json({ success: false, message: 'Dealer Code already exists.' });
-    }
     const auditUserId = String(req.body.auditUserId || '').trim();
     let auditUser = null;
     if (auditUserId) {
@@ -799,12 +796,32 @@ router.post('/dealers', auth.requireAuth, auth.requireAdmin, async (req, res) =>
         return res.status(400).json({ success: false, message: 'Select a valid audit user.' });
       }
     }
-    const dealer = await Dealer.findOneAndUpdate(
-      { dealerCode },
-      { dealerCode, dealerName, brand: req.body.brand || '', location: req.body.location || '', active: req.body.active !== false,
-        ...(auditUser ? { auditUserId: String(auditUser._id), auditorUsername: auditUser.username || '', auditorName: auditUser.name || auditUser.username || '' } : {}) },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    const { dealer, recreatedFromRetirement } = await withDatabaseTransaction(async (client) => {
+      const existing = await client.dealer.findUnique({ where: { dealerCode }, select: { id: true } });
+      if (existing) {
+        const conflict = new Error('Dealer Code already exists.');
+        conflict.status = 409;
+        throw conflict;
+      }
+      const retired = await client.deletedDealer.findUnique({ where: { targetDealerCode: dealerCode }, select: { id: true } });
+      if (retired && req.user.role !== 'super_admin') {
+        const denied = new Error('Only a Super Admin can create a new dealer using a permanently retired code.');
+        denied.status = 403;
+        throw denied;
+      }
+      // Reusing a retired code starts a fresh Dealer lifecycle. Remove its
+      // tombstone in the same transaction as the new Dealer insert so no
+      // committed state exists where the old tombstone is gone but the new
+      // Dealer has not yet been created.
+      await client.deletedDealer.deleteMany({ where: { targetDealerCode: dealerCode } });
+      const createdDealer = await Dealer.findOneAndUpdate(
+        { dealerCode },
+        { dealerCode, dealerName, brand: req.body.brand || '', location: req.body.location || '', active: req.body.active !== false,
+          ...(auditUser ? { auditUserId: String(auditUser._id), auditorUsername: auditUser.username || '', auditorName: auditUser.name || auditUser.username || '' } : {}) },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+      return { dealer: createdDealer, recreatedFromRetirement: Boolean(retired) };
+    });
     if (auditUser) {
       const access = await auth.userDealerAccessCodes(auditUser);
       if (!access.includes(dealerCode)) {
@@ -816,7 +833,7 @@ router.post('/dealers', auth.requireAuth, auth.requireAdmin, async (req, res) =>
     const activeAudit = await getActiveAudit({ dealerCode });
     req.io.emit('dealers:update');
     invalidateMasterCaches();
-    return res.json({ success: true, dealer, audit: activeAudit, activeAudit: activeAudit ? publicAudit(activeAudit) : null });
+    return res.json({ success: true, dealer, recreatedFromRetirement, audit: activeAudit, activeAudit: activeAudit ? publicAudit(activeAudit) : null });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, message: error.message });
   }
