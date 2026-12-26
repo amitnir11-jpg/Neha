@@ -595,7 +595,7 @@ app.get('/api/apk/info', (req, res) => {
     });
   }
   try {
-    const manifest = JSON.parse(fs.readFileSync(files.manifestPath, 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(files.manifestPath, 'utf8').replace(/^\uFEFF/, ''));
     if (manifest.environment !== environment) {
       return res.status(503).json({ success: false, code: 'APK_ENVIRONMENT_MISMATCH', message: 'APK metadata does not match this server environment.' });
     }

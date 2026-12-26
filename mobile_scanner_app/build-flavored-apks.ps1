@@ -146,7 +146,9 @@ foreach ($build in $builds) {
     abi = 'arm64-v8a'
     fileName = $build.File
   }
-  $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $destination 'manifest.json') -Encoding UTF8
+  $manifestPath = Join-Path $destination 'manifest.json'
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), $utf8NoBom)
   [pscustomobject]@{
     Environment = $build.Flavor
     Application = $build.App

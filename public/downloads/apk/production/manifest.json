@@ -1,4 +1,4 @@
-﻿{
+{
     "environment":  "production",
     "applicationName":  "Daksh Inventory",
     "packageId":  "com.daksh.inventory.scanner",

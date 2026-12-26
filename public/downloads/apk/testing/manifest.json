@@ -1,4 +1,4 @@
-﻿{
+{
     "environment":  "testing",
     "applicationName":  "Daksh Testing",
     "packageId":  "com.daksh.inventory.scanner.testing",
