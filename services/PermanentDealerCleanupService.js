@@ -12,13 +12,13 @@ const DEALER_DATA_MODELS = [
   'OfflineQueue', 'ExcelStockUploadBatch', 'DealerStock', 'BinTransferHistory',
   // These tables carry centralBinId foreign keys into Bin. Delete every
   // referencing dealer row before deleting its Bin Master rows.
-  'AuditCountEvent', 'Inventory', 'Scan', 'PartBinLocation', 'Bin',
+  'AuditCountEvent', 'Inventory', 'Scan', 'PartBinLocation',
   'LocalPartEntry', 'MasterPart', 'MasterCatalogue',
   'PartPriceHistory', 'DuplicateScanLog', 'DeletedScanLog', 'VerificationLog',
   'RejectedScan', 'FailedScan', 'BluetoothScanLog', 'ScannerLog',
   'ScannerSession', 'BluetoothDevice', 'Device', 'BinLabelPrintLog',
   'ReportSnapshot', 'ReportFilterSetting', 'Setting', 'SyncLog',
-  'AuditRestoreLog', 'AuditLog', 'ScanAuditLog', 'Audit'
+  'AuditRestoreLog', 'AuditLog', 'ScanAuditLog', 'Audit', 'Bin'
 ];
 
 const COUNT_GROUPS = {
@@ -116,6 +116,18 @@ async function findDealerById(dealerId) {
   return dealer;
 }
 
+async function boundCleanupQueries(client, statementTimeout = '20s') {
+  await client.$queryRaw(Prisma.sql`SELECT set_config('lock_timeout', '3s', true)`);
+  await client.$queryRaw(Prisma.sql`SELECT set_config('statement_timeout', ${statementTimeout}, true)`);
+}
+
+async function boundedImpactCounts(code) {
+  return withDatabaseTransaction(async client => {
+    await boundCleanupQueries(client, '15s');
+    return impactCounts(code);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000, attempts: 1 });
+}
+
 async function impactCounts(dealerCode) {
   const code = cleanCode(dealerCode);
   if (!code) throw new CleanupError('Dealer code is missing from the selected dealer record.', 409, 'DEALER_CODE_MISSING');
@@ -167,13 +179,15 @@ async function previewDealer(dealerId) {
   const persistedDealer = await getPrismaClient().dealer.findUnique({ where: { id: String(dealer._id || dealer.id) }, select: { cleanupStatus: true } });
   if (persistedDealer?.cleanupStatus === 'DELETING') {
     await withDatabaseTransaction(async (client) => {
+      await boundCleanupQueries(client, '10s');
+      await client.$queryRaw(Prisma.sql`SELECT id FROM dealers WHERE id = ${String(dealer._id || dealer.id)} FOR UPDATE`);
       await recoverStaleCleanupLock(client, String(dealer._id || dealer.id), dealerCode);
     }, { timeout: 15000, attempts: 1 });
   }
   const currentDealer = await getPrismaClient().dealer.findUnique({ where: { id: String(dealer._id || dealer.id) }, select: { cleanupStatus: true } });
   if (currentDealer?.cleanupStatus === 'DELETING') throw new CleanupError('This dealer is already locked for cleanup. Wait for the current cleanup to finish, then preview again.', 423, 'DEALER_CLEANUP_LOCKED');
   const tombstone = await getPrismaClient().deletedDealer.findUnique({ where: { targetDealerCode: dealerCode }, select: { id: true } });
-  const counts = await impactCounts(dealerCode);
+  const counts = await boundedImpactCounts(dealerCode);
   return {
     dealer: { id: String(dealer._id || dealer.id), dealerCode, dealerName: String(dealer.dealerName || dealer.name || dealerCode), alreadyRetired: Boolean(tombstone) },
     counts,
@@ -232,11 +246,14 @@ async function removeDealerFromUsers(code, client = getPrismaClient()) {
   return Number(result?.count || 0);
 }
 
-async function deleteDealerDataRows(code) {
+async function deleteDealerDataRows(code, reportProgress = () => {}) {
   const counts = {};
   // The bin transfer table is cleared before its source inward scans. The
   // remaining order puts audit children before audits and audits before Dealer.
   for (const name of DEALER_DATA_MODELS) {
+    reportProgress({ stage: 'DELETE_TABLE', table: name, completedTables: Object.keys(counts).length, totalTables: DEALER_DATA_MODELS.length });
+    const started = Date.now();
+    try {
     if (name === 'LocalPartEntry') {
       const result = await getPrismaClient().localPartEntry.deleteMany({ where: { dealerCode: code } });
       counts[name] = Number(result.count || 0);
@@ -258,16 +275,16 @@ async function deleteDealerDataRows(code) {
     }
     const result = await registry[name].deleteMany({ dealerCode: code });
     counts[name] = Number(result.deletedCount || 0);
+    } finally { console.info('[dealer-cleanup] table', { dealerCode: code, table: name, rows: counts[name] ?? null, durationMs: Date.now() - started }); }
   }
   const mappingResult = await UserDealerMapping.deleteMany({ $or: [{ dealerCode: code }, { dealerId: code }] });
   counts.UserDealerMapping = Number(mappingResult.deletedCount || 0);
   return counts;
 }
 
-// Large dealers can have several thousand rows across many tables. Give the
-// all-or-nothing cleanup transaction five minutes, and only recover a lock
-// after a process has had time to finish or be restarted.
-const STALE_CLEANUP_LOCK_MS = 10 * 60 * 1000;
+// Recover abandoned jobs only after a grace period, while holding the dealer row lock.
+// Never unlock an active cleanup based on elapsed time alone.
+const STALE_CLEANUP_LOCK_MS = 4 * 60 * 1000;
 
 async function recoverStaleCleanupLock(client, dealerId, dealerCode, now = Date.now()) {
   const current = await client.dealer.findUnique({ where: { id: String(dealerId) }, select: { id: true, dealerCode: true, cleanupStatus: true } });
@@ -293,6 +310,7 @@ async function recoverStaleCleanupLock(client, dealerId, dealerCode, now = Date.
 }
 
 async function deleteBinRowsForCleanup(code, client = getPrismaClient()) {
+  await client.$queryRaw(Prisma.sql`SELECT daksh_prepare_permanent_bin_cleanup(${code})`);
   const result = await client.bin.deleteMany({ where: { dealerCode: code } });
   return Number(result.count || 0);
 }
@@ -318,8 +336,9 @@ function assertCleanupConfirmation({ actor, confirmed }) {
 async function runDealerCleanup(input) {
   const {
     dealerId, previewToken, operation, actor, requestIp,
-    confirmed
+    confirmed, requestId, onProgress
   } = input || {};
+  const reportProgress = progress => { if (typeof onProgress === 'function') onProgress(progress); };
   if (!['DELETE_DATA', 'DELETE_DEALER'].includes(operation)) throw new CleanupError('Unknown cleanup operation.', 400, 'CLEANUP_OPERATION_INVALID');
   assertCleanupConfirmation({ actor, confirmed });
   const freshActor = await User.findOne({ _id: actor?.id || actor?._id }).lean();
@@ -329,16 +348,20 @@ async function runDealerCleanup(input) {
   const dealer = await findDealerById(dealerId);
   const dealerCode = cleanCode(dealer.dealerCode);
   const dealerName = String(dealer.dealerName || dealer.name || dealerCode);
-  const initialCounts = await impactCounts(dealerCode);
+  reportProgress({ stage: 'CHECKING_SCOPE' });
+  const initialCounts = await boundedImpactCounts(dealerCode);
   verifyPreviewToken(previewToken, { dealerId: dealer._id || dealer.id, dealerCode, counts: initialCounts });
-  const jobId = crypto.randomUUID();
+  const jobId = requestId || crypto.randomUUID();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) throw new CleanupError('Invalid cleanup request ID.', 400, 'CLEANUP_REQUEST_ID');
   const actorInfo = actorSnapshot(actor);
   let locked = false;
 
   try {
     // This lock transaction drains in-flight DB writes via the dealer row lock
     // and the migration's BEFORE INSERT/UPDATE guards.
+    reportProgress({ stage: 'LOCKING_DEALER' });
     const lockedContext = await withDatabaseTransaction(async (client) => {
+      await boundCleanupQueries(client);
       const rows = await client.$queryRaw(Prisma.sql`
         SELECT id, "dealerCode"
         FROM dealers
@@ -376,10 +399,11 @@ async function runDealerCleanup(input) {
         }
       });
       return { counts: lockedCounts };
-    }, { timeout: 120000, attempts: 3 });
+    }, { timeout: 45000, attempts: 1 });
     locked = true;
 
     const result = await withDatabaseTransaction(async (client) => {
+      await boundCleanupQueries(client);
       // Keep the dealer row locked for the full cleanup. The cleanupStatus
       // write above blocks new dealer operations; this lock also serializes
       // competing cleanup submissions while avoiding serializable snapshot
@@ -400,8 +424,10 @@ async function runDealerCleanup(input) {
         throw new CleanupError('Dealer data changed while cleanup was locked. Cleanup rolled back.', 409, 'CLEANUP_SCOPE_CHANGED');
       }
       await client.$queryRaw(Prisma.sql`SELECT set_config('app.dealer_cleanup_code', ${dealerCode}, true)`);
+      reportProgress({ stage: 'REMOVING_ASSIGNMENTS' });
       const userReferencesCleared = await removeDealerFromUsers(dealerCode);
-      const deletedCounts = await deleteDealerDataRows(dealerCode);
+      const deletedCounts = await deleteDealerDataRows(dealerCode, reportProgress);
+      reportProgress({ stage: 'VERIFYING' });
       const remaining = await impactCounts(dealerCode);
       if (remaining.totalOperationalRecords !== 0 || remaining.linkedUsers !== 0) {
         throw new CleanupError('Dealer cleanup verification found remaining scoped records; all changes were rolled back.', 409, 'CLEANUP_VERIFY_FAILED');
@@ -433,13 +459,17 @@ async function runDealerCleanup(input) {
       return { deletedCounts, remaining, dealerDeleted: operation === 'DELETE_DEALER' };
     }, {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-      timeout: 300000,
-      attempts: 2
+      timeout: 90000,
+      attempts: 1
     });
+    reportProgress({ stage: 'COMMITTED' });
     return { jobId, dealerId: String(dealer._id || dealer.id), dealerCode, dealerName, ...result };
   } catch (error) {
     if (locked) {
       await withDatabaseTransaction(async (client) => {
+        await boundCleanupQueries(client, '10s');
+        const own = await client.permanentDealerCleanupAudit.findUnique({ where: { jobId }, select: { status: true } });
+        if (own?.status !== 'RUNNING') return;
         await client.dealer.updateMany({
           where: { id: String(dealer._id || dealer.id), dealerCode, cleanupStatus: 'DELETING' },
           data: { cleanupStatus: null }
@@ -452,6 +482,8 @@ async function runDealerCleanup(input) {
         console.error('[dealer-cleanup] lock recovery failed', { jobId, message: unlockError.message });
       });
     }
+    reportProgress({ stage: 'FAILED' });
+    console.error('[dealer-cleanup] failed', { dealerCode, jobId, code: error.code, message: error.message });
     throw error;
   }
 }

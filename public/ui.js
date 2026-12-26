@@ -13263,6 +13263,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const button = $(operation === 'DELETE_DEALER' ? '#permanentDeleteDealerBtn' : '#permanentDeleteDataBtn');
     const label = button.textContent;
     select.disabled = true;
+    let progressTimer = null;
+    let progressStopped = false;
     updatePermanentCleanupActions();
     try {
       await previewPermanentCleanup();
@@ -13274,9 +13276,51 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!window.confirm(message)) return;
       if (select.value !== dealer.id) throw new Error('Dealer changed. Select the dealer and try again.');
       button.textContent = 'Deleting...';
-      const result = await api('/api/admin-delete/permanent-cleanup/execute', {
-        method: 'POST', body: { dealerId: dealer.id, previewToken, operation, confirmed: true }
-      });
+      setText('permanentCleanupResult', 'Checking dealer scope and waiting for server confirmation...');
+      const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '';
+      // Poll only while this request is active; no overlapping requests or
+      // misleading percentages (table work is uncommitted until verified).
+      const progressPath = requestId ? `/api/admin-delete/permanent-cleanup/status/${requestId}` : '';
+      const poll = async () => {
+        if (progressStopped || !progressPath) return;
+        try {
+          const progress = await api(progressPath, { timeoutMs: 5000 });
+          if (progressStopped) return;
+          const stage = progress.stage;
+          const message = stage === 'DELETE_TABLE'
+            ? `Removing ${progress.table} (${progress.completedTables} of ${progress.totalTables} tables processed; not yet committed)...`
+            : ({ CHECKING_SCOPE: 'Checking dealer records...', LOCKING_DEALER: 'Waiting for dealer lock...', REMOVING_ASSIGNMENTS: 'Removing dealer assignments...', VERIFYING: 'Verifying no scoped records remain...', COMMITTED: 'Server committed cleanup. Updating screen...', FAILED: 'Cleanup stopped. Checking final server response...' })[stage];
+          if (message) setText('permanentCleanupResult', message);
+        } catch (_error) { /* A status read must not interrupt cleanup. */ }
+        if (!progressStopped) progressTimer = setTimeout(poll, 2000);
+      };
+      if (progressPath) progressTimer = setTimeout(poll, 1000);
+      let result;
+      try {
+        result = await api('/api/admin-delete/permanent-cleanup/execute', {
+          method: 'POST', timeoutMs: 240000,
+          body: { dealerId: dealer.id, previewToken, operation, confirmed: true, ...(requestId ? { requestId } : {}) }
+        });
+      } catch (error) {
+        // A gateway or connection timeout does not establish whether a
+        // transaction committed. Recover the authoritative outcome if possible.
+        let status;
+        if (progressPath) {
+          try { status = await api(progressPath, { timeoutMs: 5000 }); } catch (_statusError) {}
+        }
+        if (status?.status === 'SUCCEEDED' && status.result) result = status.result;
+        else {
+          const detail = status?.status === 'FAILED' ? status.message || error.message
+            : status?.status === 'RUNNING' ? 'Cleanup is still running on the server. Do not submit another deletion; check dealer status later.'
+            : error.message + ' Verify dealer status before retrying.';
+          setText('permanentCleanupResult', detail);
+          throw new Error(detail);
+        }
+      } finally {
+        progressStopped = true;
+        if (progressTimer !== null) clearTimeout(progressTimer);
+      }
+      button.textContent = 'Updating views...';
       let localCleanup = { localQueueDeleted: 0 };
       let localCleanupError = '';
       if (options.clearLocal !== false) {
@@ -13307,6 +13351,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         setText('permanentCleanupResult', `${committedMessage} The cleanup is committed; refresh failed: ${refreshErrors.join('; ')}. Reload this page to update the dealer list.`);
       }
     } finally {
+      progressStopped = true;
+      if (progressTimer !== null) clearTimeout(progressTimer);
       permanentCleanupInProgress = false;
       select.disabled = false;
       button.textContent = label;

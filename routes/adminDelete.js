@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const Inventory = require('../models/Inventory');
 const MasterPart = require('../models/MasterPart');
 const Bin = require('../models/Bin');
@@ -17,8 +18,14 @@ const masterRoutes = require('./master');
 const router = express.Router();
 
 function sendCleanupError(res, error) {
-  const status = Number(error.status) || 500;
-  res.status(status).json({ success: false, code: error.code || 'CLEANUP_FAILED', message: error.message || 'Dealer cleanup failed.' });
+  const pgCode = String(error.meta?.code || '');
+  const lockWait = pgCode === '55P03' || /lock timeout/i.test(String(error.message || ''));
+  const timedOut = pgCode === '57014' || error.code === 'P2028' || /statement timeout/i.test(String(error.message || ''));
+  const status = Number(error.status) || (lockWait ? 423 : timedOut ? 503 : 500);
+  const message = lockWait ? 'Another database transaction is locking these records. Wait for it to finish and preview this dealer again.'
+    : timedOut ? 'Cleanup exceeded its database time limit and stopped. Verify the latest cleanup status before retrying.'
+    : error.message || 'Dealer cleanup failed.';
+  res.status(status).json({ success: false, code: lockWait ? 'CLEANUP_LOCK_TIMEOUT' : timedOut ? 'CLEANUP_TIMEOUT' : error.code || 'CLEANUP_FAILED', message });
 }
 
 router.get('/permanent-cleanup/dealers', auth.requireAuth, auth.requireSuperAdmin, async (_req, res) => {
@@ -41,19 +48,62 @@ router.post('/permanent-cleanup/preview', auth.requireAuth, auth.requireSuperAdm
   } catch (error) { sendCleanupError(res, error); }
 });
 
+// Progress is read-only and scoped to the same confirmed job. The durable
+// audit is used if the request lands on a different process or after restart.
+const cleanupProgress = new Map();
+const cleanupIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function recordCleanupProgress(jobId, patch) {
+  cleanupProgress.set(jobId, { ...cleanupProgress.get(jobId), ...patch, jobId, updatedAt: Date.now() });
+  for (const [id, entry] of cleanupProgress) {
+    if (Date.now() - entry.updatedAt > 15 * 60 * 1000) cleanupProgress.delete(id);
+  }
+}
+
+router.get('/permanent-cleanup/status/:jobId', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
+  try {
+    const jobId = String(req.params.jobId || '');
+    if (!cleanupIdPattern.test(jobId)) return res.status(400).json({ success: false, message: 'Invalid cleanup job ID.' });
+    const cached = cleanupProgress.get(jobId);
+    if (cached && Date.now() - cached.updatedAt < 15 * 60 * 1000) return res.json({ success: true, ...cached });
+    const audit = await getPrismaClient().permanentDealerCleanupAudit.findUnique({
+      where: { jobId },
+      select: { jobId: true, status: true, operation: true, recordCounts: true, errorMessage: true }
+    });
+    if (!audit) return res.status(404).json({ success: false, message: 'Cleanup job not recorded yet.' });
+    return res.json({ success: true, jobId, status: audit.status,
+      ...(audit.status === 'SUCCEEDED' ? { result: { jobId, dealerDeleted: audit.operation === 'DELETE_DEALER', deletedCounts: audit.recordCounts?.deletedCounts || {} } } : {}),
+      ...(audit.status === 'FAILED' ? { message: audit.errorMessage || 'Cleanup failed.' } : {})
+    });
+  } catch (error) { sendCleanupError(res, error); }
+});
+
 router.post('/permanent-cleanup/execute', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
+  const jobId = String(req.body?.requestId || crypto.randomUUID());
+  if (!cleanupIdPattern.test(jobId)) return res.status(400).json({ success: false, message: 'Invalid cleanup request ID.' });
+  if (cleanupProgress.has(jobId)) return res.status(409).json({ success: false, message: 'Cleanup request already submitted. Check its status.', code: 'CLEANUP_ALREADY_SUBMITTED' });
+  recordCleanupProgress(jobId, { status: 'RUNNING', stage: 'CHECKING_SCOPE' });
   try {
     const result = await permanentCleanup.runDealerCleanup({
       ...req.body,
+      requestId: jobId,
       actor: req.user,
-      requestIp: req.ip
+      requestIp: req.ip,
+      onProgress: progress => recordCleanupProgress(jobId, progress)
     });
-    masterRoutes.invalidateMasterCaches?.();
-    req.io?.emit('dealers:update');
-    req.io?.emit('scan:deleted');
-    req.io?.emit('stats:update');
+    recordCleanupProgress(jobId, { status: 'SUCCEEDED', stage: 'COMMITTED', result });
+    // The transaction is committed. A failed notification must never turn the
+    // successful deletion into an apparent failure or cause a retry.
+    try {
+      masterRoutes.invalidateMasterCaches?.();
+      req.io?.emit('dealers:update');
+      req.io?.emit('scan:deleted');
+      req.io?.emit('stats:update');
+    } catch (notificationError) { console.warn('[dealer-cleanup] refresh notification failed', notificationError.message); }
     res.json({ success: true, ...result });
-  } catch (error) { sendCleanupError(res, error); }
+  } catch (error) {
+    recordCleanupProgress(jobId, { status: 'FAILED', stage: 'FAILED', message: String(error.message || 'Cleanup failed.').slice(0, 2000) });
+    sendCleanupError(res, error);
+  }
 });
 
 function dealerCode(value) {

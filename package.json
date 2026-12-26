@@ -1,6 +1,6 @@
 {
   "name": "daksh-inventory-v2",
-  "version": "2.0.194",
+  "version": "2.0.195",
   "description": "Advanced part inventory audit software with Railway PostgreSQL, Prisma, Socket.IO, Excel, PDF, email, backup, and device sync.",
   "main": "server.js",
   "scripts": {
@@ -13,12 +13,13 @@
     "offline": "node server.js",
     "start:api": "node server.js",
     "start:web": "node scripts/web-server.js",
-    "test": "npm run test:auth:recovery && npm run test:camera && npm run test:qr-quantity && npm run test:barcode && npm run test:reports && npm run test:quotations && node scripts/master-price-logic-check.js && node scripts/stock-valuation-check.js && node scripts/category-alignment-check.js && node scripts/duplicate-upi-check.js && node scripts/part-bin-duplicate-check.js && node --test test/report-performance.test.js && node scripts/report-scan-quantity-check.js && node scripts/scan-movement-calculation-check.js && node scripts/cache-safety-check.js && node scripts/prisma-mirror-types-check.js && node scripts/mobile-scanner-regression-check.js && node scripts/dealer-stock-template-check.js && node scripts/local-parts-isolation-check.js && node --test test/network-discovery.test.js",
+    "test": "npm run test:cleanup:regression && npm run test:auth:recovery && npm run test:camera && npm run test:qr-quantity && npm run test:barcode && npm run test:reports && npm run test:quotations && node scripts/master-price-logic-check.js && node scripts/stock-valuation-check.js && node scripts/category-alignment-check.js && node scripts/duplicate-upi-check.js && node scripts/part-bin-duplicate-check.js && node --test test/report-performance.test.js && node scripts/report-scan-quantity-check.js && node scripts/scan-movement-calculation-check.js && node scripts/cache-safety-check.js && node scripts/prisma-mirror-types-check.js && node scripts/mobile-scanner-regression-check.js && node scripts/dealer-stock-template-check.js && node scripts/local-parts-isolation-check.js && node --test test/network-discovery.test.js",
     "test:quotations": "node --test test/quotation.test.js",
     "test:qr-quantity": "node --test test/upi-part-extraction.test.js test/barcode-quantity-postgres.integration.test.js test/barcode-quantity-history.test.js",
     "test:barcode": "node --test test/dealer-isolation.test.js test/dealer-isolation-api.test.js test/barcode-save-performance.test.js test/manual-save-performance.test.js test/request-performance.test.js test/dashboard-scan-refresh.test.js test/dashboard-aggregation.test.js test/prisma-slow-query.test.js test/scan-concurrency.test.js test/scan-history-select-all.test.js test/scan-history-outward.test.js test/scan-save-performance.test.js test/scan-outward-summary.test.js test/scan-flow-stock.test.js",
     "test:network": "node --test test/network-discovery.test.js",
     "test:auth:recovery": "node --test test/authentication-recovery-service.test.js test/auth-database-recovery.test.js test/auth-session-device.test.js test/database-recovery-performance.test.js",
+    "test:cleanup:regression": "node --test test/permanent-cleanup-controls.test.js test/permanent-cleanup-confirmation.test.js test/permanent-dealer-cleanup-postgres.integration.test.js test/permanent-cleanup-bounded.test.js",
     "test:dealer-cleanup": "node --test test/permanent-cleanup-confirmation.test.js test/dealer-isolation-api.test.js",
     "test:scan:acceptance": "node scripts/scan-stock-acceptance.js",
     "test:smart-search": "node --test test/smart-part-search.test.js",

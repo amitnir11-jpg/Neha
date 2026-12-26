@@ -133,10 +133,13 @@ test('full dealer delete from both locations uses the confirmed cleanup flow and
 test('permanent cleanup deletes bins through the transaction delegate without invoking audit hooks', async () => {
   const calls = [];
   const deleted = await deleteBinRowsForCleanup('QA20389576', {
+    $queryRaw: async query => calls.push(query),
     bin: { deleteMany: async args => { calls.push(args); return { count: 32 }; } }
   });
   assert.equal(deleted, 32);
-  assert.deepEqual(calls, [{ where: { dealerCode: 'QA20389576' } }]);
+  assert.match(calls[0].sql, /daksh_prepare_permanent_bin_cleanup/);
+  assert.deepEqual(calls[0].values, ['QA20389576']);
+  assert.deepEqual(calls[1], { where: { dealerCode: 'QA20389576' } });
 });
 
 test('permanent cleanup covers completed-audit counts, scoped catalogue and upload batches', () => {
