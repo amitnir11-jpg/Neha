@@ -21,10 +21,6 @@ test('permanent dealer cleanup removes 20k+ scoped rows, verifies references and
     await assert.rejects(withDatabaseTransaction(async db=>{
       await db.dealer.createMany({data:[{id,dealerCode:code,data:{dealerCode:code,dealerName:'Isolated QA'}},{id:other,dealerCode:other,data:{dealerCode:other,dealerName:'Other QA'}}]});
       await db.user.create({data:{id:actorId,username:actorId,data:{username:actorId,role:'super_admin',active:true,approved:true,dealerAccess:[code,other]}}});
-      // Keep an unrelated dealer locked while deleting this one. The shared
-      // Super Admin already has access to both; 1234-style membership must
-      // not be selected arbitrarily by a trigger and block the target cleanup.
-      await db.dealer.update({where:{id:other},data:{cleanupStatus:'DELETING'}});
       const bins=Array.from({length:1332},(_,i)=>({id:code+'B'+i,dealerCode:code,data:{dealerCode:code,binCode:'B'+i,active:true}}));
       await db.bin.createMany({data:[...bins,{id:other+'BIN',dealerCode:other,data:{dealerCode:other,binCode:'B0',active:true}}]});
       await db.audit.create({data:{id:code+'AU',dealerCode:code,auditId,status:'ACTIVE',data:{dealerCode:code,auditId,status:'ACTIVE'}}});
@@ -44,6 +40,9 @@ test('permanent dealer cleanup removes 20k+ scoped rows, verifies references and
       for (let start=0;start<6615;start+=500) await db.dealerStock.createMany({data:Array.from({length:Math.min(500,6615-start)},(_,j)=>({id:code+'ST'+(start+j),dealerCode:code,partNumber:code+'PART'+(start+j),data:{dealerCode:code,qty:1}}))});
       for (let start=0;start<9000;start+=500) await db.scanAuditLog.createMany({data:Array.from({length:Math.min(500,9000-start)},(_,j)=>({id:code+'LOG'+(start+j),dealerCode:code,action:'DELETE',reason:'QA',data:{dealerCode:code}}))});
       await db.masterCatalogue.create({data:{id:other+'MASTER',dealerCode:other,partNumber:other+'P',data:{dealerCode:other,partNumber:other+'P'}}});
+      // Lock only after fixture writes are complete. Existing shared access to
+      // this dealer must not block deleting the selected dealer's assignment.
+      await db.dealer.update({where:{id:other},data:{cleanupStatus:'DELETING'}});
       // Ordinary bin protection still rejects a bin with references.
       await db.$executeRawUnsafe('SAVEPOINT ordinary_bin_protection');
       await assert.rejects(db.bin.deleteMany({where:{id:code+'B0'}}));
