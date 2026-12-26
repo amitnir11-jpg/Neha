@@ -46,7 +46,7 @@ test('permanent dealer cleanup removes 20k+ scoped rows, verifies references and
       await db.$executeRawUnsafe('ROLLBACK TO SAVEPOINT ordinary_bin_protection');
       // The new scope gate refuses to approve bins without a locked dealer.
       await db.$executeRawUnsafe('SAVEPOINT unauthorized_bin_cleanup');
-      await assert.rejects(db.$queryRaw(Prisma.sql`SELECT daksh_prepare_permanent_bin_cleanup(${code})`));
+      await assert.rejects(db.$queryRaw(Prisma.sql`SELECT daksh_prepare_permanent_bin_cleanup(${code})::text AS verified`));
       await db.$executeRawUnsafe('ROLLBACK TO SAVEPOINT unauthorized_bin_cleanup');
       const preview=await previewDealer(id);assert.ok(preview.counts.totalOperationalRecords>20000);
       const progress=[];

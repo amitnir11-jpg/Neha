@@ -310,7 +310,7 @@ async function recoverStaleCleanupLock(client, dealerId, dealerCode, now = Date.
 }
 
 async function deleteBinRowsForCleanup(code, client = getPrismaClient()) {
-  await client.$queryRaw(Prisma.sql`SELECT daksh_prepare_permanent_bin_cleanup(${code})`);
+  await client.$queryRaw(Prisma.sql`SELECT daksh_prepare_permanent_bin_cleanup(${code})::text AS verified`);
   const result = await client.bin.deleteMany({ where: { dealerCode: code } });
   return Number(result.count || 0);
 }
