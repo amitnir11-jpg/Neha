@@ -19,11 +19,12 @@ test('permanent dealer cleanup removes 20k+ scoped rows, verifies references and
   process.env.DEALER_CLEANUP_HMAC_SECRET='isolated-ci-test-secret-not-live-data';
   try {
     await assert.rejects(withDatabaseTransaction(async db=>{
-      // Keep an unrelated dealer locked while deleting this one. The shared
-      // Super Admin remains assigned to both; 1234-style locked membership
-      // must not be selected by an unordered trigger query and block cleanup.
-      await db.dealer.createMany({data:[{id,dealerCode:code,data:{dealerCode:code,dealerName:'Isolated QA'}},{id:other,dealerCode:other,cleanupStatus:'DELETING',data:{dealerCode:other,dealerName:'Other QA'}}]});
+      await db.dealer.createMany({data:[{id,dealerCode:code,data:{dealerCode:code,dealerName:'Isolated QA'}},{id:other,dealerCode:other,data:{dealerCode:other,dealerName:'Other QA'}}]});
       await db.user.create({data:{id:actorId,username:actorId,data:{username:actorId,role:'super_admin',active:true,approved:true,dealerAccess:[code,other]}}});
+      // Keep an unrelated dealer locked while deleting this one. The shared
+      // Super Admin already has access to both; 1234-style membership must
+      // not be selected arbitrarily by a trigger and block the target cleanup.
+      await db.dealer.update({where:{id:other},data:{cleanupStatus:'DELETING'}});
       const bins=Array.from({length:1332},(_,i)=>({id:code+'B'+i,dealerCode:code,data:{dealerCode:code,binCode:'B'+i,active:true}}));
       await db.bin.createMany({data:[...bins,{id:other+'BIN',dealerCode:other,data:{dealerCode:other,binCode:'B0',active:true}}]});
       await db.audit.create({data:{id:code+'AU',dealerCode:code,auditId,status:'ACTIVE',data:{dealerCode:code,auditId,status:'ACTIVE'}}});
