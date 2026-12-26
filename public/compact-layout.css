@@ -381,7 +381,6 @@ body[class*="view-active-"] .dashboard-table-wrap,
 body[class*="view-active-"] .report-table-wrap,
 body[class*="view-active-"] .scan-history-wrap,
 body[class*="view-active-"] .master-table-wrap,
-body[class*="view-active-"] .validator-table-wrap,
 body[class*="view-active-"] .admin-delete-table-wrap,
 body[class*="view-active-"] .archive-table-wrap {
   border-radius: var(--daksh-compact-radius) !important;
@@ -391,7 +390,6 @@ body[class*="view-active-"] th,
 body[class*="view-active-"] .report-table-wrap th,
 body[class*="view-active-"] .dashboard-data-table th,
 body[class*="view-active-"] .scan-history-table th,
-body[class*="view-active-"] .validator-summary-table th,
 body[class*="view-active-"] .admin-delete-table th {
   height: var(--daksh-compact-row-h) !important;
   padding: 4px 7px !important;
@@ -403,7 +401,6 @@ body[class*="view-active-"] td,
 body[class*="view-active-"] .report-table-wrap td,
 body[class*="view-active-"] .dashboard-data-table td,
 body[class*="view-active-"] .scan-history-table td,
-body[class*="view-active-"] .validator-summary-table td,
 body[class*="view-active-"] .admin-delete-table td {
   height: var(--daksh-compact-row-h) !important;
   padding: 4px 7px !important;

@@ -7,7 +7,6 @@
     reconciliation: ['Reconciliation', 'Dealer stock upload, reconciliation reports, and final summary.'],
     master: ['Master Data', 'Part master, dealer setup, approvals, backup, and tools.'],
     accessControl: ['User Control', 'Manage user, report, dealer, audit, and tab permissions.'],
-    validator: ['Validator', 'Validate scanned parts against master data.'],
     qr: ['QR / Barcode', 'Generate barcode and bin labels.'],
     devices: ['Device Control', 'Pair scanners and monitor connected devices.'],
     syncCenter: ['Sync Report', 'Monitor mobile and offline sync activity.'],

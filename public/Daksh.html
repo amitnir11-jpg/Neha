@@ -67,10 +67,6 @@
       <path d="M12 4 19 8v8l-7 4-7-4V8l7-4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
       <path d="M12 4v16M5 8l7 4 7-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
-    <symbol id="icon-validator" viewBox="0 0 24 24">
-      <path d="M12 3 19 6v5c0 4.9-3.1 8.7-7 10-3.9-1.3-7-5.1-7-10V6l7-3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-      <path d="m8.5 12 2.2 2.2L15.6 9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
     <symbol id="icon-qr" viewBox="0 0 24 24">
       <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
       <path d="M16 14h4v4h-4zM12 12h2M12 16h2M16 12h2M18 16h2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -118,9 +114,7 @@
         <button class="side-link" data-view="reports" data-icon="reports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reports"></use></svg><span>Reports</span></button>
         <button class="side-link" data-view="binTransfer" data-icon="transfer"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-transfer"></use></svg><span>Bin Transfer</span></button>
         <button class="side-link" data-view="reconciliation" data-icon="reconcile"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reconcile"></use></svg><span>Reconciliation</span></button>
-        <button class="side-link admin-only" data-view="quotations" data-icon="reports"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reports"></use></svg><span>Quotation Management</span></button>
         <button class="side-link" data-view="master" data-icon="master"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-master"></use></svg><span>Master Data</span></button>
-        <button class="side-link" data-view="validator" data-icon="validator"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-validator"></use></svg><span>Validator</span></button>
         <button class="side-link" data-view="devices" data-icon="devices"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-devices"></use></svg><span>Device Control</span></button>
         <button class="side-link" data-view="syncCenter" data-icon="sync"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sync"></use></svg><span>Sync Report</span></button>
         <button class="side-link admin-only" data-view="archiveRestore" data-icon="archive"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-archive"></use></svg><span>Archive & Restore Center</span></button>
@@ -1394,60 +1388,7 @@
         <section class="card access-panel hidden" data-access-panel="logs"><div class="card-head"><h3>Security Logs</h3><button id="accessRefreshLogs" class="btn light" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>User</th><th>Role</th><th>Action</th><th>Resource</th><th>Dealer / Audit</th></tr></thead><tbody id="accessLogRows"></tbody></table></div></section>
       </section>
 
-      <section id="validator" class="view">
-        <section class="card admin-only">
-          <div class="card-head"><h2>Master Scan Validator</h2><div class="actions"><button id="validatorRefreshBtn" class="btn light" type="button">Refresh Report</button><button id="recheckInvalidPartsBtn" class="btn light" type="button">Recheck Invalid Parts</button><button id="exportMissingMasterBtn" class="btn light" type="button">Export Invalid Parts</button></div></div>
-          <form id="validatorFilters" class="filter-grid validator-filters app-filter-bar">
-            <label>Dealer<select name="dealerCode" class="cleanupDealerSelect"><option value="">All Dealers</option></select></label>
-            <label>Part Number<input name="partNumber" placeholder="Invalid / extracted part"></label>
-            <label>Raw Scan<input name="rawScan" placeholder="Raw scan value"></label>
-            <label>User<input name="user" placeholder="User / login"></label>
-            <label>Device<input name="deviceId" placeholder="Device ID"></label>
-            <label>Date From<input name="dateFrom" type="date"></label>
-            <label>Date To<input name="dateTo" type="date"></label>
-            <label>Scan Type<select name="scanType"><option value="">All Types</option><option>INWARD</option><option>OUTWARD</option><option>FITTED</option><option>DAMAGE</option></select></label>
-          </form>
-          <div id="validatorStats" class="metric-grid"></div>
-        </section>
-        <section class="card admin-only">
-          <div class="card-head"><h2>Invalid / Unmatched Scan Summary</h2></div>
-          <div class="table-wrap validator-table-wrap">
-            <table class="validator-summary-table app-table">
-              <colgroup>
-                <col style="width: 150px;">
-                <col style="width: 88px;">
-                <col style="width: 130px;">
-                <col style="width: 170px;">
-                <col style="width: 150px;">
-                <col style="width: 150px;">
-                <col style="width: 190px;">
-                <col style="width: 105px;">
-                <col style="width: 120px;">
-              </colgroup>
-              <thead class="app-table-header"><tr><th>Invalid Part</th><th>Scan Count</th><th>Dealer</th><th>Device</th><th>User</th><th>Last Scan</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead><tbody id="validatorMissingRows"></tbody>
-            </table>
-          </div>
-        </section>
-      </section>
 
-      <div id="validatorDetailModal" class="modal hidden">
-        <div class="modal-card validator-detail-card">
-          <div class="card-head"><h2 id="validatorDetailTitle">Invalid Scan Details</h2><button id="validatorDetailClose" class="btn light" type="button">Close</button></div>
-          <div class="table-wrap validator-detail-wrap">
-            <table class="validator-summary-table app-table"><thead class="app-table-header"><tr><th>Scan Time</th><th>Raw Scan Value</th><th>Device ID</th><th>User</th><th>Scan Type</th><th>Bin</th></tr></thead><tbody id="validatorDetailRows"></tbody></table>
-          </div>
-        </div>
-      </div>
-
-      <div id="validatorMapModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="validatorMapTitle">
-        <div class="modal-card validator-map-card">
-          <div class="card-head"><h2 id="validatorMapTitle">Correct / Map Invalid Part</h2><button id="validatorMapCancel" class="btn light" type="button">Cancel</button></div>
-          <form id="validatorMapForm" class="grid-form">
-            <label>Existing Master Part<input id="validatorMapPartNumber" name="partNumber" autocomplete="off" required></label>
-            <div class="form-actions"><button class="btn primary" type="submit">Save Mapping</button></div>
-          </form>
-        </div>
-      </div>
 
       <section id="devices" class="view">
         <section class="device-control-shell" aria-label="Device Control">
@@ -1634,15 +1575,7 @@
           <pre id="auditRestoreLogs" class="archive-restore-logs">No restore running.</pre>
         </section>
       </section>
-      <section id="quotations" class="view quotation-page admin-only">
-        <header class="card-head"><div><h2>Quotation Management</h2><p class="muted">Create, approve and download professional audit quotations.</p></div><button id="quotationCreateNew" class="btn primary" type="button">Create New Quotation</button></header>
-        <div class="quotation-tabs" role="tablist"><button class="quotation-tab active" data-quotation-tab="quoteDashboard" type="button">Dashboard</button><button class="quotation-tab" data-quotation-tab="quoteCreate" type="button">Create Quotation</button><button class="quotation-tab" data-quotation-tab="quoteList" type="button">All Quotations</button><button class="quotation-tab" data-quotation-tab="quoteRates" type="button">Rate Settings</button><button class="quotation-tab" data-quotation-tab="quoteTemplate" type="button">PDF Template</button></div>
-        <section id="quoteDashboard" class="quotation-panel active"><div class="quotation-kpis"><article><span>Total Quotations</span><strong id="quoteTotal">0</strong></article><article><span>Drafts</span><strong id="quoteDrafts">0</strong></article><article><span>Pending Approval</span><strong id="quotePending">0</strong></article><article><span>Approved</span><strong id="quoteApproved">0</strong></article><article><span>Quotation Value</span><strong id="quoteValue">₹ 0.00</strong></article></div><div class="card"><h3>Recent Quotations</h3><div class="table-wrap"><table><thead><tr><th>Quotation</th><th>Dealer</th><th>Date</th><th>Total</th><th>Status</th><th>Action</th></tr></thead><tbody id="quoteRecentRows"></tbody></table></div></div></section>
-        <section id="quoteCreate" class="quotation-panel"><form id="quotationForm" class="quotation-workspace"><input name="quotationId" type="hidden"><div class="card quotation-form-card"><h3>Dealer and Commercial Details</h3><div class="grid-form"><label>Dealer Code *<input name="dealerCode" required value="10003"></label><label>Dealer Name *<input name="dealerName" required value="S. GOEL &amp; GOEL"></label><label>Address<textarea name="dealershipAddress" rows="2"></textarea></label><label>City<input name="city" value="Patiala"></label><label>State<input name="state" value="Punjab"></label><label>Contact Person<input name="contactPerson"></label><label>Mobile<input name="mobileNumber"></label><label>Email<input name="emailAddress" type="email"></label><label>Quotation Date<input name="quotationDate" type="date"></label><label>Validity Date<input name="validityDate" type="date"></label><label>Tentative Stock Value <input name="estimatedStockValue" type="number" min="0" step="0.01" value="1500000"><small class="muted">Leave blank for a rate-only quotation.</small></label><label>Audit Rate (%)<input name="rate" type="number" min="0" step="0.01" value="1.5"></label><label>Minimum Audit Fee<input name="minimumAuditFee" type="number" min="0" step="0.01" value="25000"></label><label>GST (%)<input name="gstRate" type="number" min="0" step="0.01" value="18"></label><label>Advance (%)<input name="advanceRate" type="number" min="0" step="0.01" value="75"></label><label>Fixed Expenses<input name="fixedExpenses" type="number" min="0" step="0.01" value="0"></label><label class="span-all">Expense arrangement<textarea name="expensesDescription" rows="2">Travel, lodging and food: Additional, at actuals.</textarea></label><label class="span-all">Remarks<textarea name="remarks" rows="3">Final fee is subject to verified stock value and agreed commercial conditions.</textarea></label></div><input name="externalAuthorized" type="hidden" value="true"><div class="quotation-actions"><button class="btn primary" type="submit">Save Draft</button><button id="quotePreviewButton" class="btn light" type="button">Preview PDF</button></div></div><aside class="card quotation-summary"><h3>Live Commercial Summary</h3><dl id="quoteCalculationPreview"></dl><p class="muted">Travel, lodging and food are additional at actuals and excluded from the total.</p><div id="quoteSavedActions" hidden><button id="quoteDownloadLink" class="btn primary" type="button">Download PDF</button><button id="quoteSubmitApproval" class="btn light" type="button">Submit for Approval</button></div></aside></form></section>
-        <section id="quoteList" class="quotation-panel"><div class="quotation-list-toolbar"><input id="quoteSearch" type="search" placeholder="Search quotation, dealer code or dealer name"><button id="quoteRefreshList" class="btn light" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Quotation Number</th><th>Dealer Code</th><th>Dealer Name</th><th>Date</th><th>Stock Value</th><th>Rate</th><th>Total</th><th>Status</th><th>Created By</th><th>Actions</th></tr></thead><tbody id="quoteListRows"></tbody></table></div></section>
-        <section id="quoteRates" class="quotation-panel"><form id="quoteSettingsForm" class="card grid-form"><h3 class="span-all">Audit Rate Settings</h3><label>Up to ₹20 lakh rate (%)<input name="baseRate" type="number" step="0.01" min="0"></label><label>Above ₹20 lakh rate (%)<input name="highRate" type="number" step="0.01" min="0"></label><label>Minimum Audit Fee<input name="minimumAuditFee" type="number" step="0.01" min="0"></label><label>GST (%)<input name="gstRate" type="number" step="0.01" min="0"></label><label>Advance (%)<input name="advanceRate" type="number" step="0.01" min="0"></label><button class="btn primary" type="submit">Save Rate Settings</button></form></section>
-        <section id="quoteTemplate" class="quotation-panel"><form id="quoteTemplateForm" class="card grid-form"><h3 class="span-all">Company Profile &amp; PDF Template Settings</h3><label>Company Name<input name="companyName" required></label><label>Authorized Signatory<input name="signatoryName" required></label><label>Signatory Title<input name="signatoryTitle" required></label><label class="span-all">Registered Address<textarea name="companyAddress" rows="3" required></textarea></label><p class="span-all muted">The master two-page quotation template uses the approved company seal and stores this profile with every new quotation.</p><button class="btn primary" type="submit">Save Company Profile</button></form></section>
-      </section>
+
     </main>
 
   <dialog id="recoverySecurityDialog" class="recovery-security-dialog">
@@ -1827,7 +1760,7 @@
   <div id="toast" class="toast"></div>
 
   <script src="/config.js"></script>
-  <script src="/js/scan-parser.js?v=20261104-paste-autosave-validator-v2"></script>
+  <script src="/js/scan-parser.js?v=20261104-paste-autosave-v3"></script>
   <script src="/js/runtime.js?v=2.0.140-dashboard-cache-v1"></script>
   <script src="/socket.io/socket.io.js"></script>
   <link rel="stylesheet" href="/sku-bin-picker.css?v=20261008-sku-v10">

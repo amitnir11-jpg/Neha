@@ -246,8 +246,6 @@
     reconDashboardStats: null,
     reconLastUpdatedAt: null,
     reconDashboardDrilldown: '',
-    validatorInvalidRows: [],
-    validatorMapIndex: null,
     catalogueFailureDownloadId: '',
     catalogueUploadSessionId: '',
     catalogueUploadInFlight: false,
@@ -526,9 +524,7 @@
     reports: 'Reports',
     binTransfer: 'Bin Transfer',
     reconciliation: 'Reconciliation',
-    quotations: 'Quotation Management',
     master: 'Master Data',
-    validator: 'Validator',
     qr: 'QR / Barcode',
     devices: 'Device Control',
     syncCenter: 'Sync Report',
@@ -3645,8 +3641,6 @@
     initScanHistorySorting(scanHistoryTable);
     enhanceDataTable($('#localPartHistoryTable'), 'daksh_table_local_part_history');
     enhanceDataTable($('#reconciliationReportTable'), 'daksh_table_reconciliation_report');
-    enhanceDataTable($('#validatorMissingRows')?.closest('table'), 'daksh_table_invalid_scans');
-    enhanceDataTable($('#validatorDetailRows')?.closest('table'), 'daksh_table_invalid_scan_details');
     enhanceDataTable($('#scanModificationHistoryRows')?.closest('table'), 'daksh_table_scan_modification_history');
   }
 
@@ -5761,7 +5755,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function bindSuggestions() {
     const bindFields = () => {
-      $$('input[name="part"], input[name="partNumber"], #binTransferPartSearch, #validatorMapPartNumber, #binLabelPartSearch, #excelEditPart').forEach((input) => {
+      $$('input[name="part"], input[name="partNumber"], #binTransferPartSearch, #binLabelPartSearch, #excelEditPart').forEach((input) => {
         if (input.closest('#localPartForm, #localPartHistoryFilters')) return;
         const form = input.form || input.closest('form');
         const dealer = () => cleanDealerCode(input.id === 'excelEditPart' ? input.closest('dialog')?.dataset.dealerCode : form?.elements.dealerCode?.value || currentDealerCode() || activeDealerId());
@@ -12437,142 +12431,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     loadScannerLogs().catch(() => null);
   }
 
-  async function loadMasterScanValidator() {
-    const panel = $('#validatorStats');
-    if (!panel) return;
-    const params = new URLSearchParams(queryFromForm($('#validatorFilters')));
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    if (dealerCode) params.set('dealerCode', dealerCode);
-    const query = params.toString();
-    const data = await api(`/api/master/scan-validator${query ? `?${query}` : ''}`);
-    state.validatorInvalidRows = data.invalidRows || data.missingRows || [];
-    const stats = [
-      ['Total Master Parts', data.totalMasterParts],
-      ['Total Scanned Parts', data.scannedPartsCount || data.totalScannedRecords],
-      ['Matched With Master', data.scannedPartsMatchedWithMaster],
-      ['Invalid Scans', data.scannedPartsNotFoundInMaster],
-      ['Duplicate Scans', data.duplicateScanIdCount],
-      ['Failed Sync', data.failedSyncRecords]
-    ];
-    panel.innerHTML = stats.map(([label, value]) => `<div class="metric mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value || 0)}</strong></div>`).join('');
-    const rows = $('#validatorMissingRows');
-    if (rows) {
-      rows.innerHTML = state.validatorInvalidRows.map((row, index) => `
-        <tr class="app-table-row">
-          <td><button class="link-button validator-detail-btn" type="button" data-index="${index}">${escapeHtml(row.invalidPart || row.rawScannedValue || '-')}</button></td>
-          <td><span class="validator-status-badge duplicate">${escapeHtml(row.scanCount || 0)}</span></td>
-          <td>${escapeHtml(row.dealerCode || '-')}</td>
-          <td title="${escapeHtml(row.deviceId || '')}">${deviceLink(row.deviceId)}</td>
-          <td title="${escapeHtml(row.user || '')}">${escapeHtml(row.user || '-')}</td>
-          <td>${escapeHtml(row.lastScanTime ? dateTime(row.lastScanTime) : '-')}</td>
-          <td title="${escapeHtml(row.reason || 'Invalid part number - not found in master catalogue')}">${escapeHtml(row.reason || 'Invalid part number - not found in master catalogue')}</td>
-          <td><span class="validator-status-badge ${row.status === 'mapped' || row.status === 'corrected' ? 'matched' : row.scanCount > 1 ? 'duplicate' : 'invalid'}">${escapeHtml(row.status === 'mapped' || row.status === 'corrected' ? row.status : row.scanCount > 1 ? 'Duplicate' : 'Invalid')}</span></td>
-          <td>
-            <select class="app-action-dropdown validator-action-dropdown" data-index="${index}" aria-label="Validation action">
-              <option value="">Action</option>
-              <option value="map">Correct / Map</option>
-              <option value="corrected">Mark Corrected</option>
-              <option value="ignore">Ignore</option>
-              <option value="delete">Delete</option>
-            </select>
-          </td>
-        </tr>
-      `).join('') || '<tr><td colspan="9" class="muted">No invalid unmatched scans found.</td></tr>';
-      enhanceDataTable(rows.closest('table'), 'daksh_table_invalid_scans');
-      bindValidatorRowActions();
-    }
-  }
-
-  async function runValidatorAction(endpoint, message) {
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    const data = await api(endpoint, { method: 'POST', body: { dealerCode } });
-    toast(data.message || message);
-    await loadMasterScanValidator();
-  }
-
-  function validatorRowIds(index) {
-    const row = state.validatorInvalidRows[Number(index)] || {};
-    return (row.detailIds || (row.details || []).map((detail) => detail.id)).filter(Boolean);
-  }
-
-  function showValidatorDetails(index) {
-    const row = state.validatorInvalidRows[Number(index)] || {};
-    $('#validatorDetailTitle').textContent = `Invalid Scan Details - ${row.invalidPart || row.rawScannedValue || ''}`;
-    $('#validatorDetailRows').innerHTML = (row.details || []).map((detail) => `
-      <tr>
-        <td>${escapeHtml(detail.time ? dateTime(detail.time) : '-')}</td>
-        <td title="${escapeHtml(detail.rawScannedValue || '')}">${escapeHtml(detail.rawScannedValue || '-')}</td>
-        <td title="${escapeHtml(detail.deviceId || '')}">${deviceLink(detail.deviceId)}</td>
-        <td title="${escapeHtml(detail.user || '')}">${escapeHtml(detail.user || '-')}</td>
-        <td>${escapeHtml(detail.scanType || '-')}</td>
-        <td>${escapeHtml(detail.binLocation || '-')}</td>
-      </tr>
-    `).join('') || '<tr><td colspan="6" class="muted">No scan detail available.</td></tr>';
-    enhanceDataTable($('#validatorDetailRows')?.closest('table'), 'daksh_table_invalid_scan_details');
-    $('#validatorDetailModal')?.classList.remove('hidden');
-  }
-
-  function closeValidatorMapModal() {
-    state.validatorMapIndex = null;
-    $('#validatorMapForm')?.reset();
-    $('#validatorMapModal')?.classList.add('hidden');
-  }
-
-  function openValidatorMapModal(index) {
-    state.validatorMapIndex = Number(index);
-    const row = state.validatorInvalidRows[state.validatorMapIndex] || {};
-    const input = $('#validatorMapPartNumber');
-    if (input) {
-      input.value = row.invalidPart || '';
-      setTimeout(() => input.focus(), 0);
-    }
-    $('#validatorMapModal')?.classList.remove('hidden');
-  }
-
-  async function submitValidatorMap(event) {
-    event.preventDefault();
-    const index = state.validatorMapIndex;
-    const ids = validatorRowIds(index);
-    const partNumber = String($('#validatorMapPartNumber')?.value || '').trim();
-    if (!ids.length) throw new Error('No invalid scan details selected');
-    if (!partNumber) throw new Error('Existing master part number is required');
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    const data = await api('/api/master/scan-validator/map', { method: 'POST', body: { ids, partNumber, dealerCode } });
-    toast(data.message || 'Invalid scans mapped with existing part');
-    closeValidatorMapModal();
-    await loadMasterScanValidator();
-  }
-
-  async function validatorCorrectionAction(action, index) {
-    const ids = validatorRowIds(index);
-    if (!ids.length) throw new Error('No invalid scan details selected');
-    let endpoint = '';
-    let body = { ids, dealerCode: cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '') };
-    if (action === 'ignore') endpoint = '/api/master/scan-validator/ignore';
-    if (action === 'corrected') endpoint = '/api/master/scan-validator/mark-corrected';
-    if (action === 'delete') {
-      if (!window.confirm('Delete these invalid scan records?')) return;
-      endpoint = '/api/master/scan-validator/delete-invalid';
-    }
-    if (action === 'map') {
-      openValidatorMapModal(index);
-      return;
-    }
-    const data = await api(endpoint, { method: 'POST', body });
-    toast(data.message || 'Validator action complete');
-    await loadMasterScanValidator();
-  }
-
-  function bindValidatorRowActions() {
-    $$('.validator-detail-btn').forEach((button) => button.addEventListener('click', () => showValidatorDetails(button.dataset.index)));
-    $$('.validator-action-dropdown').forEach((select) => select.addEventListener('change', () => {
-      const action = select.value;
-      select.value = '';
-      if (!action) return;
-      validatorCorrectionAction(action, select.dataset.index).catch((error) => toast(error.message, 'error'));
-    }));
-  }
-
   function confirmPermanentDelete() {
     return window.confirm('Are you sure? This will permanently delete selected dealer data.');
   }
@@ -14244,7 +14102,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true) viewJobs.push(loadUsers());
       if (normalizeUiRole(state.user?.role) === 'super_admin') viewJobs.push(loadAuthSessionSettings());
     }
-    if ($('#validator')?.classList.contains('active')) viewJobs.push(loadMasterScanValidator());
     if ($('#devices')?.classList.contains('active')) viewJobs.push(loadDevices(), loadPairingQr());
     await Promise.all(viewJobs);
     renderSyncQueue();
@@ -15380,122 +15237,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setTimeout(() => document.body.classList.remove('print-labels'), 500);
   }
 
-  function quotationFormPayload() {
-    const form = $('#quotationForm');
-    return form ? Object.fromEntries(new FormData(form).entries()) : {};
-  }
-
-  function renderQuotationCalculation(calculation = {}) {
-    const node = $('#quoteCalculationPreview');
-    if (!node) return;
-    const rupees = value => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    if (calculation.hasEstimatedStockValue === false) {
-      node.innerHTML = [['Applicable audit rate', `${Number(calculation.rate || 0)}%`], ['Minimum audit fee', rupees(calculation.minimumAuditFee)], ['Commercial total', 'To be finalised after stock verification']]
-        .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
-      return;
-    }
-    node.innerHTML = [
-      ['Professional audit fee', rupees(calculation.auditFee)], [`GST (${Number(calculation.gstRate || 0)}%)`, rupees(calculation.gst)],
-      ['Estimated quotation total', rupees(calculation.total)], [`Advance payable (${Number(calculation.advanceRate || 0)}%)`, rupees(calculation.advanceAmount)], ['Balance amount', rupees(calculation.balanceAmount)]
-    ].map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
-  }
-
-  async function refreshQuotationCalculation() {
-    const form = $('#quotationForm');
-    if (!form) return;
-    const data = await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() });
-    renderQuotationCalculation(data.calculation || {});
-  }
-
-  async function previewQuotationPdf() {
-    const form = $('#quotationForm');
-    if (!form || !form.reportValidity()) return;
-    const previewWindow = window.open('', '_blank');
-    if (!previewWindow) throw new Error('Allow pop-ups to preview the quotation PDF.');
-    previewWindow.document.title = 'Preparing quotation preview...';
-    try {
-      const response = await fetch(apiUrl('/api/quotations/preview'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
-        body: JSON.stringify(withActiveDealerBody(quotationFormPayload()))
-      });
-      if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
-      const url = URL.createObjectURL(await response.blob());
-      previewWindow.location.replace(url);
-      window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-    } catch (error) { previewWindow.close(); throw error; }
-  }
-
-  async function downloadQuotationPdf(id, filename = 'Audit_Quotation.pdf') {
-    const response = await fetch(apiUrl(`/api/quotations/${encodeURIComponent(id)}/pdf`), { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
-    if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
-    const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-  }
-
-  function setQuotationTab(id) {
-    $$('.quotation-tab').forEach(button => button.classList.toggle('active', button.dataset.quotationTab === id));
-    $$('.quotation-panel').forEach(panel => panel.classList.toggle('active', panel.id === id));
-  }
-
-  async function loadQuotationList() {
-    const data = await api('/api/quotations'); const rows = data.quotations || []; const target = $('#quoteListRows'); const recent = $('#quoteRecentRows');
-    const totalText = q => String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be finalised' : Number(q.total || 0).toLocaleString('en-IN');
-    const render = (list, node, limit = list.length) => { if (!node) return; node.innerHTML = list.slice(0, limit).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerCode)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be verified' : Number(q.estimatedStockValue || 0).toLocaleString('en-IN'))}</td><td>${escapeHtml(`${q.rate || 0}%`)}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td>${escapeHtml(q.createdBy || '')}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Edit</button> <button class="btn light quote-action" data-quote-action="preview" data-id="${escapeHtml(q.id)}">Preview</button> <button class="btn light quote-action" data-quote-action="download" data-id="${escapeHtml(q.id)}" data-number="${escapeHtml(q.quoteNumber)}">Download</button>${q.status === 'DRAFT' ? ` <button class="btn light quote-action" data-quote-action="submit" data-id="${escapeHtml(q.id)}">Submit</button>` : ''}${q.status === 'PENDING_APPROVAL' ? ` <button class="btn primary quote-action" data-quote-action="approve" data-id="${escapeHtml(q.id)}">Approve</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No quotations found.</td></tr>'; };
-    render(rows, target); if (recent) recent.innerHTML = rows.slice(0, 5).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Open</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No quotations found.</td></tr>';
-  }
-
-  async function openQuotationForEdit(id) {
-    const result = await api(`/api/quotations/${encodeURIComponent(id)}`); const quote = result.quotation; const form = $('#quotationForm');
-    Object.entries({ ...quote, ...quote.calculation, quotationId: quote.id, quotationDate: String(quote.quotationDate || '').slice(0, 10), validityDate: String(quote.validityDate || '').slice(0, 10) }).forEach(([key, value]) => { if (form.elements[key] && value !== undefined && value !== null) form.elements[key].value = value; });
-    if (quote.calculation?.hasEstimatedStockValue === false) form.elements.estimatedStockValue.value = '';
-    setQuotationTab('quoteCreate'); await refreshQuotationCalculation(); $('#quoteSavedActions').hidden = false; $('#quoteDownloadLink').dataset.id = quote.id; $('#quoteDownloadLink').dataset.number = quote.quoteNumber;
-  }
-
-  function bindQuotationWorkspace() {
-    const form = $('#quotationForm');
-    if (!form || form.dataset.bound === 'true') return;
-    form.dataset.bound = 'true';
-    const today = new Date().toISOString().slice(0, 10);
-    if (!form.elements.quotationDate.value) form.elements.quotationDate.value = today;
-    if (!form.elements.validityDate.value) { const future = new Date(); future.setDate(future.getDate() + 30); form.elements.validityDate.value = future.toISOString().slice(0, 10); }
-    form.addEventListener('input', () => refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error)));
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      try {
-        const payload = quotationFormPayload(); const id = payload.quotationId; delete payload.quotationId;
-        const data = await api(id ? `/api/quotations/${encodeURIComponent(id)}` : '/api/quotations', { method: id ? 'PUT' : 'POST', body: payload });
-        const quote = data.quotation; const actions = $('#quoteSavedActions'); const link = $('#quoteDownloadLink');
-        if (actions) actions.hidden = false;
-        if (link && quote?.id) { link.dataset.id = quote.id; link.dataset.number = quote.quoteNumber; }
-        await loadQuotationList();
-        toast(data.message || 'Quotation saved as draft.', 'success');
-      } catch (error) { toast(error.message || 'Quotation could not be saved.', 'error'); }
-    });
-    $('#quotePreviewButton')?.addEventListener('click', () => previewQuotationPdf().catch(error => toast(error.message || 'PDF preview could not be generated.', 'error')));
-    $('#quoteDownloadLink')?.addEventListener('click', event => downloadQuotationPdf(event.currentTarget.dataset.id, `${event.currentTarget.dataset.number || 'Audit_Quotation'}.pdf`).catch(error => toast(error.message || 'PDF could not be downloaded.', 'error')));
-    $('#quoteSubmitApproval')?.addEventListener('click', async () => { const id = $('#quoteDownloadLink')?.dataset.id; if (!id) return; await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: 'PENDING_APPROVAL' } }); toast('Quotation submitted for approval.', 'success'); await loadQuotationList(); });
-    $$('.quotation-tab').forEach(button => button.addEventListener('click', () => setQuotationTab(button.dataset.quotationTab)));
-    $('#quotationCreateNew')?.addEventListener('click', () => { form.reset(); form.elements.quotationId.value = ''; setQuotationTab('quoteCreate'); refreshQuotationCalculation().catch(() => {}); });
-    $('#quoteRefreshList')?.addEventListener('click', () => loadQuotationList().catch(error => toast(error.message, 'error')));
-    document.addEventListener('click', event => {
-      const button = event.target.closest('.quote-action'); if (!button) return; const id = button.dataset.id;
-      const run = async () => { if (button.dataset.quoteAction === 'edit') return openQuotationForEdit(id); if (button.dataset.quoteAction === 'download') return downloadQuotationPdf(id, `${button.dataset.number || 'Audit_Quotation'}.pdf`); if (button.dataset.quoteAction === 'preview') { const quote = (await api(`/api/quotations/${encodeURIComponent(id)}`)).quotation; const previewWindow = window.open('', '_blank'); const response = await fetch(apiUrl('/api/quotations/preview'), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) }, body: JSON.stringify({ ...quote, ...quote.calculation }) }); if (!response.ok) throw new Error('Preview could not be generated.'); previewWindow.location.replace(URL.createObjectURL(await response.blob())); return; } if (button.dataset.quoteAction === 'submit' || button.dataset.quoteAction === 'approve') { await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: button.dataset.quoteAction === 'approve' ? 'APPROVED' : 'PENDING_APPROVAL' } }); await loadQuotationList(); toast('Quotation status updated.', 'success'); } }; run().catch(error => toast(error.message || 'Quotation action failed.', 'error'));
-    });
-    $('#quoteSettingsForm')?.addEventListener('submit', async event => { event.preventDefault(); const current = (await api('/api/quotations/settings')).settings || {}; const saved = await api('/api/quotations/settings', { method: 'PUT', body: { ...current, ...Object.fromEntries(new FormData(event.currentTarget).entries()) } }); toast('Rate settings saved.', 'success'); renderQuotationCalculation((await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() })).calculation); return saved; });
-    $('#quoteTemplateForm')?.addEventListener('submit', async event => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); const current = (await api('/api/quotations/settings')).settings || {}; await api('/api/quotations/settings', { method: 'PUT', body: { ...current, company: { name: values.companyName, address: values.companyAddress, signatoryName: values.signatoryName, signatoryTitle: values.signatoryTitle } } }); toast('Company profile saved for future quotations.', 'success'); });
-    refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error));
-  }
-
-  async function loadQuotationWorkspace() {
-    bindQuotationWorkspace();
-    const [settingsResponse, dashboard] = await Promise.all([api('/api/quotations/settings'), api('/api/quotations/dashboard')]); const settings = settingsResponse.settings || {};
-    const form = $('#quotationForm'); ['baseRate', 'highRate', 'minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { const field = $(`[name="${key}"]`, $('#quoteSettingsForm')); if (field) field.value = settings[key] ?? ''; });
-    ['minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { if (form?.elements[key] && !form.elements.quotationId.value) form.elements[key].value = settings[key] ?? form.elements[key].value; });
-    const template = $('#quoteTemplateForm'); if (template) { template.elements.companyName.value = settings.company?.name || ''; template.elements.companyAddress.value = settings.company?.address || ''; template.elements.signatoryName.value = settings.company?.signatoryName || ''; template.elements.signatoryTitle.value = settings.company?.signatoryTitle || ''; }
-    const summary = dashboard.summary || {}; [['quoteTotal', 'total'], ['quoteDrafts', 'drafts'], ['quotePending', 'pending'], ['quoteApproved', 'approved']].forEach(([id, key]) => { const node = $(`#${id}`); if (node) node.textContent = summary[key] || 0; }); if ($('#quoteValue')) $('#quoteValue').textContent = `₹ ${Number(summary.value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-    await Promise.all([refreshQuotationCalculation(), loadQuotationList()]);
-  }
-
   let accessControlState = { policy: { roles: {}, users: {} }, resources: [], actions: [], users: [], assignments: [], expanded: {}, loading: false, error: '' };
   function setAccessControlMessage(message = '', type = '') { const node = $('#accessControlMessage'); if (!node) return; node.textContent = message; node.className = `form-message ${type}`.trim(); }
   function setupAccessPermissionColumnResize() {
@@ -15732,8 +15473,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       'function:bin-master-sequence': ['[data-bin-operation="binSequenceTab"]', '#binSequenceTab'],
       'function:part-master-import': ['#uploadMissingCatalogueBtn'],
       'function:part-master-price': ['#updateCataloguePricesBtn'],
-      'function:quotation-create': ['[data-quotation-tab="quoteCreate"]', '#quoteCreate'],
-      'function:quotation-rate-settings': ['[data-quotation-tab="quoteRates"]', '#quoteRates']
     };
     Object.entries(nested).forEach(([resource, selectors]) => {
       const permissions = effective[resource] || {};
@@ -15895,9 +15634,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) searchJobs.push(loadCatalogueRequiredColumns());
       Promise.all(searchJobs).catch((error) => toast(error.message, 'error'));
     }
-    if (viewId === 'validator') {
-      loadMasterScanValidator().catch((error) => toast(error.message, 'error'));
-    }
     if (viewId === 'devices') {
       Promise.all([loadDevices(), loadPairingQr()]).catch((error) => toast(error.message, 'error'));
     }
@@ -15908,7 +15644,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (viewId === 'reconciliation' && !state.reconLoaded && activeReconDealer()) {
       loadReconciliation().catch((error) => toast(error.message, 'error'));
     }
-    if (viewId === 'quotations') loadQuotationWorkspace().catch((error) => toast(error.message, 'error'));
   }
 
   function restoreActiveViewShell() {
@@ -17297,39 +17032,6 @@ if (expectedBin && expectedDealer &&
     $('#deleteModal')?.addEventListener('click', (event) => {
       if (event.target.id === 'deleteModal') closeDeleteModal(false);
     });
-    $('#validatorRefreshBtn')?.addEventListener('click', () => loadMasterScanValidator().catch((error) => toast(error.message, 'error')));
-    $('#recheckInvalidPartsBtn')?.addEventListener('click', () => runValidatorAction('/api/master/scan-validator/normalize-scans', 'Invalid parts rechecked').catch((error) => toast(error.message, 'error')));
-    $('#exportMissingMasterBtn')?.addEventListener('click', () => {
-      const params = new URLSearchParams(queryFromForm($('#validatorFilters')));
-      const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-      if (dealerCode) params.set('dealerCode', dealerCode);
-      const query = params.toString();
-      downloadGet(`/api/master/scan-validator/missing-master/export${query ? `?${query}` : ''}`, 'Invalid_Master_Parts.xlsx').catch((error) => toast(error.message, 'error'));
-    });
-    $('#validatorFilters')?.addEventListener('submit', (event) => {
-      event.preventDefault();
-      loadMasterScanValidator().catch((error) => toast(error.message, 'error'));
-    });
-    $$('#validatorFilters input, #validatorFilters select').forEach((field) => {
-      field.addEventListener('change', () => loadMasterScanValidator().catch((error) => toast(error.message, 'error')));
-    });
-    let validatorFilterTimer;
-    $$('#validatorFilters input').forEach((field) => {
-      field.addEventListener('input', () => {
-        clearTimeout(validatorFilterTimer);
-        validatorFilterTimer = setTimeout(() => loadMasterScanValidator().catch((error) => toast(error.message, 'error')), 350);
-      });
-    });
-    $('#validatorDetailClose')?.addEventListener('click', () => $('#validatorDetailModal')?.classList.add('hidden'));
-    $('#validatorDetailModal')?.addEventListener('click', (event) => {
-      if (event.target.id === 'validatorDetailModal') $('#validatorDetailModal')?.classList.add('hidden');
-    });
-    $('#validatorMapCancel')?.addEventListener('click', closeValidatorMapModal);
-    $('#validatorMapForm')?.addEventListener('submit', (event) => submitValidatorMap(event).catch((error) => toast(error.message, 'error')));
-    $('#validatorMapModal')?.addEventListener('click', (event) => {
-      if (event.target.id === 'validatorMapModal') closeValidatorMapModal();
-    });
-
     const reportFiltersForm = $('#reportFilters');
     reportFiltersForm?.addEventListener('submit', (event) => {
       event.preventDefault();
