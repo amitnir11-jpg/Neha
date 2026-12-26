@@ -270,6 +270,19 @@ test('cleanup transaction grants its dealer scope before removing user access', 
   assert.match(migration, /Dealer % is locked for permanent cleanup; user access is blocked/);
 });
 
+test('cleanup guards compare shared user membership deltas and bypass only scoped permanent bin deletes', () => {
+  const migration = fs.readFileSync('prisma/migrations/20261226140000_isolate_dealer_cleanup_guards/migration.sql', 'utf8');
+  assert.match(migration, /dealer_cleanup_user_has_code\(old_json, candidate\.dealer_code\)/);
+  assert.match(migration, /TG_OP = 'INSERT' OR NOT dealer_cleanup_user_has_code/);
+  assert.match(migration, /current_setting\('app\.dealer_cleanup_code', true\) = row_dealer_code/);
+  assert.match(migration, /current_setting\('app\.dealer_cleanup_code', true\) = upper\(btrim\(OLD\."dealerCode"\)\)/);
+  assert.match(migration, /current_setting\('app\.dealer_bin_cleanup_verified', true\) = upper\(btrim\(OLD\."dealerCode"\)\)/);
+  assert.match(migration, /d\."cleanupStatus" = 'DELETING'/);
+  assert.match(migration, /daksh_bin_has_live_stock\(dealer, code\)/);
+  assert.match(migration, /daksh_bin_has_pending_refs\(dealer, code\)/);
+  assert.match(migration, /daksh_bin_has_history\(dealer, code\)/);
+});
+
 test('dealer cleanup removes user access with one scoped SQL update', async () => {
   let query;
   const updated = await removeDealerFromUsers('1234', {

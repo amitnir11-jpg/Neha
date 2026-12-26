@@ -69,6 +69,24 @@ test('status timeout covers a stalled response body and allows retry', async () 
   await assert.rejects(retry, /Server response delayed/);
 });
 
+test('runtime health payload exposes bounded concurrency and event-loop metrics', () => {
+  const source = fs.readFileSync('server.js', 'utf8');
+  for (const field of [
+    'activeRequests',
+    'maxActiveRequests',
+    'slowRequests',
+    'eventLoopDelayMs',
+    'memoryRssMb',
+    'heapUsedMb',
+    'cpuUserMicros',
+    'cpuSystemMicros'
+  ]) {
+    assert.match(source, new RegExp(field));
+  }
+  assert.match(source, /\[SLOW API\]/);
+  assert.match(source, /app\.use\('\/api'/);
+});
+
 test('health responds without accessing database models', () => {
   const source = fs.readFileSync('server.js', 'utf8');
   const start = source.indexOf("app.get('/api/health',");

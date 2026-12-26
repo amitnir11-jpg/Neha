@@ -2,6 +2,7 @@ const dgram = require('dgram');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { monitorEventLoopDelay } = require('perf_hooks');
 const { spawn } = require('child_process');
 const programDataRoot = process.env.ProgramData || 'C:\\ProgramData';
 // The Windows installer stores its runtime configuration under
@@ -129,6 +130,22 @@ const app = express();
 app.locals.reportRoutesVersion = 'dealer-report-dlc-20260602';
 app.locals.deployConfigVersion = 'railway-postgresql-ready-20260618';
 const server = http.createServer(app);
+const runtimeRequestMetrics = {
+  activeRequests: 0,
+  maxActiveRequests: 0,
+  slowRequests: 0,
+  eventLoopDelayMs: 0
+};
+const eventLoopHistogram = typeof monitorEventLoopDelay === 'function'
+  ? monitorEventLoopDelay({ resolution: 20 })
+  : null;
+if (eventLoopHistogram) {
+  eventLoopHistogram.enable();
+  const eventLoopMonitor = setInterval(() => {
+    runtimeRequestMetrics.eventLoopDelayMs = Math.round(eventLoopHistogram.mean / 1e6);
+  }, 1000);
+  if (typeof eventLoopMonitor.unref === 'function') eventLoopMonitor.unref();
+}
 const io = new Server(server, {
   cors: {
     origin: (origin, callback) => callback(null, corsOriginAllowed(origin) ? origin || true : false),
@@ -339,6 +356,9 @@ function applicationReady() {
 function runtimePayload(port, info = serverInfo(port)) {
   const config = getConnectionConfig(port);
   const identity = serverIdentity.get(port);
+  const memory = process.memoryUsage();
+  let cpu = { user: 0, system: 0 };
+  try { cpu = process.cpuUsage(); } catch (error) {}
   return {
     mode: config.mode.toLowerCase(),
     connectionMode: config.mode,
@@ -349,6 +369,14 @@ function runtimePayload(port, info = serverInfo(port)) {
     version: APP_VERSION,
     appVersion: APP_VERSION,
     uptimeSeconds: Math.round(process.uptime()),
+    activeRequests: runtimeRequestMetrics.activeRequests,
+    maxActiveRequests: runtimeRequestMetrics.maxActiveRequests,
+    slowRequests: runtimeRequestMetrics.slowRequests,
+    eventLoopDelayMs: runtimeRequestMetrics.eventLoopDelayMs,
+    memoryRssMb: Math.round(memory.rss / 1024 / 1024),
+    heapUsedMb: Math.round(memory.heapUsed / 1024 / 1024),
+    cpuUserMicros: Number(cpu.user || 0),
+    cpuSystemMicros: Number(cpu.system || 0),
     port: Number(port),
     mdnsEnabled: config.mdnsEnabled,
     mdnsStatus: mdnsDiscoveryService ? mdnsDiscoveryService.status() : null,
@@ -801,6 +829,42 @@ app.use('/api', (req, res, next) => {
     render: IS_RENDER,
     railway: IS_RAILWAY
   });
+});
+
+app.use('/api', (req, res, next) => {
+  const startedAt = performance.now();
+  runtimeRequestMetrics.activeRequests += 1;
+  runtimeRequestMetrics.maxActiveRequests = Math.max(
+    runtimeRequestMetrics.maxActiveRequests,
+    runtimeRequestMetrics.activeRequests
+  );
+  let countedClose = false;
+  res.once('finish', () => {
+    countedClose = true;
+    runtimeRequestMetrics.activeRequests = Math.max(0, runtimeRequestMetrics.activeRequests - 1);
+    const durationMs = Math.round(performance.now() - startedAt);
+    const configuredThreshold = Number(process.env.API_SLOW_REQUEST_MS || 1500);
+    const slowThresholdMs = Number.isFinite(configuredThreshold) && configuredThreshold > 0
+      ? configuredThreshold
+      : 1500;
+    if (durationMs >= slowThresholdMs) {
+      runtimeRequestMetrics.slowRequests += 1;
+      console.warn('[SLOW API]', JSON.stringify({
+        method: req.method,
+        path: String(req.originalUrl || req.url || '').split('?')[0].slice(0, 240),
+        statusCode: res.statusCode,
+        durationMs,
+        activeRequests: runtimeRequestMetrics.activeRequests
+      }));
+    }
+  });
+  res.once('close', () => {
+    if (!countedClose) {
+      countedClose = true;
+      runtimeRequestMetrics.activeRequests = Math.max(0, runtimeRequestMetrics.activeRequests - 1);
+    }
+  });
+  next();
 });
 
 app.use('/api/admin', require('./routes/admin'));
