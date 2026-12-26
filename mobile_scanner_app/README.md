@@ -1,6 +1,11 @@
 # Daksh Mobile Scanner
 
-Daksh Scan Lite v1.2.44 is the Android scanner app for the Daksh Inventory web portal.
+The Flutter scanner source builds two environment-locked Android apps. They use separate package IDs, Android app storage, sessions, SQLite queues and background work while sharing one codebase.
+
+| Flavor | App name | Package ID | Server |
+| --- | --- | --- | --- |
+| `production` | Daksh Inventory | `com.daksh.inventory.scanner` | `https://dakshinventory.up.railway.app` |
+| `staging` | Daksh Testing | `com.daksh.inventory.scanner.testing` | `https://neha-testing-testing.up.railway.app` |
 
 ## Offline Flow
 
@@ -17,11 +22,15 @@ Daksh Scan Lite v1.2.44 is the Android scanner app for the Daksh Inventory web p
 
 The Android app can use the phone camera with the local HTTP server. Browser-based mobile web scanning still needs HTTPS for camera access on Android Chrome.
 
-## Build
+## Build and publish both environment APKs
 
 ```powershell
-flutter pub get
-flutter build apk --release --split-per-abi
+powershell.exe -ExecutionPolicy Bypass -File .\build-flavored-apks.ps1
 ```
 
-Use the `app-arm64-v8a-release.apk` output for current Android phones. It is copied to `public/downloads/daksh-lite-scanner.apk` for web portal download.
+The script verifies both package IDs, version metadata and the signing certificate against the currently served Production APK before publishing:
+
+- `../public/downloads/apk/production/Daksh_Inventory_Production.apk`
+- `../public/downloads/apk/testing/Daksh_Inventory_Testing.apk`
+
+Both are ARM64 release APKs. Railway serves only the artifact matching its `APP_ENV`; guessed static APK paths are blocked. The production flavor retains the existing production package ID and signing certificate so it can upgrade the currently distributed APK.

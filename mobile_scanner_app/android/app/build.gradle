@@ -51,6 +51,20 @@ android {
         versionName flutterVersionName
     }
 
+    flavorDimensions "environment"
+    productFlavors {
+        production {
+            dimension "environment"
+            applicationId "com.daksh.inventory.scanner"
+            resValue "string", "app_name", "Daksh Inventory"
+        }
+        staging {
+            dimension "environment"
+            applicationIdSuffix ".testing"
+            resValue "string", "app_name", "Daksh Testing"
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

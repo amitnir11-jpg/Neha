@@ -219,34 +219,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
               color: Colors.blue,
               icon: Icons.phone_android),
           const SizedBox(height: 16),
-          TextField(
-            controller: _serverController,
-            enabled: !_busy,
-            decoration: const InputDecoration(
-                labelText: 'Daksh Server URL (automatic discovery)',
-                prefixIcon: Icon(Icons.cloud)),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                  child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _scanServerQr,
-                      icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Scan Pairing Code'))),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _autoDetectServer,
-                      icon: const Icon(Icons.wifi_tethering),
-                      label: const Text('Auto Detect'))),
-            ],
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-              onPressed: _busy ? null : _test,
-              icon: const Icon(Icons.network_check),
-              label: const Text('Test Server')),
+          if (SettingsStore.isEnvironmentPinned) ...[
+            StatusChip(
+                label: '${SettingsStore.environmentLabel} server',
+                color: SettingsStore.isTestingEnvironment
+                    ? Colors.deepOrange
+                    : Colors.blue,
+                icon: Icons.lock_outline),
+            const SizedBox(height: 8),
+            SelectableText(SettingsStore.assignedServerUrl),
+          ] else ...[
+            TextField(
+              controller: _serverController,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                  labelText: 'Daksh Server URL (automatic discovery)',
+                  prefixIcon: Icon(Icons.cloud)),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                    child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _scanServerQr,
+                        icon: const Icon(Icons.qr_code_scanner),
+                        label: const Text('Scan Pairing Code'))),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _autoDetectServer,
+                        icon: const Icon(Icons.wifi_tethering),
+                        label: const Text('Auto Detect'))),
+              ],
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+                onPressed: _busy ? null : _test,
+                icon: const Icon(Icons.network_check),
+                label: const Text('Test Server')),
+          ],
           const SizedBox(height: 16),
           OutlinedButton.icon(
               onPressed: _busy ? null : _configureRecoveryQuestion,

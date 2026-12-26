@@ -18478,6 +18478,7 @@ if (expectedBin && expectedDealer &&
         return;
       }
       startAuthSessionHeartbeat();
+      loadApkDownloadInfo().catch((error) => console.warn('[APK] build info unavailable', error));
       if (!setUserChrome()) {
         bootWarn('startup stopped: setUserChrome returned false');
         return;
@@ -18574,4 +18575,35 @@ if (expectedBin && expectedDealer &&
       toast(error.message, 'error');
     }
   });
+
+  async function loadApkDownloadInfo() {
+    const card = document.querySelector('.device-downloads-card');
+    const downloadLink = card?.querySelector('a[href="/api/apk/download"]');
+    if (!card || !downloadLink) return;
+    const oldLiteLink = card.querySelector('a[href="/api/apk/lite"]');
+    if (oldLiteLink) oldLiteLink.remove();
+    let info = card.querySelector('#androidApkBuildInfo');
+    if (!info) {
+      info = document.createElement('p');
+      info.id = 'androidApkBuildInfo';
+      info.className = 'muted apk-build-info';
+      card.querySelector('.actions')?.insertAdjacentElement('afterend', info);
+    }
+    try {
+      const response = await fetch('/api/apk/info', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || data.success !== true) throw new Error(data.message || 'APK unavailable');
+      const isTesting = data.environment === 'testing';
+      downloadLink.href = data.downloadUrl;
+      downloadLink.textContent = `Download ${data.applicationName} APK`;
+      const built = data.buildDate ? new Date(data.buildDate) : null;
+      const buildLabel = built && !Number.isNaN(built.getTime()) ? built.toLocaleDateString() : 'unknown';
+      info.textContent = `${isTesting ? 'Testing' : 'Production'} APK · v${data.version} · Built ${buildLabel}`;
+      info.dataset.environment = data.environment;
+    } catch (error) {
+      downloadLink.removeAttribute('href');
+      downloadLink.setAttribute('aria-disabled', 'true');
+      info.textContent = error.message || 'The APK for this server is not available.';
+    }
+  }
 })();

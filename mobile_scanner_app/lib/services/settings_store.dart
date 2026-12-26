@@ -16,10 +16,30 @@ class SettingsStore {
     defaultValue: 3300,
   );
   static const localServerUrl = 'http://$localHostname:$localServerPort';
+  static const environmentName = String.fromEnvironment(
+    'DAKSH_ENVIRONMENT',
+    defaultValue: 'manual',
+  );
   static const productionServerUrl = String.fromEnvironment(
-    'DAKSH_CLOUD_URL',
+    'DAKSH_PRODUCTION_URL',
+    defaultValue: 'https://dakshinventory.up.railway.app',
+  );
+  static const testingServerUrl = String.fromEnvironment(
+    'DAKSH_TESTING_URL',
     defaultValue: 'https://neha-testing-testing.up.railway.app',
   );
+  static const assignedServerUrl = String.fromEnvironment(
+    'DAKSH_CLOUD_URL',
+    defaultValue: environmentName == 'testing'
+        ? testingServerUrl
+        : productionServerUrl,
+  );
+
+  static bool get isEnvironmentPinned =>
+      environmentName == 'production' || environmentName == 'testing';
+  static bool get isTestingEnvironment => environmentName == 'testing';
+  static String get environmentLabel => isTestingEnvironment ? 'Testing' : 'Production';
+  static String get environmentAppName => isTestingEnvironment ? 'Daksh Testing' : 'Daksh Inventory';
   static const _secure = FlutterSecureStorage();
   static const _tokenKey = 'daksh_token';
   static const _tokenClearedKey = 'daksh_token_cleared';
@@ -85,6 +105,7 @@ class SettingsStore {
   }
 
   Future<String> get serverUrl async {
+    if (isEnvironmentPinned) return normalizeServerUrl(assignedServerUrl);
     final prefs = await SharedPreferences.getInstance();
     final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
     final production = normalizeServerUrl(productionServerUrl);
@@ -99,6 +120,7 @@ class SettingsStore {
   }
 
   Future<String> get savedServerUrl async {
+    if (isEnvironmentPinned) return normalizeServerUrl(assignedServerUrl);
     final prefs = await SharedPreferences.getInstance();
     final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
     return saved.isNotEmpty &&
@@ -119,11 +141,13 @@ class SettingsStore {
   }
 
   Future<String> get remoteServerUrl async {
+    if (isEnvironmentPinned) return normalizeServerUrl(assignedServerUrl);
     final prefs = await SharedPreferences.getInstance();
     return normalizeRemoteServerUrl(prefs.getString(_remoteServerUrlKey) ?? '');
   }
 
   Future<String> get pairedLocalServerUrl async {
+    if (isEnvironmentPinned) return '';
     final prefs = await SharedPreferences.getInstance();
     final url = normalizeServerUrl(prefs.getString(_pairedLocalServerUrlKey) ?? '');
     return isLocalNetworkServerUrl(url) ? url : '';
@@ -220,7 +244,9 @@ class SettingsStore {
 
   Future<void> saveServerUrl(String value) async {
     final prefs = await SharedPreferences.getInstance();
-    final normalized = normalizeServerUrl(value);
+    final normalized = isEnvironmentPinned
+        ? normalizeServerUrl(assignedServerUrl)
+        : normalizeServerUrl(value);
     final url = normalized.isEmpty || isPhoneLocalhostUrl(normalized)
         ? localServerUrl
         : normalized;
@@ -240,6 +266,7 @@ class SettingsStore {
     String hostname = '',
     String remoteUrl = '',
   }) async {
+    if (isEnvironmentPinned) return;
     final prefs = await SharedPreferences.getInstance();
     await saveServerUrl(url);
     if (identity.trim().isNotEmpty) {
@@ -254,6 +281,7 @@ class SettingsStore {
   }
 
   Future<void> saveRemoteServerUrl(String value) async {
+    if (isEnvironmentPinned) return;
     final prefs = await SharedPreferences.getInstance();
     final normalized = normalizeRemoteServerUrl(value);
     if (normalized.isEmpty) {
@@ -266,6 +294,7 @@ class SettingsStore {
   Future<void> savePairingPayload(Map<String, dynamic> payload) async {
     final url = serverUrlFromPayload(payload);
     if (url.isEmpty) return;
+    if (isEnvironmentPinned && normalizeServerUrl(url) != normalizeServerUrl(assignedServerUrl)) return;
     final prefs = await SharedPreferences.getInstance();
     final previousServerId = prefs.getString(_serverIdKey) ?? '';
     final nextServerId = (payload['serverId'] ?? '').toString().trim();
