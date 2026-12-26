@@ -335,9 +335,16 @@ function selectProjectionSql(select, mirrorFields = MIRROR_FIELDS) {
   }
   const expressions = Array.from(columns, (field) => Prisma.raw(quoteIdent(field)));
   if (jsonFields.size) {
-    const pairs = [];
-    for (const field of jsonFields) pairs.push(Prisma.sql`${field}, "data"->${field}`);
-    expressions.push(Prisma.sql`jsonb_build_object(${Prisma.join(pairs, ', ')}) AS "data"`);
+    // PostgreSQL functions accept at most 100 arguments. A projected JSON
+    // object has two arguments per field, so split large report projections
+    // into safe chunks and merge the resulting objects.
+    const fields = Array.from(jsonFields);
+    const objects = [];
+    for (let index = 0; index < fields.length; index += 50) {
+      const pairs = fields.slice(index, index + 50).map((field) => Prisma.sql`${field}, "data"->${field}`);
+      objects.push(Prisma.sql`jsonb_build_object(${Prisma.join(pairs, ', ')})`);
+    }
+    expressions.push(Prisma.sql`(${Prisma.join(objects, ' || ')}) AS "data"`);
   }
   return Prisma.join(expressions, ', ');
 }

@@ -57,3 +57,14 @@ test('supported field selection projects requested JSON fields in PostgreSQL', a
   assert.match(queryCalls[0].sql, /"data"->/);
   assert.doesNotMatch(queryCalls[0].sql, /SELECT \* FROM/);
 });
+
+test('large JSON projections split jsonb_build_object calls at PostgreSQL function limit', async () => {
+  const queryCalls = [];
+  const Model = modelHarness(['PART001'], queryCalls);
+  const fields = Array.from({ length: 120 }, (_, index) => `customField${index}`).join(' ');
+  await Model.find({ partNumber: 'PART001' }).select(`partNumber ${fields}`).lean();
+
+  assert.equal(queryCalls.length, 1);
+  assert.equal((queryCalls[0].sql.match(/jsonb_build_object\(/g) || []).length, 3);
+  assert.match(queryCalls[0].sql, /\) \|\| jsonb_build_object\(/);
+});
