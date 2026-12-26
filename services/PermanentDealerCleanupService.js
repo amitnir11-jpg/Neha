@@ -174,10 +174,9 @@ async function previewDealer(dealerId) {
   const currentDealer = await getPrismaClient().dealer.findUnique({ where: { id: String(dealer._id || dealer.id) }, select: { cleanupStatus: true } });
   if (currentDealer?.cleanupStatus === 'DELETING') throw new CleanupError('This dealer is already locked for cleanup. Wait for the current cleanup to finish, then preview again.', 423, 'DEALER_CLEANUP_LOCKED');
   const tombstone = await getPrismaClient().deletedDealer.findUnique({ where: { targetDealerCode: dealerCode }, select: { id: true } });
-  if (tombstone) throw new CleanupError('This dealer code has already been permanently retired.', 410, 'DEALER_RETIRED');
   const counts = await impactCounts(dealerCode);
   return {
-    dealer: { id: String(dealer._id || dealer.id), dealerCode, dealerName: String(dealer.dealerName || dealer.name || dealerCode) },
+    dealer: { id: String(dealer._id || dealer.id), dealerCode, dealerName: String(dealer.dealerName || dealer.name || dealerCode), alreadyRetired: Boolean(tombstone) },
     counts,
     previewToken: makePreviewToken({ dealerId: dealer._id || dealer.id, dealerCode, counts })
   };
@@ -321,7 +320,9 @@ async function runDealerCleanup(input) {
       const statusRows = await client.$queryRaw(Prisma.sql`SELECT "cleanupStatus" FROM dealers WHERE id = ${String(dealer._id || dealer.id)}`);
       if (statusRows[0]?.cleanupStatus === 'DELETING') throw new CleanupError('This dealer is already locked for cleanup.', 423, 'DEALER_CLEANUP_LOCKED');
       const tombstone = await client.deletedDealer.findUnique({ where: { targetDealerCode: dealerCode }, select: { id: true } });
-      if (tombstone) throw new CleanupError('This dealer code has already been permanently retired.', 410, 'DEALER_RETIRED');
+      if (tombstone && operation !== 'DELETE_DEALER') {
+        throw new CleanupError('This dealer code is retired. Permanently delete the remaining dealer record and its data.', 410, 'DEALER_RETIRED');
+      }
       await client.dealer.update({ where: { id: String(dealer._id || dealer.id) }, data: { cleanupStatus: 'DELETING' } });
       const lockedCounts = await impactCounts(dealerCode);
       if (JSON.stringify(stableCounts(lockedCounts.perTable)) !== JSON.stringify(stableCounts(initialCounts.perTable))) {
@@ -376,12 +377,20 @@ async function runDealerCleanup(input) {
         throw new CleanupError('Dealer cleanup verification found remaining scoped records; all changes were rolled back.', 409, 'CLEANUP_VERIFY_FAILED');
       }
       if (operation === 'DELETE_DEALER') {
-        await client.deletedDealer.create({ data: {
-          targetDealerId: String(dealer._id || dealer.id),
-          targetDealerCode: dealerCode,
-          targetDealerName: dealerName,
-          deleteJobId: jobId
-        } });
+        await client.deletedDealer.upsert({
+          where: { targetDealerCode: dealerCode },
+          update: {
+            targetDealerId: String(dealer._id || dealer.id),
+            targetDealerName: dealerName,
+            deleteJobId: jobId
+          },
+          create: {
+            targetDealerId: String(dealer._id || dealer.id),
+            targetDealerCode: dealerCode,
+            targetDealerName: dealerName,
+            deleteJobId: jobId
+          }
+        });
         const removedDealer = await client.dealer.deleteMany({ where: { id: String(dealer._id || dealer.id), dealerCode } });
         if (removedDealer.count !== 1) throw new CleanupError('Dealer account was not removed; cleanup rolled back.', 409, 'DEALER_DELETE_FAILED');
       } else {

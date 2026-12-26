@@ -223,6 +223,38 @@ test('deleting a completed dealer from Dealer Master opens permanent cleanup for
   ]);
 });
 
+test('deleting a clean dealer as Super Admin opens permanent cleanup instead of deactivation', async () => {
+  const source = fs.readFileSync('public/ui.js', 'utf8');
+  const start = source.indexOf('  async function deleteDealerMaster(');
+  const end = source.indexOf('  async function startNewAuditForDealer(', start);
+  const calls = [];
+  const context = {
+    state: { user: { role: 'super_admin' } },
+    cleanDealerCode: value => String(value || '').trim().toUpperCase(),
+    normalizeUiRole: value => String(value || '').trim().toLowerCase(),
+    normalizeAuditWorkflowStatus: value => String(value || '').trim().toUpperCase(),
+    dealerByCode: () => ({ auditStatus: 'NONE' }),
+    window: { confirm: () => assert.fail('Permanent cleanup asks for its own explicit confirmation') },
+    $: selector => selector.includes('adminDeleteMasterTab') ? { classList: { contains: () => false }, click() { calls.push('open-tab'); } } : null,
+    selectPermanentCleanupDealerByCode: async code => { calls.push(`select:${code}`); },
+    executePermanentCleanup: async operation => { calls.push(`execute:${operation}`); },
+    toast: message => calls.push(message),
+    loadDealers: async () => assert.fail('Super Admin delete must not use the deactivate endpoint')
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  await context.deleteDealerMaster('QA20389576', 'Isolated QA');
+  assert.deepEqual(calls, [
+    'open-tab', 'select:QA20389576', 'execute:DELETE_DEALER'
+  ]);
+});
+
+test('retirement tombstones block writes but allow scoped cleanup deletes', () => {
+  const migration = fs.readFileSync('prisma/migrations/20261226110000_allow_cleanup_of_retired_dealer_rows/migration.sql', 'utf8');
+  assert.match(migration, /EXISTS \(SELECT 1 FROM deleteddealers d WHERE d\."targetDealerCode" = row_dealer_code\)\s+AND NOT \(TG_OP = 'DELETE' AND current_setting\('app\.dealer_cleanup_code', true\) = row_dealer_code\)/);
+  assert.match(migration, /Dealer % has been permanently deleted; delayed sync is blocked/);
+});
+
 test('backend rejects unconfirmed deletion and rechecks current Super Admin access', async () => {
   const original = User.findOne;
   const input = { dealerId: 'dealer-primary-id', operation: 'DELETE_DEALER', actor: { id: 'user-id', role: 'super_admin' } };

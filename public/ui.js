@@ -10630,7 +10630,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         <td>${escapeHtml(auditUserDisplay(dealer) || '-')}</td><td><span class="dealer-status-badge ${statusInfo[1]}">${statusInfo[0]}</span></td>
         <td>${escapeHtml(created)}</td><td class="dealer-row-actions">
           <button class="dealer-icon-btn edit dealer-row-edit" type="button" data-code="${escapeHtml(code)}" aria-label="Edit dealer ${escapeHtml(code)}">✎</button>
-          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="${status === 'COMPLETED' ? `Open permanent cleanup for dealer ${escapeHtml(code)}` : `Deactivate dealer ${escapeHtml(code)}`}" title="${status === 'COMPLETED' ? 'Open permanent cleanup' : 'Deactivate dealer'}">🗑</button>
+          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="${status === 'COMPLETED' || normalizeUiRole(state.user?.role) === 'super_admin' ? `Open permanent cleanup for dealer ${escapeHtml(code)}` : `Deactivate dealer ${escapeHtml(code)}`}" title="${status === 'COMPLETED' || normalizeUiRole(state.user?.role) === 'super_admin' ? 'Open permanent cleanup' : 'Deactivate dealer'}">🗑</button>
           <select class="dealer-audit-action" data-code="${escapeHtml(code)}" data-audit-id="${escapeHtml(dealer.currentAuditId || '')}" aria-label="Audit actions for ${escapeHtml(code)}">
             <option value="">Audit Actions</option><option value="start">Start New Audit</option>
             ${['ACTIVE', 'IN_PROGRESS'].includes(status) && dealer.currentAuditId ? '<option value="complete">Complete Current Audit</option><option value="lock">Lock Current Audit</option>' : ''}
@@ -10701,16 +10701,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const label = dealerName ? `${dealerName} (${code})` : code;
     const dealer = dealerByCode(code);
     const auditStatus = normalizeAuditWorkflowStatus(dealer?.auditStatus || dealer?.status || 'NONE');
-    if (auditStatus === 'COMPLETED') {
-      if (normalizeUiRole(state.user?.role) !== 'super_admin') {
-        throw new Error('Only a Super Admin can permanently delete a completed dealer and its data.');
-      }
+    if (normalizeUiRole(state.user?.role) === 'super_admin') {
       const adminDeleteTab = $('.master-tab[data-master-tab="adminDeleteMasterTab"]');
       if (!adminDeleteTab || adminDeleteTab.classList.contains('hidden')) throw new Error('Admin Delete Manager is unavailable for this account.');
       adminDeleteTab.click();
       await selectPermanentCleanupDealerByCode(code);
       await executePermanentCleanup('DELETE_DEALER');
       return;
+    }
+    if (auditStatus === 'COMPLETED') {
+      throw new Error('Only a Super Admin can permanently delete a completed dealer and its data.');
     }
     if (!window.confirm(`Deactivate ${label}? Historical audits and inventory will be retained.`)) return;
     const data = await api(`/api/master/dealers/${encodeURIComponent(code)}`, { method: 'DELETE', body: {} });
