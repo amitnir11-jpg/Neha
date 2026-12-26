@@ -446,14 +446,12 @@ router.post('/scans/delete-selected', auth.requireAuth, auth.requireAdmin, async
     if (selectedIds.length > 15000) {
       return res.status(413).json({ success: false, message: 'Select fewer scans at a time. The current bulk limit is 15,000 scans.' });
     }
-    // History rows send their stable document IDs. Use a few indexed IN
-    // clauses instead of expanding every ID into several OR terms.
-    const result = await scanModification.softDeleteScans({ $or: [
-      { _id: { $in: selectedIds } },
-      { id: { $in: selectedIds } },
-      { scanId: { $in: selectedIds } },
-      { uniqueScanId: { $in: selectedIds } }
-    ] }, req, { reason: req.body?.reason, remarks: req.body?.remarks });
+    // The history ID-only endpoint returns stable document IDs. One IN clause
+    // keeps large selections below PostgreSQL's prepared-statement bind limit.
+    const result = await scanModification.softDeleteScans({ _id: { $in: selectedIds } }, req, {
+      reason: req.body?.reason,
+      remarks: req.body?.remarks
+    });
     await emitRefresh(req);
     res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0 });
   } catch (error) {

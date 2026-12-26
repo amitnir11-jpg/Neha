@@ -92,6 +92,6 @@ test('history ID-only and delete-selected routes use bounded projections and IN 
   const routeStart = adminRoute.indexOf("router.post('/scans/delete-selected'");
   const routeEnd = adminRoute.indexOf("router.post('/scans/delete-by-parts'", routeStart);
   const route = adminRoute.slice(routeStart, routeEnd);
-  assert.match(route, /_id: \{ \$in: selectedIds \}/);
-  assert.doesNotMatch(route, /ids\.map\(scanIdMatch\)/);
+  assert.match(route, /softDeleteScans\(\{ _id: \{ \$in: selectedIds \} \}/);
+  assert.doesNotMatch(route, /\$or:\s*\[|scanId:\s*\{ \$in: selectedIds \}/);
 });
