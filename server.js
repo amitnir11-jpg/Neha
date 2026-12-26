@@ -1216,6 +1216,11 @@ async function runPrismaMigrations() {
     }
     migration = await runPrismaCli(['migrate', 'deploy']);
   }
+  // This release had a failed DDL-only migration on Railway. Recover just
+  // that known, idempotent migration; never skip or reset the database.
+  migration = await require('./utils/boundedMigrationRecovery').recoverBoundedCleanupMigration({
+    migration, runPrismaCli, prisma, logger: console
+  });
   if (migration.code !== 0) {
     const status = migration.signal ? `signal ${migration.signal}` : `exit code ${migration.code}`;
     throw new Error(`Prisma migration failed with ${status}: ${migration.output.slice(-4000)}`);

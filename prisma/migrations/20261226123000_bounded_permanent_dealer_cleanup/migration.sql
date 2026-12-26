@@ -1,3 +1,8 @@
+-- Atomic and bounded retry of the failed DDL-only migration.
+BEGIN;
+SET LOCAL lock_timeout = '15s';
+SET LOCAL statement_timeout = '45s';
+
 -- Bounded, dealer-scoped permanent bin cleanup. This new migration does not
 -- change the existing retired-dealer/user-access protection functions.
 CREATE OR REPLACE FUNCTION daksh_prepare_permanent_bin_cleanup(dealer text)
@@ -50,9 +55,9 @@ BEGIN
 END $$;
 
 -- These later-added tables also have to respect dealer retirement/cleanup.
-DROP TRIGGER IF EXISTS dealer_cleanup_write_guard ON audit_count_events;
-CREATE TRIGGER dealer_cleanup_write_guard BEFORE INSERT OR UPDATE OR DELETE ON audit_count_events
+CREATE OR REPLACE TRIGGER dealer_cleanup_write_guard BEFORE INSERT OR UPDATE OR DELETE ON audit_count_events
  FOR EACH ROW EXECUTE FUNCTION guard_dealer_cleanup_writes();
-DROP TRIGGER IF EXISTS dealer_cleanup_write_guard ON excel_stock_upload_batches;
-CREATE TRIGGER dealer_cleanup_write_guard BEFORE INSERT OR UPDATE OR DELETE ON excel_stock_upload_batches
+CREATE OR REPLACE TRIGGER dealer_cleanup_write_guard BEFORE INSERT OR UPDATE OR DELETE ON excel_stock_upload_batches
  FOR EACH ROW EXECUTE FUNCTION guard_dealer_cleanup_writes();
+
+COMMIT;
