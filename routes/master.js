@@ -797,7 +797,7 @@ router.post('/dealers', auth.requireAuth, auth.requireAdmin, async (req, res) =>
       }
     }
     const { dealer, recreatedFromRetirement } = await withDatabaseTransaction(async (client) => {
-      const existing = await client.dealer.findUnique({ where: { dealerCode }, select: { id: true } });
+      const existing = await client.dealer.findFirst({ where: { dealerCode }, select: { id: true } });
       if (existing) {
         const conflict = new Error('Dealer Code already exists.');
         conflict.status = 409;
