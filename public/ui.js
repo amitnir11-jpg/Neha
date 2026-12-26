@@ -12807,7 +12807,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     // rows as pages shrink.
     const params = scanHistoryQueryParams();
     params.set('page', '1');
-    params.set('limit', '500');
+    params.set('limit', '1000');
     params.set('idsOnly', 'true');
     const firstPage = await api(`/api/scans/history?${params.toString()}`);
     const pages = Math.max(1, Number(firstPage.pagination?.totalPages || 1));
@@ -12990,16 +12990,11 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
       const deleteDetails = lastDeleteDetails();
       const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
-      // Keep each database query and request body bounded for large histories.
-      const batchSize = 500;
-      for (let start = 0; start < ids.length; start += batchSize) {
-        const batchIds = ids.slice(start, start + batchSize);
-        if (button) button.textContent = `Deleting ${Math.min(start + batchIds.length, ids.length)} / ${ids.length}…`;
-        const result = await api('/api/admin/scans/delete-selected', {
-          method: 'POST', body: { ids: batchIds, ...deleteDetails }
-        });
-        deletedCount += Number(result.deletedCount || 0);
-      }
+      if (button) button.textContent = `Deleting ${ids.length.toLocaleString()} scans on server…`;
+      const result = await api('/api/admin/scans/delete-selected', {
+        method: 'POST', body: { ids, ...deleteDetails }
+      });
+      deletedCount = Number(result.deletedCount || 0);
       state.scanHistorySelectAllMatching = false;
       removeScanHistoryRecords(scans);
       toast(`${deletedCount} scan(s) deleted`);

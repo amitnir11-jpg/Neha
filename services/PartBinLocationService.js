@@ -255,6 +255,52 @@ async function rebuildPartBinLocations(scope = {}) {
   return refreshedRows.length ? refreshedRows : fallbackRows;
 }
 
+async function rebuildPartBinLocationsForAudit(scope = {}) {
+  const normalized = normalizePartBinScope(scope);
+  if (!normalized.dealerCode || !normalized.auditId) return [];
+  const inventoryRows = await Inventory.find({
+    dealerCode: normalized.dealerCode,
+    auditId: normalized.auditId,
+    isDeleted: { $ne: true },
+    isDuplicate: { $ne: true },
+    deletedAt: null,
+    syncStatus: { $nin: ['duplicate', 'rejected', 'failed', 'deleted'] }
+  }).select('dealerCode auditId partNumber normalizedPartNumber partDescription partName binLocation bin currentBin sourceBin stockDeductedFromBin returnedToBin scanType movementType type qty quantity timestamp scanTime createdAt updatedAt lastManualMergedAt userName loginId username staffName smartBinDecisionBy reason remarks smartBinReason smartBinDecisionReason deletedAt isDeleted isDuplicate isReversed reversedAt syncStatus scanStatus status fittedStatus')
+    .sort({ timestamp: 1, createdAt: 1, _id: 1 }).lean();
+  const existingRows = await PartBinLocation.find({ dealerCode: normalized.dealerCode, auditId: normalized.auditId }).lean();
+  const existingByKey = new Map(existingRows.map((row) => [
+    `${normalizePartNumber(row.normalizedPartNumber || row.partNumber)}|${normalizeBinLocation(row.binLocation)}`,
+    row
+  ]));
+  const groupedByPart = new Map();
+  activeInventoryBinGroups(inventoryRows).forEach((group) => {
+    const partNumber = normalizePartNumber(group.partNumber);
+    if (!partNumber) return;
+    if (!groupedByPart.has(partNumber)) groupedByPart.set(partNumber, []);
+    groupedByPart.get(partNumber).push(group);
+  });
+  const nextRows = [];
+  groupedByPart.forEach((groups, partNumber) => {
+    const partScope = { dealerCode: normalized.dealerCode, auditId: normalized.auditId, partNumber };
+    const rows = groups.map((group) => rowFromGroup(
+      group,
+      partScope,
+      existingByKey.get(`${partNumber}|${normalizeBinLocation(group.binLocation)}`)
+    ));
+    sortLocationRows(rows).forEach((row, index) => nextRows.push({
+      ...row,
+      locationType: index === 0 ? 'PRIMARY' : 'SECONDARY'
+    }));
+  });
+  const { withDatabaseTransaction } = require('./prisma');
+  await withDatabaseTransaction(async () => {
+    await PartBinLocation.deleteMany({ dealerCode: normalized.dealerCode, auditId: normalized.auditId });
+    await PartBinLocation.bulkSaveById(nextRows, { batchSize: 100, timeout: 120000 });
+  }, { timeout: 120000 });
+  invalidateCache({ tags: ['smart-bin'], scope: { dealerCode: normalized.dealerCode, auditId: normalized.auditId } });
+  return nextRows;
+}
+
 async function ensurePartBinLocations(scope = {}, options = {}) {
   const normalized = normalizePartBinScope(scope);
   if (!normalized.dealerCode || !normalized.auditId || !normalized.partNumber) return [];
@@ -500,5 +546,6 @@ module.exports = {
   recordPartBinLocationFromScan,
   recordPartBinLocationsForScans,
   rebuildPartBinLocations,
+  rebuildPartBinLocationsForAudit,
   sortLocationRows
 };

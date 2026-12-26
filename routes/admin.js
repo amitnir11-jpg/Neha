@@ -443,6 +443,9 @@ router.post('/scans/delete-selected', auth.requireAuth, auth.requireAdmin, async
     const ids = Array.isArray(req.body.ids) ? req.body.ids.filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ success: false, message: 'Select scans to delete' });
     const selectedIds = Array.from(new Set(ids.map((id) => String(id).trim()).filter(Boolean)));
+    if (selectedIds.length > 15000) {
+      return res.status(413).json({ success: false, message: 'Select fewer scans at a time. The current bulk limit is 15,000 scans.' });
+    }
     // History rows send their stable document IDs. Use a few indexed IN
     // clauses instead of expanding every ID into several OR terms.
     const result = await scanModification.softDeleteScans({ $or: [

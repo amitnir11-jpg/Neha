@@ -1173,6 +1173,45 @@ function createModel(config) {
       return inserted;
     }
 
+    static async bulkSaveById(items = [], options = {}) {
+      if (!inDatabaseTransaction()) {
+        return withDatabaseTransaction(() => this.bulkSaveById(items, options), {
+          timeout: options.timeout || 120000
+        });
+      }
+      const records = Array.isArray(items) ? items : [];
+      if (!records.length) return { savedCount: 0 };
+      const client = getPrismaClient();
+      if (typeof client.$executeRaw !== 'function') {
+        for (const record of records) await this.__save(record);
+        return { savedCount: records.length };
+      }
+      const batchSize = Math.max(1, Math.min(200, Number(options.batchSize) || 100));
+      let savedCount = 0;
+      for (let start = 0; start < records.length; start += batchSize) {
+        const preparedRows = [];
+        for (const record of records.slice(start, start + batchSize)) {
+          const id = String(record?._id || record?.id || randomUUID());
+          const prepared = await this.__prepare({ ...record, id, _id: id });
+          preparedRows.push(buildRow({ ...prepared, id, _id: id }, id, resolvedMirrorFields, resolvedMirrorFieldTypes));
+        }
+        const columns = Object.keys(preparedRows[0]);
+        const values = preparedRows.map((row) => Prisma.sql`(${Prisma.join(columns.map((column) => (
+          column === 'data'
+            ? Prisma.sql`${JSON.stringify(row.data)}::jsonb`
+            : Prisma.sql`${row[column]}`
+        )))})`);
+        const updateColumns = columns.filter((column) => column !== 'id');
+        await getPrismaClient().$executeRaw(Prisma.sql`
+          INSERT INTO ${Prisma.raw(quoteIdent(tableName))} (${Prisma.join(columns.map((column) => Prisma.raw(quoteIdent(column))))})
+          VALUES ${Prisma.join(values)}
+          ON CONFLICT (id) DO UPDATE SET ${Prisma.join(updateColumns.map((column) => Prisma.sql`${Prisma.raw(quoteIdent(column))} = EXCLUDED.${Prisma.raw(quoteIdent(column))}`))}
+        `);
+        savedCount += preparedRows.length;
+      }
+      return { savedCount };
+    }
+
     static async countDocuments(filter = {}) {
       const where = predicateSql(filter, resolvedMirrorFields);
       if (where.supported) {
