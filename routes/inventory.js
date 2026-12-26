@@ -5347,6 +5347,24 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         { dealerName: { $regex: dealer, $options: 'i' } }
       ];
     }
+    // Select-all for deletion must use the identical history criteria, but
+    // only return the immutable row IDs. Do not recalculate stock summaries,
+    // master prices, pagination or duplicate counts for every 500 rows.
+    if (req.query.idsOnly === '1') {
+      if (!auth.isAdminRole(req.user?.role)) return res.status(403).json({ success: false, message: 'Admin permission required.' });
+      if (!historyQuery.dealerCode || historyQuery.dealerCode === 'ALL') {
+        return res.status(400).json({ success: false, message: 'Select one dealer before deleting history.' });
+      }
+      const max = 15000;
+      const readIds = () => Inventory.find(filter).select('_id').limit(max + 1).lean();
+      let selected = await readIds();
+      if (exactPartSearch && !selected.length) {
+        filter.$and[partSearchClauseIndex] = scanHistoryPartClause(partSearchValue, { exactPart: false });
+        selected = await readIds();
+      }
+      if (selected.length > max) return res.status(413).json({ success: false, message: 'More than 15,000 records match. Narrow the history by part, bin, or date and try again.' });
+      return res.json({ success: true, ids: selected.map(row => String(row._id)), totalRows: selected.length });
+    }
     const duplicateFilter = {};
     if (filter.dealerCode) duplicateFilter.dealerCode = filter.dealerCode;
     if (filter.auditId) duplicateFilter.auditId = filter.auditId;

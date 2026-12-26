@@ -2488,7 +2488,16 @@
   function removeScanHistoryRecords(scans = []) {
     const references = (Array.isArray(scans) ? scans : [scans]).filter(Boolean);
     if (!references.length) return { queueDeleted: 0, logDeleted: 0, historyDeleted: 0, streamDeleted: 0 };
-    const matches = (record = {}) => references.some((reference) => scanHistoryRecordMatches(record, reference));
+    const identityFields = ['key', 'barcodeKey', 'scanId', 'uniqueScanId', 'id', 'syncKey', 'localId'];
+    const keys = Object.fromEntries(identityFields.map(field => [field, new Set()]));
+    for (const reference of references) {
+      const identity = scanHistoryRecordIdentity(reference);
+      for (const field of identityFields) if (identity[field]) keys[field].add(identity[field]);
+    }
+    const matches = (record = {}) => {
+      const identity = scanHistoryRecordIdentity(record);
+      return identityFields.some(field => identity[field] && keys[field].has(identity[field]));
+    };
     const beforeQueue = getSyncQueue();
     const beforeLog = getSyncLog();
     const nextQueue = beforeQueue.filter((record) => !matches(record));
@@ -12442,23 +12451,17 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function selectedScanIdsForDelete() {
-    if (!state.scanHistorySelectAllMatching) return selectedScanIds();
-
-    // The header checkbox represents every result under the active history
-    // filters.  Load their stable IDs before deleting so pagination cannot
-    // leave later pages behind.
-    const params = scanHistoryQueryParams();
-    params.set('page', '1');
-    params.set('limit', '500');
-    const firstPage = await api(`/api/scans/history?${params.toString()}`);
-    const pages = Math.max(1, Number(firstPage.pagination?.totalPages || 1));
-    const responses = [firstPage];
-    for (let page = 2; page <= pages; page += 1) {
-      params.set('page', String(page));
-      responses.push(await api(`/api/scans/history?${params.toString()}`));
+    if (!state.scanHistorySelectAllMatching) {
+      return { ids: selectedScanIds(), idType: 'legacy' };
     }
-    return Array.from(new Set(responses.flatMap((response) => (response.records || [])
-      .map((scan) => cleanId(scanHistoryRecordId(scan))).filter(Boolean))));
+
+    const params = scanHistoryQueryParams();
+    params.delete('page');
+    params.delete('limit');
+    params.set('idsOnly', '1');
+    const response = await api(`/api/scans/history?${params.toString()}`, { timeoutMs: 30000 });
+    if (!Array.isArray(response.ids)) throw new Error('The server did not return the selection. Refresh after the update.');
+    return { ids: response.ids, idType: 'database' };
   }
 
   function cleanupCriteriaFromForm() {
@@ -12605,31 +12608,57 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     await refreshAfterDelete();
   }
 
+  let scanHistoryDeleteInProgress = false;
+
   async function deleteSelectedScans() {
-    const ids = await selectedScanIdsForDelete();
-    if (!ids.length) {
-      toast('Select scans first', 'error');
+    if (scanHistoryDeleteInProgress) return;
+    const dealerCode = cleanDealerCode(scanHistoryQueryParams().get('dealerCode') || activeDealerId());
+    if (!dealerCode || dealerCode === 'ALL') {
+      toast('Select one dealer before deleting scans.', 'error');
       return;
     }
-    const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
-    if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
-    const deleteDetails = lastDeleteDetails();
-    const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
+    scanHistoryDeleteInProgress = true;
+    const button = $('#scanHistoryDeleteSelectedBtn');
+    const originalLabel = button?.textContent || 'Delete Selected';
+    if (button) { button.disabled = true; button.textContent = 'Checking selection…'; }
+    const selectionVersion = dealerContextVersion;
     try {
-      // Keep each database query and request body bounded for large histories.
-      const batchSize = 500;
-      for (let start = 0; start < ids.length; start += batchSize) {
-        await api('/api/admin/scans/delete-selected', {
-          method: 'POST', body: { ids: ids.slice(start, start + batchSize), ...deleteDetails }
-        });
-      }
+      const { ids, idType } = await selectedScanIdsForDelete();
+      if (!ids.length) { toast('Select scans first', 'error'); return; }
+      if (selectionVersion !== dealerContextVersion) throw new Error('Dealer changed. Select records again.');
+      const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
+      if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope} for dealer ${dealerCode}?`))) return;
+      if (selectionVersion !== dealerContextVersion) throw new Error('Dealer changed. Select records again.');
+      if (button) button.textContent = `Deleting ${ids.length} record(s)…`;
+      // One server-side transaction validates dependencies across the entire
+      // selection, not a browser loop which can stop after a partial delete.
+      const data = await api('/api/admin/scans/delete-selected', {
+        method: 'POST', body: { dealerCode, ids, idType, ...lastDeleteDetails() }, timeoutMs: 110000
+      });
+      if (!Array.isArray(data.deleted)) throw new Error('Server did not confirm deleted records. Refresh before retrying.');
+      state.scanHistorySelectAllMatching = false;
+      const selectAll = $('#scanHistorySelectAll');
+      if (selectAll) selectAll.checked = false;
+      removeScanHistoryRecords(data.deleted);
+      state.scanHistoryPage = 1;
+      if (button) button.textContent = 'Refreshing history…';
+      const count = Number(data.deletedCount || 0);
+      toast(`${count} scan(s) deleted on the server${count < ids.length ? ` (of ${ids.length} requested)` : ''}`);
+      // Scan delete does not modify dealer/category master data or device status.
+      clearTimeout(state.scanRefreshTimer);
+      markReportsStale('delete', { autoRefresh: false });
+      try { await loadScanHistory(); }
+      catch (error) { toast('Server confirmed deletion, but history refresh failed. Use Search to reload.', 'warning'); }
+      if ($('#reconciliation')?.classList.contains('active')) queueReconciliationRefresh('scan deletion');
     } catch (error) {
+      // A lost HTTP response is not evidence of rollback. Re-read the server
+      // before allowing a retry and never remove unconfirmed local records.
+      try { await loadScanHistory(); } catch (_) {}
       throw deleteFailureError(error);
+    } finally {
+      scanHistoryDeleteInProgress = false;
+      if (button) { button.disabled = false; button.textContent = originalLabel; }
     }
-    state.scanHistorySelectAllMatching = false;
-    removeScanHistoryRecords(scans);
-    toast(`${ids.length} scan(s) deleted`);
-    await refreshAfterDelete();
   }
 
   async function cleanUnknownParts(criteria = {}) {
@@ -17888,10 +17917,12 @@ if (expectedBin && expectedDealer &&
       state.lastRealtimeAt = Date.now();
       toast(`Duplicate scan: ${scan.partNumber || scan.part || ''}`, 'error');
     });
-    socket.on('scan:deleted', () => {
-      queueReconciliationRefresh('scan deleted');
-      refreshPartStockSummary().catch(console.warn);
+    socket.on('scan:deleted', (payload = {}) => {
+      if (payload.scopes?.length && activeDealerId() && !payload.scopes.some(scope => cleanDealerCode(scope.dealerCode) === activeDealerId())) return;
+      if (scanHistoryDeleteInProgress) return;
+      if ($('#reconciliation')?.classList.contains('active')) queueReconciliationRefresh('scan deleted');
       if ($('#scan')?.classList.contains('active')) queueScanRefresh(500);
+      if ($('#dashboard')?.classList.contains('active')) queueDashboardRefresh(500);
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
     });
     socket.on('scan:count:update', (payload = {}) => {
@@ -17909,8 +17940,13 @@ if (expectedBin && expectedDealer &&
       if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
     });
-    socket.on('reports:update', () => {
+    socket.on('reports:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
+      if (payload.action === 'DELETE') {
+        if (payload.scopes?.length && activeDealerId() && !payload.scopes.some(scope => cleanDealerCode(scope.dealerCode) === activeDealerId())) return;
+        markReportsStale('scan deletion', { autoRefresh: false });
+        return; // scan:deleted handles any required visible stock refresh
+      }
       markReportsStale('report broadcast');
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
     });

@@ -239,10 +239,10 @@ async function deleteDealerData(req, res, scope) {
     if (scope === 'master-parts' || scope === 'all') result.masterPartsDeleted = (await MasterPart.deleteMany({ dealerCode: code })).deletedCount || 0;
     if (scope === 'bins' || scope === 'all') result.binsDeleted = (await Bin.deleteMany({ dealerCode: code })).deletedCount || 0;
     if (scope === 'all') result.dealerDeactivated = Boolean(await Dealer.findOneAndUpdate({ dealerCode: code }, { active: false }, { new: true }));
-    await emitRefresh(req);
+    if (scope !== 'scans') await emitRefresh(req);
     return res.json({ success: true, ...result });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 }
 
@@ -431,7 +431,6 @@ router.delete('/part/master', auth.requireAuth, auth.requireAdmin, async (req, r
 router.delete('/scans/:scanId', auth.requireAuth, auth.requireAdmin, async (req, res) => {
   try {
     const result = await scanModification.softDeleteScans(scanIdMatch(req.params.scanId), req, { reason: req.body?.reason, remarks: req.body?.remarks });
-    await emitRefresh(req);
     res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0 });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, message: error.message });
@@ -440,12 +439,35 @@ router.delete('/scans/:scanId', auth.requireAuth, auth.requireAdmin, async (req,
 
 router.post('/scans/delete-selected', auth.requireAuth, auth.requireAdmin, async (req, res) => {
   try {
-    const ids = Array.isArray(req.body.ids) ? req.body.ids.filter(Boolean) : [];
+    const ids = [...new Set((Array.isArray(req.body.ids) ? req.body.ids : [])
+      .filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))];
     if (!ids.length) return res.status(400).json({ success: false, message: 'Select scans to delete' });
-    const result = await scanModification.softDeleteScans({ $or: ids.map(scanIdMatch) }, req, { reason: req.body?.reason, remarks: req.body?.remarks });
-    await emitRefresh(req);
-    res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0 });
+    const code = dealerCode(req.body.dealerCode || req.activeDealerId);
+    if (!code || code === 'ALL' || (req.activeDealerId && req.activeDealerId !== 'ALL' && code !== dealerCode(req.activeDealerId))) {
+      return res.status(400).json({ success: false, message: 'Select one authorized dealer before deleting scans.' });
+    }
+    const databaseIds = req.body.idType === 'database';
+    if (ids.length > (databaseIds ? 15000 : 5000)) {
+      return res.status(413).json({ success: false, message: 'Selection is too large. Narrow the history and retry.' });
+    }
+    // Database IDs from history need only the primary key lookup. Legacy
+    // callers can still supply the scan ID aliases using three IN predicates.
+    const idFilter = databaseIds ? { _id: { $in: ids } }
+      : { $or: ['scanId', 'uniqueScanId', '_id'].map(field => ({ [field]: { $in: ids } })) };
+    const result = await scanModification.softDeleteScans({ dealerCode: code, ...idFilter }, req, {
+      reason: req.body?.reason, remarks: req.body?.remarks
+    });
+    // softDeleteScans already publishes one small committed-change notice.
+    // Re-emitting master/dealer events here causes every open tab to reload.
+    const deleted = result.rows.map(row => ({
+      _id: String(row._id || row.id), scanId: row.scanId, uniqueScanId: row.uniqueScanId, syncKey: row.syncKey, localId: row.localId
+    }));
+    res.json({ success: true, deletedCount: result.deletedCount || 0, deleted, requestedCount: ids.length });
   } catch (error) {
+    const detail = String(error.meta?.code || '') + ' ' + String(error.message || '');
+    if (error.code === 'P2028' || /55P03|57014|lock timeout|statement timeout/i.test(detail)) {
+      return res.status(409).json({ success: false, message: 'Database is busy or the delete exceeded its safe time limit. No uncommitted scans were deleted. Refresh history before retrying.' });
+    }
     res.status(error.status || 500).json({ success: false, message: error.message });
   }
 });
@@ -459,7 +481,6 @@ router.post('/scans/delete-by-parts', auth.requireAuth, auth.requireAdmin, async
     const result = filters.length
       ? await scanModification.softDeleteScans({ $or: filters }, req, { reason: req.body?.reason, remarks: req.body?.remarks })
       : { deletedCount: 0 };
-    await emitRefresh(req);
     res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0, count: parts.length });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, message: error.message });
@@ -470,7 +491,6 @@ router.post('/cleanup-unknown-parts', auth.requireAuth, auth.requireAdmin, async
   try {
     const filter = await unknownScanFilter(scanCriteria(req.body));
     const result = await scanModification.softDeleteScans(filter, req, { reason: req.body?.reason, remarks: req.body?.remarks });
-    await emitRefresh(req);
     res.json({ success: true, message: DELETE_MESSAGE, deletedCount: result.deletedCount || 0 });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, message: error.message });

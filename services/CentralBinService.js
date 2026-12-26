@@ -28,9 +28,11 @@ async function recoverStockBins(dealerCode) {
     await lockDealer(db, dealer);
     const snapshot = await stock(dealer);
     const restored = [];
+    const existingBins = new Map((await Bin.find({ dealerCode: dealer }).lean())
+      .map(bin => [normalize(bin.binCode), bin]));
     for (const [binCode, qty] of snapshot.bins) {
       if (!(qty > 0) || !valid(binCode)) continue;
-      const existing = await Bin.findOne({ dealerCode: dealer, binCode }).lean();
+      const existing = existingBins.get(normalize(binCode));
       if (existing && existing.active !== false && !existing.isArchived) continue;
       const bin = existing
         ? await Bin.findOneAndUpdate({ _id: existing._id }, { $set: { active: true, isArchived: false, archivedAt: null, restoredAt: new Date(), restoreReason: 'Existing ledger stock requires this bin.' } }, { new: true }).lean()

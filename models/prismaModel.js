@@ -464,6 +464,7 @@ function columnSql(field, mirrorFields = MIRROR_FIELDS) {
 function fieldTextSql(field, mirrorFields = MIRROR_FIELDS) {
   const normalized = field === '_id' ? 'id' : field;
   const column = columnSql(normalized, mirrorFields);
+  if (normalized === 'id') return column;
   if (column) return Prisma.sql`COALESCE(${column}::text, "data"->>${normalized})`;
   return Prisma.sql`"data"->>${normalized}`;
 }
@@ -566,6 +567,11 @@ function predicateSql(filter = {}, mirrorFields = MIRROR_FIELDS) {
 
     if (expected === null || expected === undefined) {
       clauses.push(Prisma.sql`${fieldTextSql(key, mirrorFields)} IS NULL`);
+    } else if (typeof expected === 'string' && ['dealerCode', 'auditId'].includes(key) && columnSql(key, mirrorFields)) {
+      // Equivalent to COALESCE(column, JSON fallback), but the direct
+      // equality branch can use the existing indexed dealer/audit columns.
+      const column = columnSql(key, mirrorFields);
+      clauses.push(Prisma.sql`(${column} = ${expected} OR (${column} IS NULL AND "data"->>${key} = ${expected}))`);
     } else {
       clauses.push(Prisma.sql`${fieldTextSql(key, mirrorFields)} = ${scalarText(expected)}`);
     }
@@ -1140,6 +1146,29 @@ function createModel(config) {
         return docs;
       }
       return new this(data).save();
+    }
+
+    // Strict insert-only batches for the scan-delete audit trail. Unlike the
+    // legacy insertMany loop, this uses one statement per bounded batch and
+    // does not ignore duplicate IDs or partially commit on an audit error.
+    static async createManyStrict(items = []) {
+      if (!items.length) return { count: 0 };
+      if (!inDatabaseTransaction()) {
+        return withDatabaseTransaction(() => this.createManyStrict(items), writeTransactionOptions());
+      }
+      let count = 0;
+      for (let start = 0; start < items.length; start += 100) {
+        const batch = [];
+        for (const input of items.slice(start, start + 100)) {
+          const id = String(input._id || input.id || randomUUID());
+          const prepared = await this.__prepare({ ...input, id, _id: id });
+          batch.push(buildRow(prepared, id, resolvedMirrorFields, resolvedMirrorFieldTypes));
+        }
+        const result = await this.__delegate.createMany({ data: batch });
+        count += Number(result.count);
+      }
+      if (count !== items.length) throw new Error('Bulk audit insert count mismatch.');
+      return { count };
     }
 
     static async insertMany(items = [], options = {}) {

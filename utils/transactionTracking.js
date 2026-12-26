@@ -1,3 +1,8 @@
+// Reuse Intl formatters for bulk audit rows instead of allocating two
+// native formatters on every transaction stamp.
+const transactionDateFormatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric' });
+const transactionTimeFormatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
 function scanSourceStamp(scan = {}) {
   const source = typeof scan.source === 'object' ? scan.source : {};
   const hint = [scan.entryMode, scan.scanMode, scan.scanSource, typeof scan.source === 'string' ? scan.source : '', source.entryMode, source.scanMode, source.source, source.scanSource].join(' ');
@@ -17,8 +22,8 @@ function transactionTracking(scan = {}) {
     transactionUserName: String(scan.transactionUserName || scan.staffName || scan.userName || scan.loginId || '').trim(),
     scanSourceStamp: scan.scanSourceStamp || scanSourceStamp(scan),
     transactionTimestamp: valid ? date.toISOString() : null,
-    transactionDate: valid ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric' }).format(date) : '',
-    transactionTime: valid ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date) : ''
+    transactionDate: valid ? transactionDateFormatter.format(date) : '',
+    transactionTime: valid ? transactionTimeFormatter.format(date) : ''
   };
 }
 

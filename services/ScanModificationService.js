@@ -6,7 +6,7 @@ const { assertScanModificationAccess } = require('../utils/scanModificationAcces
 const { activeInventoryValue, remainingQtyValue, upiCodeValue } = require('../utils/inventoryMovementState');
 const { stockMovementType, stockMovementBin, activeStockTransaction } = require('../utils/stockQuantity');
 const { invalidateCache } = require('../utils/safeCache');
-const { inDatabaseTransaction, withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
+const { Prisma, getPrismaClient, inDatabaseTransaction, withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
 
 function clean(value) {
   return String(value === undefined || value === null ? '' : value).trim();
@@ -132,9 +132,9 @@ function invalidatedScope(row = {}) {
 }
 
 function invalidateScanCaches(rows = []) {
-  const scopes = rows.length ? rows : [{}];
+  const scopes = new Map((rows.length ? rows : [{}]).map(row => [JSON.stringify(invalidatedScope(row)), row]));
   scopes.forEach((row) => invalidateCache({
-    tags: ['scan', 'scans', 'inventory', 'dashboard', 'report', 'reports', 'reconciliation', 'mobile', 'stock'],
+    tags: ['scan', 'scans', 'inventory', 'dashboard', 'report', 'reports', 'reconciliation', 'mobile', 'stock', 'smart-bin', 'bins'],
     scope: invalidatedScope(row)
   }));
 }
@@ -176,6 +176,16 @@ async function syncAffectedBinActivity(rows = []) {
 
 function emitScanMutation(req, event, payload, rows = []) {
   if (!req?.io || typeof req.io.emit !== 'function') return;
+  if (event === 'scan:deleted') {
+    if (!rows.length) return;
+    const scopes = [...new Map(rows.map(row => [JSON.stringify(invalidatedScope(row)), invalidatedScope(row)])).values()];
+    const notice = { action: 'DELETE', count: rows.length, scopes };
+    req.io.emit('scan:deleted', notice);
+    req.io.emit('stats:update', notice);
+    req.io.emit('reports:update', notice);
+    // The UI's inventory:update appends scans; never append deleted records.
+    return;
+  }
   req.io.emit(event, payload);
   req.io.emit('stats:update');
   req.io.emit('reports:update', payload);
@@ -183,7 +193,7 @@ function emitScanMutation(req, event, payload, rows = []) {
   rows.forEach((row) => req.io.emit('scan:modified', { ...payload, dealerCode: row.dealerCode || '', auditId: row.auditId || '' }));
 }
 
-async function findInwardDependencies(scan, rowsBeingDeleted = []) {
+async function findInwardDependencies(scan, rowsBeingDeleted = [], batchContext = null) {
   if (!['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(stockMovementType(scan))) return [];
   const dealerCode = clean(scan.dealerCode).toUpperCase();
   const auditId = clean(scan.auditId);
@@ -192,13 +202,15 @@ async function findInwardDependencies(scan, rowsBeingDeleted = []) {
   const bin = stockMovementBin(scan);
   if (!dealerCode || !auditId || !partNumber || !bin) return [];
   const scanTime = new Date(scan.timestamp || scan.createdAt || 0).getTime();
-  const deletingIds = new Set(rowsBeingDeleted.map((row) => clean(row._id || row.id)));
+  const deletingIds = batchContext?.deletingIds || new Set(rowsBeingDeleted.map((row) => clean(row._id || row.id)));
   const identityClause = upi ? [{ upiCode: upi }, { upiNo: upi }, { upiId: upi }, { globalUpiKey: upi }] : [];
-  const [partRows, transfers] = await Promise.all([
-    Inventory.find({ dealerCode, auditId, isDeleted: { $ne: true }, deletedAt: null,
-      $or: [{ normalizedPartNumber: partNumber }, { partNumber }, { part: partNumber }, ...identityClause] }).lean(),
-    BinTransferHistory.find({ dealerCode, auditId, partNumber }).lean()
-  ]);
+  const [partRows, transfers] = batchContext
+    ? batchContext.lookup(dealerCode, auditId, partNumber, upi)
+    : await Promise.all([
+      Inventory.find({ dealerCode, auditId, isDeleted: { $ne: true }, deletedAt: null,
+        $or: [{ normalizedPartNumber: partNumber }, { partNumber }, { part: partNumber }, ...identityClause] }).lean(),
+      BinTransferHistory.find({ dealerCode, auditId, partNumber }).lean()
+    ]);
   const laterMovements = partRows.filter((row) => {
     if (deletingIds.has(clean(row._id || row.id)) || !activeStockTransaction(row)) return false;
     const type = stockMovementType(row);
@@ -222,6 +234,144 @@ async function findInwardDependencies(scan, rowsBeingDeleted = []) {
     ...laterMovements.map((row) => `${stockMovementType(row)} scan ${scanIdentifier(row)}`),
     ...relatedTransfers.map((transfer) => `bin transfer ${clean(transfer.transferId || transfer._id || transfer.id)}`)
   ];
+}
+
+// Load matching movement/transfer records once per bounded group instead of
+// repeating two PostgreSQL queries for every inward record in a deletion.
+function splitBatches(values, size = 250) {
+  const batches = [];
+  for (let start = 0; start < values.length; start += size) batches.push(values.slice(start, start + size));
+  return batches;
+}
+
+function groupAffectedRows(rows) {
+  const scopes = new Map();
+  for (const row of rows) {
+    const dealerCode = clean(row.dealerCode).toUpperCase();
+    const auditId = clean(row.auditId);
+    if (!dealerCode || !auditId) continue;
+    const key = JSON.stringify([dealerCode, auditId]);
+    if (!scopes.has(key)) scopes.set(key, { dealerCode, auditId, rows: [] });
+    scopes.get(key).rows.push(row);
+  }
+  return scopes;
+}
+
+function affectedPart(row) {
+  return clean(row.normalizedPartNumber || row.partNumber || row.part).toUpperCase().replace(/\s+/g, '');
+}
+
+function addIndexed(index, key, value) {
+  if (!key) return;
+  if (!index.has(key)) index.set(key, new Set());
+  index.get(key).add(value);
+}
+
+async function buildDependencyBatchContext(rows) {
+  const deletingIds = new Set(rows.map(row => clean(row._id || row.id)));
+  const indexes = new Map();
+  for (const [key, scope] of groupAffectedRows(rows)) {
+    const inward = scope.rows.filter(row => ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(stockMovementType(row)) && stockMovementBin(row));
+    if (!inward.length) continue;
+    const parts = [...new Set(inward.map(affectedPart).filter(Boolean))];
+    const upis = [...new Set(inward.map(upiCodeValue).filter(Boolean))];
+    const candidates = new Map();
+    const transferIndex = new Map();
+    const partIndex = new Map();
+    const upiIndex = new Map();
+    const base = { dealerCode: scope.dealerCode, auditId: scope.auditId, isDeleted: { $ne: true }, deletedAt: null };
+    const collect = async (clauses) => {
+      const matches = await Inventory.find({ ...base, $or: clauses }).lean();
+      for (const match of matches) {
+        if (!deletingIds.has(clean(match._id || match.id))
+          && activeStockTransaction(match) && ['OUTWARD', 'FITTED', 'DAMAGE'].includes(stockMovementType(match))) {
+          candidates.set(clean(match._id || match.id), match);
+        }
+      }
+    };
+    for (const batch of splitBatches(parts)) {
+      await collect(['normalizedPartNumber', 'partNumber', 'part'].map(field => ({ [field]: { $in: batch } })));
+      const transfers = await BinTransferHistory.find({ dealerCode: scope.dealerCode, auditId: scope.auditId, partNumber: { $in: batch } }).lean();
+      for (const transfer of transfers) addIndexed(transferIndex, clean(transfer.partNumber), transfer);
+    }
+    for (const batch of splitBatches(upis)) {
+      await collect(['upiCode', 'upiNo', 'upiId', 'globalUpiKey'].map(field => ({ [field]: { $in: batch } })));
+    }
+    for (const row of candidates.values()) {
+      for (const field of ['normalizedPartNumber', 'partNumber', 'part']) addIndexed(partIndex, clean(row[field]), row);
+      for (const field of ['upiCode', 'upiNo', 'upiId', 'globalUpiKey']) addIndexed(upiIndex, clean(row[field]), row);
+    }
+    indexes.set(key, { partIndex, upiIndex, transferIndex });
+  }
+  return {
+    deletingIds,
+    lookup(dealer, audit, part, upi) {
+      const index = indexes.get(JSON.stringify([dealer, audit]));
+      if (!index) return [[], []];
+      const candidates = new Set([...(index.partIndex.get(part) || []), ...(index.upiIndex.get(upi) || [])]);
+      return [[...candidates], [...(index.transferIndex.get(part) || [])]];
+    }
+  };
+}
+
+function archivePatch(row, actor, deletedAt, reason) {
+  return {
+    isDeleted: true, deletedAt, deletedBy: actor.userId || actor.username || actor.name,
+    deletedByUsername: actor.username, deletedByName: actor.name, deletedByRole: actor.role,
+    deleteReason: reason, preDeleteStatus: clean(row.status || row.scanStatus || 'ACCEPTED'),
+    preDeleteScanStatus: clean(row.scanStatus || row.status || 'ACCEPTED'),
+    preDeleteSyncStatus: clean(row.syncStatus || 'synced'), status: 'DELETED', scanStatus: 'DELETED',
+    syncStatus: 'deleted', activeInventory: false, remainingQty: 0, ...actorFields(actor, deletedAt)
+  };
+}
+
+// One parameterized UPDATE per batch, preserving every unrelated JSON key and
+// keeping the SQL mirror fields and restore metadata in sync. Audit writes
+// are in the same serializable transaction; any failure rolls everything back.
+async function bulkArchiveScans(rows, req, actor, deletedAt, reason, remarks) {
+  const db = getPrismaClient();
+  const deletedRows = [];
+  for (const batch of splitBatches(rows)) {
+    const changes = batch.map(row => ({
+      id: clean(row._id || row.id), dealer: clean(row.dealerCode), patch: archivePatch(row, actor, deletedAt, reason)
+    }));
+    const updated = await db.$queryRaw(Prisma.sql`
+      UPDATE "inventories" AS i SET
+        data = i.data || c.patch,
+        "isDeleted" = true, "deletedAt" = ${deletedAt}, "activeInventory" = false, "remainingQty" = 0,
+        "deletedBy" = NULLIF(c.patch->>'deletedBy', ''), "deletedByUsername" = NULLIF(c.patch->>'deletedByUsername', ''),
+        "deletedByName" = NULLIF(c.patch->>'deletedByName', ''), "deletedByRole" = NULLIF(c.patch->>'deletedByRole', ''),
+        "deleteReason" = c.patch->>'deleteReason', "preDeleteStatus" = c.patch->>'preDeleteStatus',
+        "preDeleteScanStatus" = c.patch->>'preDeleteScanStatus', "preDeleteSyncStatus" = c.patch->>'preDeleteSyncStatus',
+        status = 'DELETED', "scanStatus" = 'DELETED', "syncStatus" = 'deleted',
+        "lastModifiedBy" = NULLIF(c.patch->>'lastModifiedBy', ''),
+        "lastModifiedByUsername" = NULLIF(c.patch->>'lastModifiedByUsername', ''),
+        "lastModifiedByName" = NULLIF(c.patch->>'lastModifiedByName', ''),
+        "lastModifiedByRole" = c.patch->>'lastModifiedByRole', "lastModifiedAt" = ${deletedAt}, "updatedAt" = ${deletedAt}
+      FROM jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS c(id text, dealer text, patch jsonb)
+      WHERE i.id = c.id AND i."dealerCode" = c.dealer AND i."isDeleted" = false AND i."deletedAt" IS NULL
+      RETURNING i.id
+    `);
+    if (updated.length !== batch.length) throw Object.assign(new Error('Scan records changed while deleting. Refresh and retry; nothing was deleted.'), { status: 409 });
+    const afterRows = batch.map((row, index) => ({ ...row, ...changes[index].patch }));
+    await ScanAuditLog.createManyStrict(batch.map((row, index) => auditPayload('DELETE', row, afterRows[index], req, reason, remarks)));
+    deletedRows.push(...afterRows);
+  }
+  return deletedRows;
+}
+
+async function invalidatePartBinProjections(rows) {
+  // Part/bin locations are derived, not the master bin or scan history.
+  // Removing stale projections atomically lets the existing lazy rebuild
+  // recreate only the parts actually requested, instead of flooding the pool.
+  const db = getPrismaClient();
+  for (const { dealerCode, auditId, rows: scopedRows } of groupAffectedRows(rows).values()) {
+    const parts = [...new Set(scopedRows.map(affectedPart).filter(Boolean))];
+    for (const batch of splitBatches(parts)) {
+      await db.partBinLocation.deleteMany({ where: { dealerCode, auditId,
+        OR: [{ normalizedPartNumber: { in: batch } }, { partNumber: { in: batch } }] } });
+    }
+  }
 }
 
 async function saveAuditOrRollback(before, after, req, reason, remarks, action, update) {
@@ -322,12 +472,16 @@ async function updateScan(scan, update, req, options = {}) {
 }
 
 async function softDeleteScans(filter, req, options = {}) {
-  if (!inDatabaseTransaction()) return withDatabaseTransaction(() => softDeleteScans(filter, req, options));
+  if (!inDatabaseTransaction()) {
+    return withDatabaseTransaction(() => softDeleteScans(filter, req, options), { timeout: 90000, attempts: 2 });
+  }
   assertScanModificationAccess(req);
   const { reason, remarks } = requireReason(modificationBody(req, options));
   const scopedFilter = { ...(filter || {}) };
   if (req?.activeDealerId && req.activeDealerId !== 'ALL') scopedFilter.dealerCode = req.activeDealerId;
+  const selectStarted = Date.now();
   const rows = await Inventory.find({ ...scopedFilter, isDeleted: { $ne: true }, deletedAt: null }).lean();
+  const selectionMs = Date.now() - selectStarted;
   rows.forEach(row => assertScanModificationAccess(req, row));
   for (const row of rows) {
     if (Array.isArray(row.excelContributions) && row.excelContributions.length > 1) {
@@ -336,8 +490,20 @@ async function softDeleteScans(filter, req, options = {}) {
       throw error;
     }
   }
+  const bulk = rows.length >= 25;
+  if (bulk) {
+    await getPrismaClient().$queryRaw(Prisma.sql`SELECT set_config('lock_timeout', '3s', true)`);
+    await getPrismaClient().$queryRaw(Prisma.sql`SELECT set_config('statement_timeout', '20s', true)`);
+    const dealers = [...new Set(rows.map(row => clean(row.dealerCode).toUpperCase()).filter(Boolean))].sort();
+    for (const dealer of dealers) {
+      const [lock] = await getPrismaClient().$queryRaw(Prisma.sql`SELECT pg_try_advisory_xact_lock(hashtext(${'scan-delete:' + dealer})) AS locked`);
+      if (!lock?.locked) throw Object.assign(new Error('Another deletion is already running for this dealer. Refresh when it finishes.'), { status: 409 });
+    }
+  }
+  const dependencyStarted = Date.now();
+  const dependencyContext = bulk ? await buildDependencyBatchContext(rows) : null;
   for (const row of rows) {
-    const dependencies = await findInwardDependencies(row, rows);
+    const dependencies = await findInwardDependencies(row, rows, dependencyContext);
     if (dependencies.length) {
       const error = new Error(`Cannot delete inward scan ${scanIdentifier(row)} because dependent stock activity exists: ${dependencies.join(', ')}. Reverse the dependent activity first.`);
       error.status = 409;
@@ -348,6 +514,27 @@ async function softDeleteScans(filter, req, options = {}) {
   const auditIds = [];
   const actor = actorFromRequest(req);
   const deletedAt = new Date();
+
+  if (bulk) {
+    const dependencyMs = Date.now() - dependencyStarted;
+    const started = Date.now();
+    const deletedRows = await bulkArchiveScans(rows, req, actor, deletedAt, reason, remarks);
+    const writeMs = Date.now() - started;
+    const projectionStarted = Date.now();
+    await invalidatePartBinProjections(deletedRows);
+    const projectionMs = Date.now() - projectionStarted;
+    afterDatabaseCommit(() => {
+      invalidateScanCaches(deletedRows);
+      // Deleting an inward cannot create stock. If an outward is removed,
+      // recover any bin that has stock again, without blocking the response.
+      const outwardRows = deletedRows.filter(row => ['OUTWARD', 'FITTED', 'DAMAGE'].includes(stockMovementType(row)));
+      if (outwardRows.length) setImmediate(() => syncAffectedBinActivity(outwardRows).catch(error =>
+        console.warn('[SCAN DELETE] bin recovery failed', error.message)));
+      emitScanMutation(req, 'scan:deleted', { action: 'DELETE', count: deletedRows.length }, deletedRows);
+      console.info('[SCAN DELETE] committed', { count: deletedRows.length, selectionMs, dependencyMs, writeMs, projectionMs, totalMs: Date.now() - selectStarted });
+    });
+    return { deletedCount: deletedRows.length, rows: deletedRows };
+  }
 
   try {
     for (const row of rows) {
