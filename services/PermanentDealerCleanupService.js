@@ -369,8 +369,8 @@ async function runDealerCleanup(input) {
       if (JSON.stringify(stableCounts(nowCounts.perTable)) !== JSON.stringify(stableCounts(lockedContext.counts.perTable))) {
         throw new CleanupError('Dealer data changed while cleanup was locked. Cleanup rolled back.', 409, 'CLEANUP_SCOPE_CHANGED');
       }
-      const userReferencesCleared = await removeDealerFromUsers(dealerCode);
       await client.$queryRaw(Prisma.sql`SELECT set_config('app.dealer_cleanup_code', ${dealerCode}, true)`);
+      const userReferencesCleared = await removeDealerFromUsers(dealerCode);
       const deletedCounts = await deleteDealerDataRows(dealerCode);
       const remaining = await impactCounts(dealerCode);
       if (remaining.totalOperationalRecords !== 0 || remaining.linkedUsers !== 0) {

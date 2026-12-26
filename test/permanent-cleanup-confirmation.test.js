@@ -255,6 +255,17 @@ test('retirement tombstones block writes but allow scoped cleanup deletes', () =
   assert.match(migration, /Dealer % has been permanently deleted; delayed sync is blocked/);
 });
 
+test('cleanup transaction grants its dealer scope before removing user access', () => {
+  const source = fs.readFileSync('services/PermanentDealerCleanupService.js', 'utf8');
+  const grant = source.indexOf("set_config('app.dealer_cleanup_code'");
+  const removeAccess = source.indexOf('removeDealerFromUsers(dealerCode)', grant);
+  assert.ok(grant >= 0 && removeAccess > grant);
+
+  const migration = fs.readFileSync('prisma/migrations/20261226113000_allow_scoped_user_access_removal/migration.sql', 'utf8');
+  assert.match(migration, /TG_OP = 'UPDATE'[\s\S]*current_setting\('app\.dealer_cleanup_code', true\) = locked_code[\s\S]*NOT dealer_cleanup_json_access_has\(row_json, locked_code\)/);
+  assert.match(migration, /Dealer % is locked for permanent cleanup; user access is blocked/);
+});
+
 test('backend rejects unconfirmed deletion and rechecks current Super Admin access', async () => {
   const original = User.findOne;
   const input = { dealerId: 'dealer-primary-id', operation: 'DELETE_DEALER', actor: { id: 'user-id', role: 'super_admin' } };
