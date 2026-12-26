@@ -3,7 +3,6 @@ const Dealer = require('../models/Dealer');
 const User = require('../models/User');
 const UserDealerMapping = require('../models/UserDealerMapping');
 const registry = require('../models/registry');
-const auth = require('../routes/auth');
 const { Prisma, getPrismaClient, withDatabaseTransaction } = require('./prisma');
 
 // Explicitly ordered so transfer and scan references are removed before audit
@@ -182,24 +181,55 @@ async function previewDealer(dealerId) {
   };
 }
 
-function isAccessForCode(user, code) {
-  const values = auth.normalizeDealerAccess(user.dealerAccess);
-  return values.includes(code) || cleanCode(user.dealerCode) === code || cleanCode(user.activeDealerId) === code;
-}
-
-async function removeDealerFromUsers(code) {
-  const users = await User.find({}).lean();
-  let updated = 0;
-  for (const user of users) {
-    if (!isAccessForCode(user, code)) continue;
-    const nextAccess = auth.normalizeDealerAccess(user.dealerAccess).filter((item) => item !== code);
-    const set = { dealerAccess: nextAccess };
-    if (cleanCode(user.dealerCode) === code) set.dealerCode = '';
-    if (cleanCode(user.activeDealerId) === code) set.activeDealerId = '';
-    await User.updateOne({ _id: user._id }, { $set: set });
-    updated += 1;
-  }
-  return updated;
+async function removeDealerFromUsers(code, client = getPrismaClient()) {
+  const dealerCode = cleanCode(code);
+  if (!dealerCode) return 0;
+  const [result] = await client.$queryRaw(Prisma.sql`
+    WITH candidates AS (
+      SELECT u.id, u."dealerCode", u.data,
+        CASE jsonb_typeof(u.data->'dealerAccess')
+          WHEN 'array' THEN COALESCE((
+            SELECT jsonb_agg(access_item)
+            FROM jsonb_array_elements(u.data->'dealerAccess') AS access_values(access_item)
+            WHERE jsonb_typeof(access_item) <> 'string'
+              OR upper(btrim(access_item #>> '{}')) <> ${dealerCode}
+          ), '[]'::jsonb)
+          WHEN 'string' THEN to_jsonb(array_to_string(ARRAY(
+            SELECT access_code
+            FROM unnest(regexp_split_to_array(upper(u.data->>'dealerAccess'), '[,;[:space:]]+')) AS access_codes(access_code)
+            WHERE access_code <> ${dealerCode}
+          ), ','))
+          ELSE '[]'::jsonb
+        END AS remaining_access
+      FROM users u
+      WHERE upper(COALESCE(NULLIF(u."dealerCode", ''), NULLIF(u.data->>'dealerCode', ''), u.data->>'activeDealerId', '')) = ${dealerCode}
+        OR dealer_cleanup_json_access_has(to_jsonb(u), ${dealerCode})
+    ), updated AS (
+      UPDATE users u
+      SET "dealerCode" = CASE
+            WHEN upper(COALESCE(u."dealerCode", '')) = ${dealerCode} THEN NULL
+            ELSE u."dealerCode"
+          END,
+          data = jsonb_set(
+            jsonb_set(
+              jsonb_set(c.data, '{dealerAccess}', c.remaining_access, true),
+              '{dealerCode}', CASE
+                WHEN upper(COALESCE(c.data->>'dealerCode', '')) = ${dealerCode} THEN to_jsonb(''::text)
+                ELSE COALESCE(c.data->'dealerCode', to_jsonb(''::text))
+              END, true
+            ),
+            '{activeDealerId}', CASE
+              WHEN upper(COALESCE(c.data->>'activeDealerId', '')) = ${dealerCode} THEN to_jsonb(''::text)
+              ELSE COALESCE(c.data->'activeDealerId', to_jsonb(''::text))
+            END, true
+          )
+      FROM candidates c
+      WHERE u.id = c.id
+      RETURNING u.id
+    )
+    SELECT COUNT(*)::int AS count FROM updated
+  `);
+  return Number(result?.count || 0);
 }
 
 async function deleteDealerDataRows(code) {
@@ -431,6 +461,7 @@ module.exports = {
   DEALER_DATA_MODELS,
   COUNT_GROUPS,
   impactCounts,
+  removeDealerFromUsers,
   previewDealer,
   makePreviewToken,
   verifyPreviewToken,

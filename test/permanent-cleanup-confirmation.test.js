@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const User = require('../models/User');
 const {
   runDealerCleanup,
+  removeDealerFromUsers,
   deleteBinRowsForCleanup,
   recoverStaleCleanupLock,
   DEALER_DATA_MODELS,
@@ -264,6 +265,24 @@ test('cleanup transaction grants its dealer scope before removing user access', 
   const migration = fs.readFileSync('prisma/migrations/20261226113000_allow_scoped_user_access_removal/migration.sql', 'utf8');
   assert.match(migration, /TG_OP = 'UPDATE'[\s\S]*current_setting\('app\.dealer_cleanup_code', true\) = locked_code[\s\S]*NOT dealer_cleanup_json_access_has\(row_json, locked_code\)/);
   assert.match(migration, /Dealer % is locked for permanent cleanup; user access is blocked/);
+});
+
+test('dealer cleanup removes user access with one scoped SQL update', async () => {
+  let query;
+  const updated = await removeDealerFromUsers('1234', {
+    $queryRaw: async sql => {
+      query = sql;
+      return [{ count: 8 }];
+    }
+  });
+
+  assert.equal(updated, 8);
+  assert.match(query.sql, /WITH candidates AS/);
+  assert.match(query.sql, /UPDATE users u/);
+  assert.match(query.sql, /dealer_cleanup_json_access_has\(to_jsonb\(u\)/);
+  assert.match(query.sql, /jsonb_array_elements/);
+  assert.ok(query.values.filter(value => value === '1234').length >= 5);
+  assert.doesNotMatch(query.sql, /upsert/i);
 });
 
 test('backend rejects unconfirmed deletion and rechecks current Super Admin access', async () => {
