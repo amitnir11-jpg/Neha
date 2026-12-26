@@ -52,6 +52,15 @@ class _ServerQrScreenState extends State<ServerQrScreen> {
         if (mounted) setState(() => _message = 'This pairing QR has no usable server URL. Refresh it on the Daksh PC and scan again.');
         return;
       }
+      if (SettingsStore.isEnvironmentPinned &&
+          SettingsStore.normalizeServerUrl(url) !=
+              SettingsStore.normalizeServerUrl(SettingsStore.assignedServerUrl)) {
+        if (mounted) {
+          setState(() => _message =
+              'This app is locked to the ${SettingsStore.environmentLabel} server. Scan a matching ${SettingsStore.environmentLabel} pairing code.');
+        }
+        return;
+      }
       _handled = true;
       await _controller.stop();
       await SettingsStore().savePairingPayload(pairing);
@@ -61,6 +70,15 @@ class _ServerQrScreenState extends State<ServerQrScreen> {
     final url = SettingsStore.normalizeServerUrl(raw);
     if (url.isEmpty) {
       if (mounted) setState(() => _message = 'This is not a Daksh pairing code. Scan the pairing QR or server-address barcode shown on the Daksh PC.');
+      return;
+    }
+    if (SettingsStore.isEnvironmentPinned &&
+        SettingsStore.normalizeServerUrl(url) !=
+            SettingsStore.normalizeServerUrl(SettingsStore.assignedServerUrl)) {
+      if (mounted) {
+        setState(() => _message =
+            'This app is locked to the ${SettingsStore.environmentLabel} server.');
+      }
       return;
     }
     _handled = true;

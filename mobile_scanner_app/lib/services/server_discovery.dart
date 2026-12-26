@@ -27,6 +27,14 @@ class ServerDiscovery {
     SettingsStore settings, {
     Duration timeout = const Duration(seconds: 4),
   }) async {
+    if (SettingsStore.isEnvironmentPinned) {
+      final url = SettingsStore.normalizeServerUrl(SettingsStore.assignedServerUrl);
+      if (url.isEmpty || !await _isDakshServer(url, timeout)) return null;
+      return DiscoveredServer(
+        serverUrl: url,
+        displayStatus: '${SettingsStore.environmentLabel} server online',
+      );
+    }
     final saved = await settings.savedServerUrl;
     final remote = await settings.remoteServerUrl;
     final pairedLocal = await settings.pairedLocalServerUrl;

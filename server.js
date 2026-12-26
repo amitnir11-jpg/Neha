@@ -192,6 +192,22 @@ logger.installConsoleBridge();
 const MOBILE_DISCOVERY_PORT = Number(process.env.MOBILE_DISCOVERY_PORT || connectionConfig.discoveryPort || PORT);
 const MOBILE_DISCOVERY_REQUEST = 'DAKSH_DISCOVER_V1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+function apkDistributionEnvironment() {
+  const value = String(process.env.APP_ENV || process.env.RAILWAY_ENVIRONMENT_NAME || '').trim().toLowerCase();
+  if (value === 'testing' || value === 'test') return 'testing';
+  if (value === 'production' || value === 'prod') return 'production';
+  return '';
+}
+
+function apkDistributionFiles(environment) {
+  if (!['production', 'testing'].includes(environment)) return null;
+  const directory = path.join(PUBLIC_DIR, 'downloads', 'apk', environment);
+  return {
+    apkPath: path.join(directory, environment === 'testing' ? 'Daksh_Inventory_Testing.apk' : 'Daksh_Inventory_Production.apk'),
+    manifestPath: path.join(directory, 'manifest.json')
+  };
+}
 const PROTECTED_BROWSER_PAGES = new Set([
   '/access-control',
   '/access-control/',
@@ -531,25 +547,66 @@ app.use((req, res, next) => {
   next();
 });
 
+// APKs are available only through the environment-aware download route below.
+// This blocks older or guessed static paths from serving the other environment's APK.
+app.use('/downloads', (req, res, next) => {
+  if (path.extname(String(req.path || '')).toLowerCase() === '.apk') {
+    return res.status(404).send('APK downloads are available only from this server environment.');
+  }
+  return next();
+});
+
 app.use(express.static(PUBLIC_DIR, {
   etag: true,
   lastModified: true,
   setHeaders: setStaticAssetHeaders
 }));
 
-app.get(['/apk', '/download-apk', '/api/apk/download'], (req, res) => {
-  // The universal APK is intentionally ignored from Railway source uploads.
-  // Serve the current arm64 release here as well so the primary download link
-  // always resolves to the APK packaged with the deployment.
-  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-lite-scanner.apk');
-  res.download(apkPath, 'daksh-mobile-scanner.apk');
-});
+function sendEnvironmentApk(req, res) {
+  const environment = apkDistributionEnvironment();
+  const files = apkDistributionFiles(environment);
+  if (!files || !fs.existsSync(files.apkPath)) {
+    return res.status(503).json({
+      success: false,
+      code: environment ? 'APK_NOT_PUBLISHED' : 'APK_ENVIRONMENT_UNCONFIGURED',
+      message: environment
+        ? `The ${environment} APK is not available on this server yet.`
+        : 'APK downloads are not configured for this server environment.'
+    });
+  }
+  const fileName = environment === 'testing'
+    ? 'Daksh_Inventory_Testing.apk'
+    : 'Daksh_Inventory_Production.apk';
+  return res.download(files.apkPath, fileName);
+}
 
-app.get(['/lite-apk', '/download-lite-apk', '/api/apk/lite'], (req, res) => {
-  // ARM64 is used by current Android phones and is substantially smaller than
-  // the universal package because it excludes unused CPU libraries.
-  const apkPath = path.join(PUBLIC_DIR, 'downloads', 'daksh-lite-scanner.apk');
-  res.download(apkPath, 'daksh-lite-scanner.apk');
+app.get(['/apk', '/download-apk', '/api/apk/download', '/lite-apk', '/download-lite-apk', '/api/apk/lite'], sendEnvironmentApk);
+
+app.get('/api/apk/info', (req, res) => {
+  const environment = apkDistributionEnvironment();
+  const files = apkDistributionFiles(environment);
+  if (!files || !fs.existsSync(files.apkPath) || !fs.existsSync(files.manifestPath)) {
+    return res.status(503).json({
+      success: false,
+      code: environment ? 'APK_NOT_PUBLISHED' : 'APK_ENVIRONMENT_UNCONFIGURED',
+      message: environment
+        ? `The ${environment} APK is not available on this server yet.`
+        : 'APK downloads are not configured for this server environment.'
+    });
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(files.manifestPath, 'utf8'));
+    if (manifest.environment !== environment) {
+      return res.status(503).json({ success: false, code: 'APK_ENVIRONMENT_MISMATCH', message: 'APK metadata does not match this server environment.' });
+    }
+    return res.json({
+      success: true,
+      ...manifest,
+      downloadUrl: '/api/apk/download'
+    });
+  } catch (_error) {
+    return res.status(503).json({ success: false, code: 'APK_METADATA_INVALID', message: 'APK build information is unavailable for this server environment.' });
+  }
 });
 
 // The permanent local launcher creates this public root certificate locally.

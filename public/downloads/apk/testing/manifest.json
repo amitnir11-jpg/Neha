@@ -1,0 +1,10 @@
+﻿{
+    "environment":  "testing",
+    "applicationName":  "Daksh Testing",
+    "packageId":  "com.daksh.inventory.scanner.testing",
+    "version":  "1.2.45",
+    "buildNumber":  2051,
+    "buildDate":  "2026-12-26T11:32:02.7231964Z",
+    "abi":  "arm64-v8a",
+    "fileName":  "Daksh_Inventory_Testing.apk"
+}

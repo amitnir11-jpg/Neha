@@ -32,8 +32,33 @@ class DakshScannerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Daksh Scan',
+      title: SettingsStore.environmentAppName,
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => Column(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Container(
+              width: double.infinity,
+              height: 23,
+              alignment: Alignment.center,
+              color: SettingsStore.isTestingEnvironment
+                  ? const Color(0xFFEA7600)
+                  : const Color(0xFF1456A0),
+              child: Text(
+                '${SettingsStore.environmentLabel.toUpperCase()} SERVER',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            ),
+          ),
+          Expanded(child: child ?? const SizedBox.shrink()),
+        ],
+      ),
       theme: ThemeData(
         colorScheme: const ColorScheme.light(
           primary: Color(0xFF0F4C81),

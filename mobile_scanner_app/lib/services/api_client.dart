@@ -73,6 +73,7 @@ class ApiClient {
         addCandidate(normalizedSaved);
       }
       if (candidates.isEmpty &&
+          SettingsStore.isEnvironmentPinned &&
           SettingsStore.normalizeRemoteServerUrl(productionServerUrl)
               .isNotEmpty) {
         addCandidate(productionServerUrl);

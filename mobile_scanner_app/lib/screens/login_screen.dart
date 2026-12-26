@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/api_client.dart';
 import '../services/server_discovery.dart';
 import '../services/settings_store.dart';
+import '../widgets/status_chip.dart';
 import 'server_qr_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -411,38 +412,53 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
-                TextFormField(
-                  controller: _serverController,
-                  enabled: !_busy,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                      labelText: 'Daksh Server',
-                      prefixIcon: Icon(Icons.cloud),
-                      helperText:
-                          'WiFi: local server discovery. Mobile data: secure remote URL or QR pairing.'),
-                  validator: (_) => null,
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                        child: OutlinedButton.icon(
-                            onPressed: _busy ? null : _scanServerQr,
-                            icon: const Icon(Icons.qr_code_scanner),
-                            label: const Text('Scan Server QR'))),
-                    const SizedBox(width: 10),
-                    Expanded(
-                        child: OutlinedButton.icon(
-                            onPressed: _busy ? null : _autoDetectServer,
-                            icon: const Icon(Icons.wifi_tethering),
-                            label: const Text('Auto Detect'))),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                    onPressed: _busy ? null : _testServer,
-                    icon: const Icon(Icons.network_check),
-                    label: const Text('Test Server')),
+                if (SettingsStore.isEnvironmentPinned) ...[
+                  StatusChip(
+                    label: '${SettingsStore.environmentLabel} server',
+                    color: SettingsStore.isTestingEnvironment
+                        ? Colors.deepOrange
+                        : Colors.blue,
+                    icon: Icons.lock_outline,
+                  ),
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    SettingsStore.assignedServerUrl,
+                    style: const TextStyle(color: Color(0xDDF4F7FB)),
+                  ),
+                ] else ...[
+                  TextFormField(
+                    controller: _serverController,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                        labelText: 'Daksh Server',
+                        prefixIcon: Icon(Icons.cloud),
+                        helperText:
+                            'WiFi: local server discovery. Mobile data: secure remote URL or QR pairing.'),
+                    validator: (_) => null,
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                          child: OutlinedButton.icon(
+                              onPressed: _busy ? null : _scanServerQr,
+                              icon: const Icon(Icons.qr_code_scanner),
+                              label: const Text('Scan Server QR'))),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: OutlinedButton.icon(
+                              onPressed: _busy ? null : _autoDetectServer,
+                              icon: const Icon(Icons.wifi_tethering),
+                              label: const Text('Auto Detect'))),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                      onPressed: _busy ? null : _testServer,
+                      icon: const Icon(Icons.network_check),
+                      label: const Text('Test Server')),
+                ],
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _userController,
