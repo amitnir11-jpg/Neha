@@ -392,7 +392,9 @@ async function saveAuditOrRollback(before, after, req, reason, remarks, action, 
 async function updateScan(scan, update, req, options = {}) {
   if (!inDatabaseTransaction()) return withDatabaseTransaction(() => updateScan(scan, update, req, options));
   assertScanModificationAccess(req, scan, {
-    inwardQuantityAddition: options.inwardQuantityAddition === true
+    inwardQuantityAddition: options.inwardQuantityAddition === true,
+    mobileCorrection: options.mobileCorrection === true,
+    deviceId: options.deviceId
   });
   if (scan && (scan.isDeleted === true || clean(scan.status).toUpperCase() === 'DELETED')) {
     const error = new Error('Deleted scans must be restored before they can be modified.');

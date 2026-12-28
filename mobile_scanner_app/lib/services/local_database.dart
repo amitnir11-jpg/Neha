@@ -133,6 +133,16 @@ class LocalDatabase {
     return rows.map(ScanRecord.fromMap).toList();
   }
 
+  Future<List<ScanRecord>> pendingCorrections({int limit = 200}) async {
+    final db = await database;
+    final rows =
+        await db.query('scans', orderBy: 'createdAt DESC', limit: limit);
+    return rows
+        .map(ScanRecord.fromMap)
+        .where((record) => record.metadata['pendingCorrection'] is Map)
+        .toList();
+  }
+
   Future<int> countByStatus(String status) async {
     final db = await database;
     final result = Sqflite.firstIntValue(await db.rawQuery(

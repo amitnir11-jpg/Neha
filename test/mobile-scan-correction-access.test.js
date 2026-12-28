@@ -1,0 +1,49 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const test = require('node:test');
+const { assertScanModificationAccess } = require('../utils/scanModificationAccess');
+
+test('mobile scan correction is limited to the authorized dealer, audit, and originating device', () => {
+  const scan = {
+    _id: 'server-scan-1',
+    dealerCode: 'D1',
+    auditId: 'A1',
+    deviceId: 'device-1'
+  };
+  const req = {
+    user: { role: 'mobile_user', dealerAccess: ['D1'] },
+    activeDealerId: 'D1',
+    authorizedAuditId: 'A1',
+    body: { deviceId: 'device-1' }
+  };
+
+  assert.doesNotThrow(() => assertScanModificationAccess(req, scan, {
+    mobileCorrection: true,
+    deviceId: req.body.deviceId
+  }));
+  assert.throws(() => assertScanModificationAccess({
+    ...req,
+    body: { deviceId: 'other-device' }
+  }, scan, { mobileCorrection: true, deviceId: 'other-device' }), /cannot correct/);
+  assert.throws(() => assertScanModificationAccess({
+    ...req,
+    activeDealerId: 'D2'
+  }, scan, { mobileCorrection: true, deviceId: 'device-1' }), /another dealer/);
+  assert.throws(() => assertScanModificationAccess({
+    ...req,
+    authorizedAuditId: 'A2'
+  }, scan, { mobileCorrection: true, deviceId: 'device-1' }), /another audit/);
+});
+
+test('mobile correction route targets the existing scan through the audited modification service', () => {
+  const source = fs.readFileSync('routes/mobile.js', 'utf8');
+  const start = source.indexOf("router.patch('/scan/:scanId/correction'");
+  const end = source.indexOf("router.get('/status'", start);
+  assert.ok(start >= 0 && end > start, 'mobile correction endpoint should be registered');
+  const route = source.slice(start, end);
+  assert.match(route, /Inventory\.findOne\(/);
+  assert.match(route, /scanModification\.updateScan\(scan/);
+  assert.match(route, /mobileCorrection: mobileUser/);
+  assert.match(route, /BIN_CORRECTION_BREAKS_LEDGER/);
+  assert.doesNotMatch(route, /Inventory\.create\(|Inventory\.insertMany\(/);
+});

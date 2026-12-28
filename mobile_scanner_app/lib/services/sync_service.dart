@@ -177,6 +177,74 @@ class SyncService {
       return SyncResult(false, 'Offline', synced: 0, serverReached: false);
     }
 
+    var corrected = 0;
+    var correctionRetryPending = false;
+    var correctionFailureMessage = '';
+    var correctionServerReached = false;
+    for (final record in await database.pendingCorrections()) {
+      final pending = Map<String, dynamic>.from(
+          record.metadata['pendingCorrection'] as Map);
+      try {
+        final response = await ApiClient(settings).correctScan(
+          scanId: record.localId,
+          dealerCode: record.dealerCode,
+          deviceId: record.deviceId,
+          correctionId: (pending['correctionId'] ?? '').toString(),
+          reason: (pending['reason'] ?? '').toString(),
+          quantity: pending['quantity'] == null
+              ? null
+              : int.tryParse('${pending['quantity']}'),
+          binLocation: pending['binLocation']?.toString(),
+          expectedUpdatedAt: (pending['expectedUpdatedAt'] ?? '').toString(),
+        );
+        correctionServerReached = true;
+        final serverScan = response['scan'] is Map
+            ? ScanRecord.fromServerMap(
+                Map<String, dynamic>.from(response['scan'] as Map))
+            : record;
+        final metadata = Map<String, dynamic>.from(record.metadata)
+          ..remove('pendingCorrection');
+        metadata.addAll(serverScan.metadata);
+        metadata.remove('pendingCorrection');
+        await database.updateResolvedScan(record.copyWith(
+          status: 'Synced',
+          quantity: serverScan.quantity,
+          binLocation: serverScan.binLocation,
+          serverSyncId: serverScan.serverSyncId.isNotEmpty
+              ? serverScan.serverSyncId
+              : record.serverSyncId,
+          metadata: metadata,
+          errorMessage: '',
+        ));
+        corrected++;
+      } on ApiException catch (error) {
+        if (error.statusCode != null) correctionServerReached = true;
+        if (error.statusCode != null &&
+            error.statusCode! >= 400 &&
+            error.statusCode! < 500) {
+          final metadata = Map<String, dynamic>.from(record.metadata)
+            ..remove('pendingCorrection');
+          final previousQuantity = int.tryParse(
+                  '${pending['previousQuantity'] ?? record.quantity}') ??
+              record.quantity;
+          final previousBin =
+              (pending['previousBinLocation'] ?? record.binLocation).toString();
+          await database.updateResolvedScan(record.copyWith(
+            status: 'Failed',
+            quantity: previousQuantity,
+            binLocation: previousBin,
+            metadata: metadata,
+            errorMessage: error.message,
+          ));
+          correctionFailureMessage = error.message;
+        } else {
+          correctionRetryPending = true;
+        }
+      } catch (_) {
+        correctionRetryPending = true;
+      }
+    }
+
     final queued = await database.pendingScans(includeFailed: includeFailed);
     // Each batch retains its original dealer even after the login dealer changes.
     final batchDealer = queued.isEmpty ? '' : queued.first.dealerCode;
@@ -192,13 +260,22 @@ class SyncService {
           synced: 0, serverReached: false);
     }
     if (pending.isEmpty) {
+      if (correctionFailureMessage.isNotEmpty) {
+        return SyncResult(false, correctionFailureMessage,
+            synced: corrected, serverReached: true);
+      }
+      if (correctionRetryPending) {
+        return SyncResult(false, 'Correction sync is still pending',
+            synced: corrected, serverReached: correctionServerReached);
+      }
       try {
         await ApiClient(settings).health();
-        return SyncResult(true, 'No pending records',
-            synced: 0, serverReached: true);
+        return SyncResult(true,
+            corrected > 0 ? 'Corrections synchronized' : 'No pending records',
+            synced: corrected, serverReached: true);
       } catch (_) {
         return SyncResult(true, 'No pending records',
-            synced: 0, serverReached: false);
+            synced: corrected, serverReached: false);
       }
     }
 
@@ -364,7 +441,15 @@ class SyncService {
         }
       }
 
-      return SyncResult(true, (data['message'] ?? 'Sync completed').toString(),
+      final correctionOk =
+          correctionFailureMessage.isEmpty && !correctionRetryPending;
+      return SyncResult(
+          correctionOk,
+          correctionFailureMessage.isNotEmpty
+              ? correctionFailureMessage
+              : correctionRetryPending
+                  ? 'Correction sync is still pending'
+                  : (data['message'] ?? 'Sync completed').toString(),
           synced: synced,
           serverReached: true,
           hasClockSkew: hasClockSkew,

@@ -16,6 +16,12 @@ function assertScanModificationAccess(req, scan, options = {}) {
     if (!user || user.permissions?.canScanInward !== true) {
       deny('Your account is not permitted to perform INWARD scans.');
     }
+  } else if (options.mobileCorrection === true) {
+    const requestDeviceId = String(options.deviceId || req?.body?.deviceId || '').trim();
+    const scanDeviceId = String(scan?.deviceId || '').trim();
+    if (role !== 'mobile_user' || !requestDeviceId || requestDeviceId !== scanDeviceId) {
+      deny('This mobile device cannot correct the selected scan.');
+    }
   } else if (!canModifyScans(user)) {
     deny('Scan modification permission required.');
   }

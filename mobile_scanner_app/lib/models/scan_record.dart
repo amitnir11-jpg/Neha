@@ -242,7 +242,8 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
     'smartBinDecisionBy',
     'smartBinLocationType',
     'smartBinIsSecondaryLocation',
-    'smartBinAuditTrail'
+    'smartBinAuditTrail',
+    'updatedAt'
   ]) {
     if (map.containsKey(key) && map[key] != null) {
       metadata[key] = map[key];

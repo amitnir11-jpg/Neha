@@ -18338,7 +18338,13 @@ if (expectedBin && expectedDealer &&
     socket.on('inventory:update', (payload = {}) => {
       state.lastRealtimeAt = Date.now();
       markReportsStale('inventory update', { autoRefresh: false });
-      if ($('#scan')?.classList.contains('active')) prependScanHistory(payload.scan || payload);
+      if ($('#scan')?.classList.contains('active')) {
+        if (payload.action === 'MOBILE_SCAN_CORRECTION' || payload.reason === 'scan-details-update') {
+          loadScanHistory().catch(console.warn);
+        } else {
+          prependScanHistory(payload.scan || payload);
+        }
+      }
       if ($('#binTransfer')?.classList.contains('active') && $('#binLabelPrintTab')?.classList.contains('active')) loadPlainBinOptions().catch(console.warn);
       if ($('#binTransfer')?.classList.contains('active')) queueBinTransferStockRefresh();
     });

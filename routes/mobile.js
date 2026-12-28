@@ -29,7 +29,7 @@ const { applyCacheHeaders, getCachedResponse } = require('../utils/safeCache');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.40';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.47';
 const WEB_SCANNER_BUILD = '20261213-bin-transfer-retry-v1';
 const INVALID_PART_MESSAGE = 'Invalid part number - not found in master catalogue';
 const MOBILE_SCAN_SELECT = [
@@ -518,6 +518,156 @@ router.post('/scan', auth.requireAuth, processMobileScan);
 router.post('/sync-batch', auth.requireAuth, sync.pushHandler);
 router.post('/sync-bulk', auth.requireAuth, sync.pushHandler);
 router.post('/realtime-scan', auth.requireAuth, processMobileScan);
+
+// Corrections target the existing inventory row by its server scan identifier.
+// The correction id and expected version make automatic offline retries safe.
+async function refreshMobileCorrectionProjections(scan = {}, dealerCode = '') {
+  await require('../services/PartBinLocationService').rebuildPartBinLocations({
+    dealerCode,
+    auditId: clean(scan.auditId),
+    partNumber: clean(scan.normalizedPartNumber || scan.partNumber || scan.part)
+  }).catch(error => console.warn('[MOBILE CORRECTION] part-bin projection refresh failed', error.message));
+  await require('../services/CentralBinService').recoverStockBins(dealerCode)
+    .catch(error => console.warn('[MOBILE CORRECTION] bin ledger refresh failed', error.message));
+}
+
+router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
+  try {
+    const scanId = clean(req.params.scanId);
+    const correctionId = clean(req.body?.correctionId);
+    const reason = clean(req.body?.reason);
+    const dealerCode = clean(req.activeDealerId || req.body?.dealerCode).toUpperCase();
+    if (!scanId || !correctionId || !dealerCode || dealerCode === 'ALL') {
+      return res.status(400).json({ success: false, message: 'Scan, dealer and correction identifiers are required.' });
+    }
+    if (!reason) return res.status(400).json({ success: false, message: 'Enter a correction reason.' });
+    const scanModification = require('../services/ScanModificationService');
+    const scan = await Inventory.findOne({ dealerCode, $or: [
+      { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId }, { syncKey: scanId }, { clientScanId: scanId }
+    ] }).lean();
+    if (!scan) return res.status(404).json({ success: false, message: 'Scan record not found for this dealer.' });
+    const mobileUser = String(req.user?.role || '').toLowerCase() === 'mobile_user';
+    const deviceId = clean(req.body?.deviceId);
+    if (mobileUser) {
+      if (!deviceId || clean(scan.deviceId) !== deviceId) {
+        return res.status(403).json({ success: false, message: 'This mobile device cannot correct the selected scan.' });
+      }
+      const device = await Device.findOne({ deviceId, dealerCode, approved: true, removedAt: null }).lean();
+      const userId = clean(req.user?.id || req.user?._id);
+      if (!device || (device.userId && userId && clean(device.userId) !== userId)) {
+        return res.status(403).json({ success: false, message: 'This approved device is not assigned to the current user and dealer.' });
+      }
+    }
+    if (scan.lastCorrectionId === correctionId) {
+      await refreshMobileCorrectionProjections(scan, dealerCode);
+      return res.json({ success: true, scan, alreadyApplied: true });
+    }
+    if (scan.auditId) {
+      const activeAudit = await getActiveAudit({ dealerCode });
+      if (!activeAudit || String(activeAudit.auditId || activeAudit._id || '') !== String(scan.auditId)) {
+        return res.status(409).json({ success: false, code: 'AUDIT_LOCKED', message: 'This scan belongs to a finalized or inactive audit and cannot be corrected.' });
+      }
+    }
+    if (req.body.expectedUpdatedAt) {
+      const expectedUpdatedAt = new Date(req.body.expectedUpdatedAt);
+      const currentUpdatedAt = new Date(scan.updatedAt || scan.timestamp || 0);
+      if (Number.isNaN(expectedUpdatedAt.getTime())) {
+        return res.status(400).json({ success: false, message: 'Correction version is invalid. Refresh the scan and try again.' });
+      }
+      if (Number.isNaN(currentUpdatedAt.getTime()) || currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'This scan changed on the server. Refresh it before editing again.' });
+      }
+    }
+    const update = { lastCorrectionId: correctionId };
+    if (Object.prototype.hasOwnProperty.call(req.body, 'quantity')) {
+      const quantity = Number(req.body.quantity);
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return res.status(400).json({ success: false, message: 'Quantity must be a positive whole number.' });
+      const moq = Number(scan.moq || scan.minimumOrderQuantity || 0);
+      if (moq > 0 && quantity < moq) return res.status(422).json({ success: false, code: 'MOQ_NOT_MET', message: `Quantity must be at least MOQ ${moq}.` });
+      const oldQuantity = Number(scan.qty ?? scan.quantity ?? 0);
+      const delta = quantity - oldQuantity;
+      const movement = String(scan.scanType || scan.type || scan.movementType || '').toUpperCase();
+      const sign = ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(movement) ? 1 : ['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement) ? -1 : 0;
+      if (sign && delta * sign < 0) {
+        const ledger = await require('../services/QrAvailableStockService').getAvailableQrStock(dealerCode);
+        const part = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+        const binCode = clean(scan.binLocation || scan.bin).toUpperCase();
+        const available = ledger.parts.filter(row => clean(row.partNumber).toUpperCase() === part && clean(row.binLocation).toUpperCase() === binCode).reduce((sum, row) => sum + Number(row.qty || 0), 0);
+        if (available + delta * sign < -0.000001) return res.status(409).json({ success: false, code: 'INSUFFICIENT_AVAILABLE_STOCK', message: 'This correction would make available stock negative. Resolve later stock movements first.' });
+      }
+      update.qty = quantity;
+      update.quantity = quantity;
+      const unitMrp = Number(scan.currentCatalogueMRP || scan.mrp || scan.valuationMRP || 0);
+      const unitDlc = Number(scan.currentCatalogueDLC || scan.dlc || 0);
+      if (Number.isFinite(unitMrp) && unitMrp > 0) {
+        update.finalInventoryValue = Math.round(quantity * unitMrp * 100) / 100;
+        update.finalMRP = update.finalInventoryValue;
+        update.actualMrpValue = update.finalInventoryValue;
+      }
+      if (Number.isFinite(unitDlc) && unitDlc > 0) {
+        update.finalDlcValue = Math.round(quantity * unitDlc * 100) / 100;
+        update.actualStockValue = update.finalDlcValue;
+        update.physicalValueOnDlc = update.finalDlcValue;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, 'binLocation')) {
+      const movement = String(scan.scanType || scan.type || scan.movementType || '').toUpperCase();
+      const binLocation = clean(req.body.binLocation).toUpperCase();
+      if (!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(binLocation)) return res.status(400).json({ success: false, message: 'Enter a valid bin location.' });
+      if (binLocation !== clean(scan.binLocation || scan.bin).toUpperCase()) {
+        const isPositiveMovement = ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(movement);
+        const isNegativeMovement = ['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement);
+        if (isPositiveMovement || isNegativeMovement) {
+          const ledger = await require('../services/QrAvailableStockService').getAvailableQrStock(dealerCode);
+          const part = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+          const currentBin = clean(scan.returnedToBin || scan.stockDeductedFromBin || scan.sourceBin || scan.binLocation || scan.bin).toUpperCase();
+          const availableAt = (binCode) => ledger.parts
+            .filter(row => clean(row.partNumber).toUpperCase() === part && clean(row.binLocation).toUpperCase() === binCode)
+            .reduce((sum, row) => sum + Number(row.qty || 0), 0);
+          const quantity = Math.abs(Number(scan.qty ?? scan.quantity ?? 0));
+          const affectedAvailable = isPositiveMovement ? availableAt(currentBin) - quantity : availableAt(binLocation) - quantity;
+          if (affectedAvailable < -0.000001) {
+            return res.status(409).json({ success: false, code: 'BIN_CORRECTION_BREAKS_LEDGER', message: 'This scan has dependent stock movements in its current bin. Reverse those movements before changing the bin.' });
+          }
+        }
+        const Bin = require('../models/Bin');
+        let bin = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+        if (!bin) {
+          if (req.user?.permissions?.canCreateBin === false || req.user?.permissions?.canManageBins === false) {
+            return res.status(403).json({ success: false, message: 'Your account cannot activate a new bin.' });
+          }
+          await require('../services/CentralBinService').create(dealerCode, binLocation, { creationSource: 'SCAN_CORRECTION' });
+          bin = await Bin.findOne({ dealerCode, binCode: binLocation }).lean();
+        } else if (bin.active === false || bin.isArchived) {
+          if (req.user?.permissions?.canCreateBin === false || req.user?.permissions?.canManageBins === false) {
+            return res.status(403).json({ success: false, message: 'Your account cannot reactivate this bin.' });
+          }
+          await require('../services/CentralBinService').update(String(bin._id), dealerCode, { active: true });
+        }
+        update.bin = binLocation;
+        update.binLocation = binLocation;
+        if (['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement)) {
+          update.stockDeductedFromBin = binLocation;
+          update.sourceBin = binLocation;
+        } else if (movement === 'FITTED_RETURN') {
+          update.returnedToBin = binLocation;
+        }
+      }
+    }
+    if (!Object.prototype.hasOwnProperty.call(update, 'quantity') && !Object.prototype.hasOwnProperty.call(update, 'binLocation')) {
+      return res.status(400).json({ success: false, message: 'No correction was provided.' });
+    }
+    const updated = await scanModification.updateScan(scan, { $set: update }, req, {
+      action: 'MOBILE_SCAN_CORRECTION', reason, remarks: clean(req.body.remarks),
+      mobileCorrection: mobileUser,
+      deviceId
+    });
+    await refreshMobileCorrectionProjections(updated, dealerCode);
+    return res.json({ success: true, scan: updated, message: 'Scan correction saved.' });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, code: error.code || '', message: error.message || 'Could not update scan record.' });
+  }
+});
 
 router.get('/status', auth.optionalAuth, async (req, res) => {
   try {

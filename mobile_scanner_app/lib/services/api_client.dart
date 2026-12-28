@@ -12,7 +12,7 @@ import '../models/scan_record.dart';
 import '../models/session.dart';
 import 'settings_store.dart';
 
-const mobileAppVersionName = 'Daksh Scan Lite v1.2.44';
+const mobileAppVersionName = 'Daksh Scan Lite v1.2.47';
 
 class ApiException implements Exception {
   ApiException(this.message,
@@ -618,6 +618,36 @@ class ApiClient {
         ...scopedSession,
         'activeDealerId': dealerCode,
         'scans': scans.map((scan) => scan.toApiPayload()).toList(),
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> correctScan({
+    required String scanId,
+    required String dealerCode,
+    required String deviceId,
+    required String correctionId,
+    required String reason,
+    int? quantity,
+    String? binLocation,
+    String expectedUpdatedAt = '',
+  }) async {
+    final session = await settings.session;
+    final serverUrl = await settings.serverUrl;
+    return _request(
+      '/api/mobile/scan/${Uri.encodeComponent(scanId)}/correction',
+      method: 'PATCH',
+      body: {
+        ...session,
+        'dealerCode': dealerCode,
+        'deviceId': deviceId,
+        'correctionId': correctionId,
+        'reason': reason,
+        if (quantity != null) 'quantity': quantity,
+        if (binLocation != null) 'binLocation': binLocation,
+        if (expectedUpdatedAt.isNotEmpty)
+          'expectedUpdatedAt': expectedUpdatedAt,
+        'serverUrl': serverUrl,
       },
     );
   }
