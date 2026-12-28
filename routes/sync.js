@@ -41,6 +41,7 @@ const {
 } = require('../utils/inventoryMovementState');
 const { Prisma, getPrismaClient, isDatabaseReady, withDatabaseTransaction } = require('../services/prisma');
 const { invalidateCache } = require('../utils/safeCache');
+const { runScanTask } = require('../utils/scanConcurrency');
 const scanModification = require('../services/ScanModificationService');
 const { defaultQuantityFromMoq } = require('../utils/partMoq');
 
@@ -1814,6 +1815,12 @@ function applyMasterDefaultScanQuantity(scan = {}, validation = {}) {
 }
 
 async function saveNormalizedScan(scan, req, options = {}) {
+  return runScanTask(() => saveNormalizedScanCore(scan, req, options), {
+    priority: options.priority === 'batch' ? 'batch' : 'interactive'
+  });
+}
+
+async function saveNormalizedScanCore(scan, req, options = {}) {
   // The server and authenticated session own transaction identity and time.
   // Preserve client time separately for offline diagnostics.
   scan.serverReceivedAt = new Date();
@@ -2817,7 +2824,7 @@ async function pushHandler(req, res) {
         const normalized = normalizeScan(item);
         const ack = ackMetaFromScan(normalized, index + 1);
         try {
-          return { index, normalized, ack, result: await saveNormalizedScan(normalized, req) };
+          return { index, normalized, ack, result: await saveNormalizedScan(normalized, req, { priority: 'batch' }) };
         } catch (error) {
           return { index, normalized, ack, error };
         }

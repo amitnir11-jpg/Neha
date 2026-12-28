@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const Inventory = require('../models/Inventory');
 const MasterPart = require('../models/MasterPart');
 const Bin = require('../models/Bin');
@@ -11,14 +12,20 @@ const inventory = require('./inventory');
 const scanModification = require('../services/ScanModificationService');
 const { normalizePartNumber } = require('../utils/normalize');
 const permanentCleanup = require('../services/PermanentDealerCleanupService');
-const { getPrismaClient, withDatabaseTransaction } = require('../services/prisma');
+const { getPrismaClient } = require('../services/prisma');
 const masterRoutes = require('./master');
 
 const router = express.Router();
 
 function sendCleanupError(res, error) {
-  const status = Number(error.status) || 500;
-  res.status(status).json({ success: false, code: error.code || 'CLEANUP_FAILED', message: error.message || 'Dealer cleanup failed.' });
+  const pgCode = String(error.meta?.code || '');
+  const lockWait = pgCode === '55P03' || /lock timeout/i.test(String(error.message || ''));
+  const timedOut = pgCode === '57014' || error.code === 'P2028' || /statement timeout/i.test(String(error.message || ''));
+  const status = Number(error.status) || (lockWait ? 423 : timedOut ? 503 : 500);
+  const message = lockWait ? 'Another database transaction is locking these records. Wait for it to finish and preview this dealer again.'
+    : timedOut ? 'Cleanup exceeded its database time limit and stopped. Verify the latest cleanup status before retrying.'
+    : error.message || 'Dealer cleanup failed.';
+  res.status(status).json({ success: false, code: lockWait ? 'CLEANUP_LOCK_TIMEOUT' : timedOut ? 'CLEANUP_TIMEOUT' : error.code || 'CLEANUP_FAILED', message });
 }
 
 router.get('/permanent-cleanup/dealers', auth.requireAuth, auth.requireSuperAdmin, async (_req, res) => {
@@ -27,17 +34,10 @@ router.get('/permanent-cleanup/dealers', auth.requireAuth, auth.requireSuperAdmi
       orderBy: { dealerCode: 'asc' },
       select: { id: true, data: true, dealerCode: true, cleanupStatus: true }
     });
-    const recoveredLocks = new Set();
-    await Promise.all(dealers.filter(dealer => dealer.cleanupStatus === 'DELETING').map(async (dealer) => {
-      const recovered = await withDatabaseTransaction(client => permanentCleanup.recoverStaleCleanupLock(
-        client, dealer.id, dealer.dealerCode
-      ), { timeout: 15000, attempts: 1 });
-      if (recovered) recoveredLocks.add(String(dealer.id));
-    }));
     res.json({ success: true, dealers: dealers.map((dealer) => ({
       id: String(dealer.id), dealerCode: dealer.dealerCode || '',
       dealerName: dealer.data?.dealerName || dealer.data?.name || dealer.dealerCode || '',
-      cleanupStatus: recoveredLocks.has(String(dealer.id)) ? null : dealer.cleanupStatus || null
+      cleanupStatus: dealer.cleanupStatus || null
     })) });
   } catch (error) { sendCleanupError(res, error); }
 });
@@ -48,19 +48,62 @@ router.post('/permanent-cleanup/preview', auth.requireAuth, auth.requireSuperAdm
   } catch (error) { sendCleanupError(res, error); }
 });
 
+// Progress is read-only and scoped to the same confirmed job. The durable
+// audit is used if the request lands on a different process or after restart.
+const cleanupProgress = new Map();
+const cleanupIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function recordCleanupProgress(jobId, patch) {
+  cleanupProgress.set(jobId, { ...cleanupProgress.get(jobId), ...patch, jobId, updatedAt: Date.now() });
+  for (const [id, entry] of cleanupProgress) {
+    if (Date.now() - entry.updatedAt > 15 * 60 * 1000) cleanupProgress.delete(id);
+  }
+}
+
+router.get('/permanent-cleanup/status/:jobId', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
+  try {
+    const jobId = String(req.params.jobId || '');
+    if (!cleanupIdPattern.test(jobId)) return res.status(400).json({ success: false, message: 'Invalid cleanup job ID.' });
+    const cached = cleanupProgress.get(jobId);
+    if (cached && Date.now() - cached.updatedAt < 15 * 60 * 1000) return res.json({ success: true, ...cached });
+    const audit = await getPrismaClient().permanentDealerCleanupAudit.findUnique({
+      where: { jobId },
+      select: { jobId: true, status: true, operation: true, recordCounts: true, errorMessage: true }
+    });
+    if (!audit) return res.status(404).json({ success: false, message: 'Cleanup job not recorded yet.' });
+    return res.json({ success: true, jobId, status: audit.status,
+      ...(audit.status === 'SUCCEEDED' ? { result: { jobId, dealerDeleted: audit.operation === 'DELETE_DEALER', deletedCounts: audit.recordCounts?.deletedCounts || {} } } : {}),
+      ...(audit.status === 'FAILED' ? { message: audit.errorMessage || 'Cleanup failed.' } : {})
+    });
+  } catch (error) { sendCleanupError(res, error); }
+});
+
 router.post('/permanent-cleanup/execute', auth.requireAuth, auth.requireSuperAdmin, async (req, res) => {
+  const jobId = String(req.body?.requestId || crypto.randomUUID());
+  if (!cleanupIdPattern.test(jobId)) return res.status(400).json({ success: false, message: 'Invalid cleanup request ID.' });
+  if (cleanupProgress.has(jobId)) return res.status(409).json({ success: false, message: 'Cleanup request already submitted. Check its status.', code: 'CLEANUP_ALREADY_SUBMITTED' });
+  recordCleanupProgress(jobId, { status: 'RUNNING', stage: 'CHECKING_SCOPE' });
   try {
     const result = await permanentCleanup.runDealerCleanup({
       ...req.body,
+      requestId: jobId,
       actor: req.user,
-      requestIp: req.ip
+      requestIp: req.ip,
+      onProgress: progress => recordCleanupProgress(jobId, progress)
     });
-    masterRoutes.invalidateMasterCaches?.();
-    req.io?.emit('dealers:update');
-    req.io?.emit('scan:deleted');
-    req.io?.emit('stats:update');
+    recordCleanupProgress(jobId, { status: 'SUCCEEDED', stage: 'COMMITTED', result });
+    // The transaction is committed. A failed notification must never turn the
+    // successful deletion into an apparent failure or cause a retry.
+    try {
+      masterRoutes.invalidateMasterCaches?.();
+      req.io?.emit('dealers:update');
+      req.io?.emit('scan:deleted');
+      req.io?.emit('stats:update');
+    } catch (notificationError) { console.warn('[dealer-cleanup] refresh notification failed', notificationError.message); }
     res.json({ success: true, ...result });
-  } catch (error) { sendCleanupError(res, error); }
+  } catch (error) {
+    recordCleanupProgress(jobId, { status: 'FAILED', stage: 'FAILED', message: String(error.message || 'Cleanup failed.').slice(0, 2000) });
+    sendCleanupError(res, error);
+  }
 });
 
 function dealerCode(value) {
@@ -258,6 +301,13 @@ router.post('/delete-all-dealer', auth.requireAuth, auth.requireAdmin, async (re
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
     const type = String(req.body.deleteType || '').toLowerCase();
+    if (type === 'full-dealer-data') {
+      return res.status(409).json({
+        success: false,
+        code: 'PERMANENT_CLEANUP_REQUIRED',
+        message: 'Full dealer deletion requires the Super Admin Permanent Cleanup preview and confirmation.'
+      });
+    }
     const result = { scansDeleted: 0, duplicateLogsDeleted: 0, masterDeleted: 0, binsDeleted: 0, transferDeleted: 0, dealersDeleted: 0, verificationDeleted: 0 };
     if (['single-part', 'multiple-parts', 'selected-parts', 'all-scan-data', 'unknown-not-master'].includes(type)) {
       result.scansDeleted = (await scanModification.softDeleteScans(scanFilter(req.body), req, {
@@ -269,17 +319,6 @@ router.post('/delete-all-dealer', auth.requireAuth, auth.requireAdmin, async (re
       result.binsDeleted = (await Bin.deleteMany(binFilter(req.body))).deletedCount || 0;
     } else if (type === 'master-parts') {
       result.masterDeleted = (await MasterPart.deleteMany(masterFilter(req.body))).deletedCount || 0;
-    } else if (type === 'full-dealer-data') {
-      result.scansDeleted = (await scanModification.softDeleteScans(undeletedScans({ dealerCode: code }), req, {
-        reason: req.body?.reason,
-        remarks: req.body?.remarks
-      })).deletedCount || 0;
-      result.duplicateLogsDeleted = (await DuplicateScanLog.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.masterDeleted = (await MasterPart.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.binsDeleted = (await Bin.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.transferDeleted = (await BinTransferHistory.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.verificationDeleted = (await VerificationLog.deleteMany({ dealerCode: code })).deletedCount || 0;
-      result.dealerDeactivated = Boolean(await Dealer.findOneAndUpdate({ dealerCode: code }, { active: false }, { new: true }));
     }
     req.io.emit('scan:deleted');
     req.io.emit('stats:update');
@@ -294,6 +333,19 @@ router.post('/check-location-count', auth.requireAuth, auth.requireAdmin, async 
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
     const scope = locationScope(req.body.dataType);
+    if (String(req.body.dataType || '').toLowerCase() === 'full-dealer-data') {
+      const impact = await permanentCleanup.impactCounts(code);
+      const dealerCount = await Dealer.countDocuments({ dealerCode: code });
+      const counts = {
+        scanCount: Number(impact.perTable.Inventory || 0) + Number(impact.perTable.Scan || 0),
+        masterCount: Number(impact.perTable.MasterPart || 0) + Number(impact.perTable.MasterCatalogue || 0),
+        binCount: Number(impact.perTable.Bin || 0) + Number(impact.perTable.PartBinLocation || 0),
+        transferCount: Number(impact.perTable.BinTransferHistory || 0),
+        dealerCount,
+        totalCount: Number(impact.totalOperationalRecords || 0) + dealerCount
+      };
+      return res.json({ success: true, ...counts, count: counts.totalCount });
+    }
     const counts = {
       scanCount: scope.scans ? await Inventory.countDocuments(undeletedScans({ dealerCode: code })) : 0,
       masterCount: scope.master ? await MasterPart.countDocuments({ dealerCode: code }) : 0,
@@ -312,6 +364,13 @@ router.post('/delete-location-data', auth.requireAuth, auth.requireAdmin, async 
   try {
     const code = dealerCode(req.body.dealerCode);
     if (!code) return res.status(400).json({ success: false, message: 'Dealer Code required' });
+    if (String(req.body.dataType || '').toLowerCase() === 'full-dealer-data') {
+      return res.status(409).json({
+        success: false,
+        code: 'PERMANENT_CLEANUP_REQUIRED',
+        message: 'Full dealer deletion requires the Super Admin Permanent Cleanup preview and confirmation.'
+      });
+    }
     const scope = locationScope(req.body.dataType);
     const result = {
       scansDeleted: scope.scans ? (await scanModification.softDeleteScans(undeletedScans({ dealerCode: code }), req, {

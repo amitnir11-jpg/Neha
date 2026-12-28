@@ -6,7 +6,7 @@ const { assertScanModificationAccess } = require('../utils/scanModificationAcces
 const { activeInventoryValue, remainingQtyValue, upiCodeValue } = require('../utils/inventoryMovementState');
 const { stockMovementType, stockMovementBin, activeStockTransaction } = require('../utils/stockQuantity');
 const { invalidateCache } = require('../utils/safeCache');
-const { inDatabaseTransaction, withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
+const { getPrismaClient, inDatabaseTransaction, withDatabaseTransaction, afterDatabaseCommit } = require('./prisma');
 
 function clean(value) {
   return String(value === undefined || value === null ? '' : value).trim();
@@ -132,10 +132,14 @@ function invalidatedScope(row = {}) {
 }
 
 function invalidateScanCaches(rows = []) {
-  const scopes = rows.length ? rows : [{}];
-  scopes.forEach((row) => invalidateCache({
+  const uniqueScopes = new Map();
+  (rows.length ? rows : [{}]).forEach((row) => {
+    const scope = invalidatedScope(row);
+    uniqueScopes.set(`${scope.dealerCode}|${scope.auditId}`, scope);
+  });
+  uniqueScopes.forEach((scope) => invalidateCache({
     tags: ['scan', 'scans', 'inventory', 'dashboard', 'report', 'reports', 'reconciliation', 'mobile', 'stock'],
-    scope: invalidatedScope(row)
+    scope
   }));
 }
 
@@ -144,7 +148,7 @@ async function refreshPartBinProjections(rows = []) {
   // intentionally refreshed from the committed inventory ledger after a
   // delete or restore; Bin Master locations and scan-history rows are never
   // removed by this repair.
-  const { rebuildPartBinLocations } = require('./PartBinLocationService');
+  const { rebuildPartBinLocations, rebuildPartBinLocationsForAudit } = require('./PartBinLocationService');
   const scopes = new Map();
   rows.forEach((row) => {
     const dealerCode = clean(row.dealerCode).toUpperCase();
@@ -152,6 +156,12 @@ async function refreshPartBinProjections(rows = []) {
     const partNumber = clean(row.normalizedPartNumber || row.partNumber || row.part).toUpperCase();
     if (dealerCode && auditId && partNumber) scopes.set(`${dealerCode}|${auditId}|${partNumber}`, { dealerCode, auditId, partNumber });
   });
+  if (scopes.size > 100) {
+    const audits = new Map();
+    scopes.forEach(({ dealerCode, auditId }) => audits.set(`${dealerCode}|${auditId}`, { dealerCode, auditId }));
+    await Promise.all(Array.from(audits.values(), (scope) => rebuildPartBinLocationsForAudit(scope).catch(() => undefined)));
+    return;
+  }
   await Promise.all(Array.from(scopes.values(), (scope) => rebuildPartBinLocations(scope).catch(() => undefined)));
 }
 
@@ -180,7 +190,9 @@ function emitScanMutation(req, event, payload, rows = []) {
   req.io.emit('stats:update');
   req.io.emit('reports:update', payload);
   req.io.emit('inventory:update', payload);
-  rows.forEach((row) => req.io.emit('scan:modified', { ...payload, dealerCode: row.dealerCode || '', auditId: row.auditId || '' }));
+  if (rows.length <= 100) {
+    rows.forEach((row) => req.io.emit('scan:modified', { ...payload, dealerCode: row.dealerCode || '', auditId: row.auditId || '' }));
+  }
 }
 
 async function findInwardDependencies(scan, rowsBeingDeleted = []) {
@@ -222,6 +234,110 @@ async function findInwardDependencies(scan, rowsBeingDeleted = []) {
     ...laterMovements.map((row) => `${stockMovementType(row)} scan ${scanIdentifier(row)}`),
     ...relatedTransfers.map((transfer) => `bin transfer ${clean(transfer.transferId || transfer._id || transfer.id)}`)
   ];
+}
+
+async function findBulkInwardDependencies(rows = []) {
+  const targets = rows.filter((scan) => {
+    const type = stockMovementType(scan);
+    const partNumber = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase().replace(/\s+/g, '');
+    return ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(type)
+      && clean(scan.dealerCode) && clean(scan.auditId) && partNumber && stockMovementBin(scan);
+  });
+  const dependencies = new Map();
+  if (!targets.length) return dependencies;
+
+  const pairGroups = new Map();
+  targets.forEach((scan) => {
+    const dealerCode = clean(scan.dealerCode).toUpperCase();
+    const auditId = clean(scan.auditId);
+    const key = `${dealerCode}|${auditId}`;
+    if (!pairGroups.has(key)) pairGroups.set(key, { dealerCode, auditId, parts: new Set(), upis: new Set() });
+    const group = pairGroups.get(key);
+    group.parts.add(clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase().replace(/\s+/g, ''));
+    const upi = upiCodeValue(scan);
+    if (upi) group.upis.add(upi);
+  });
+  const pairClauses = Array.from(pairGroups.values(), (group) => {
+    const identities = [];
+    if (group.parts.size) {
+      const parts = Array.from(group.parts);
+      identities.push({ normalizedPartNumber: { $in: parts } }, { partNumber: { $in: parts } }, { part: { $in: parts } });
+    }
+    if (group.upis.size) {
+      const upis = Array.from(group.upis);
+      identities.push({ upiCode: { $in: upis } }, { upiNo: { $in: upis } }, { upiId: { $in: upis } }, { globalUpiKey: { $in: upis } });
+    }
+    return { dealerCode: group.dealerCode, auditId: group.auditId, $or: identities };
+  });
+  const pairKeys = new Set(pairGroups.keys());
+  const [candidateRows, transferRows] = await Promise.all([
+    Inventory.find({ isDeleted: { $ne: true }, deletedAt: null, $or: pairClauses })
+      .select('id _id dealerCode auditId partNumber normalizedPartNumber part upiCode upiNo upiId globalUpiKey bin binLocation currentBin sourceBin stockDeductedFromBin scanType type movementType qty quantity timestamp createdAt status scanStatus syncStatus isDeleted deletedAt isDuplicate isReversed reversedAt activeInventory remainingQty')
+      .lean(),
+    BinTransferHistory.find({ $or: Array.from(pairGroups.values(), ({ dealerCode, auditId }) => ({ dealerCode, auditId })) })
+      .select('dealerCode auditId transferId sourceScanIds movedScanIds fromBin toBin transferredAt timestamp createdAt data')
+      .lean()
+  ]);
+  const candidatesByPart = new Map();
+  const candidatesByUpi = new Map();
+  candidateRows.forEach((row) => {
+    const pair = `${clean(row.dealerCode).toUpperCase()}|${clean(row.auditId)}`;
+    if (!pairKeys.has(pair)) return;
+    const part = clean(row.normalizedPartNumber || row.partNumber || row.part).toUpperCase().replace(/\s+/g, '');
+    if (part) {
+      const key = `${pair}|${part}`;
+      if (!candidatesByPart.has(key)) candidatesByPart.set(key, []);
+      candidatesByPart.get(key).push(row);
+    }
+    const upi = upiCodeValue(row);
+    if (upi) {
+      const key = `${pair}|${upi}`;
+      if (!candidatesByUpi.has(key)) candidatesByUpi.set(key, []);
+      candidatesByUpi.get(key).push(row);
+    }
+  });
+  const transfersByPair = new Map();
+  transferRows.forEach((transfer) => {
+    const key = `${clean(transfer.dealerCode).toUpperCase()}|${clean(transfer.auditId)}`;
+    if (!transfersByPair.has(key)) transfersByPair.set(key, []);
+    transfersByPair.get(key).push(transfer);
+  });
+
+  const deletingIds = new Set(rows.map((row) => clean(row._id || row.id)));
+  for (const scan of targets) {
+    const pair = `${clean(scan.dealerCode).toUpperCase()}|${clean(scan.auditId)}`;
+    const partNumber = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase().replace(/\s+/g, '');
+    const upi = upiCodeValue(scan);
+    const candidates = new Set([
+      ...(candidatesByPart.get(`${pair}|${partNumber}`) || []),
+      ...(upi ? candidatesByUpi.get(`${pair}|${upi}`) || [] : [])
+    ]);
+    const scanTime = new Date(scan.timestamp || scan.createdAt || 0).getTime();
+    const bin = stockMovementBin(scan);
+    const laterMovement = Array.from(candidates).find((row) => {
+      const id = clean(row._id || row.id);
+      if (deletingIds.has(id) || !activeStockTransaction(row)) return false;
+      const type = stockMovementType(row);
+      const time = new Date(row.timestamp || row.createdAt || 0).getTime();
+      const sameUpi = upi && upiCodeValue(row) === upi;
+      return ['OUTWARD', 'FITTED', 'DAMAGE'].includes(type) && (sameUpi || stockMovementBin(row) === bin) && time >= scanTime;
+    });
+    const scanId = scanIdentifier(scan);
+    const relatedTransfer = (transfersByPair.get(pair) || []).find((transfer) => {
+      const details = transfer.data && typeof transfer.data === 'object' ? transfer.data : {};
+      const time = new Date(transfer.transferredAt || details.transferredAt || transfer.timestamp || transfer.createdAt || 0).getTime();
+      const linked = [transfer.sourceScanIds, transfer.movedScanIds, details.sourceScanIds, details.movedScanIds]
+        .some((ids) => Array.isArray(ids) && ids.map(clean).includes(scanId));
+      const fromBin = transfer.fromBin || details.fromBin;
+      const toBin = transfer.toBin || details.toBin;
+      return time >= scanTime && (linked || clean(fromBin).toUpperCase() === bin || clean(toBin).toUpperCase() === bin);
+    });
+    const messages = [];
+    if (laterMovement) messages.push(`${stockMovementType(laterMovement)} scan ${scanIdentifier(laterMovement)}`);
+    if (relatedTransfer) messages.push(`bin transfer ${clean(relatedTransfer.transferId || relatedTransfer._id || relatedTransfer.id)}`);
+    if (messages.length) dependencies.set(clean(scan._id || scan.id), messages);
+  }
+  return dependencies;
 }
 
 async function saveAuditOrRollback(before, after, req, reason, remarks, action, update) {
@@ -322,7 +438,11 @@ async function updateScan(scan, update, req, options = {}) {
 }
 
 async function softDeleteScans(filter, req, options = {}) {
-  if (!inDatabaseTransaction()) return withDatabaseTransaction(() => softDeleteScans(filter, req, options));
+  if (!inDatabaseTransaction()) {
+    return withDatabaseTransaction(() => softDeleteScans(filter, req, options), {
+      timeout: options.timeout || 300000
+    });
+  }
   assertScanModificationAccess(req);
   const { reason, remarks } = requireReason(modificationBody(req, options));
   const scopedFilter = { ...(filter || {}) };
@@ -336,63 +456,70 @@ async function softDeleteScans(filter, req, options = {}) {
       throw error;
     }
   }
+  const dependencyMap = rows.length > 100
+    ? await findBulkInwardDependencies(rows)
+    : new Map(await Promise.all(rows.map(async (row) => [
+      clean(row._id || row.id),
+      await findInwardDependencies(row, rows)
+    ])));
   for (const row of rows) {
-    const dependencies = await findInwardDependencies(row, rows);
+    const dependencies = dependencyMap.get(clean(row._id || row.id)) || [];
     if (dependencies.length) {
       const error = new Error(`Cannot delete inward scan ${scanIdentifier(row)} because dependent stock activity exists: ${dependencies.join(', ')}. Reverse the dependent activity first.`);
       error.status = 409;
       throw error;
     }
   }
-  const changed = [];
-  const auditIds = [];
   const actor = actorFromRequest(req);
   const deletedAt = new Date();
-
+  let deletedRows = rows.map((row) => {
+    const modifiedBy = actor.userId || actor.username || actor.name;
+    return {
+      ...row,
+      isDeleted: true,
+      deletedAt,
+      deletedBy: modifiedBy,
+      deletedByUsername: actor.username,
+      deletedByName: actor.name,
+      deletedByRole: actor.role,
+      deleteReason: reason,
+      preDeleteStatus: clean(row.status || row.scanStatus || 'ACCEPTED'),
+      preDeleteScanStatus: clean(row.scanStatus || row.status || 'ACCEPTED'),
+      preDeleteSyncStatus: clean(row.syncStatus || 'synced'),
+      status: 'DELETED',
+      scanStatus: 'DELETED',
+      syncStatus: 'deleted',
+      activeInventory: false,
+      remainingQty: 0,
+      ...actorFields(actor, deletedAt)
+    };
+  });
+  const auditRows = rows.map((before, index) => auditPayload('DELETE', before, deletedRows[index], req, reason, remarks));
   try {
-    for (const row of rows) {
-      const update = {
-        isDeleted: true,
-        deletedAt,
-        deletedBy: actor.userId || actor.username || actor.name,
-        deletedByUsername: actor.username,
-        deletedByName: actor.name,
-        deletedByRole: actor.role,
-        deleteReason: reason,
-        preDeleteStatus: clean(row.status || row.scanStatus || 'ACCEPTED'),
-        preDeleteScanStatus: clean(row.scanStatus || row.status || 'ACCEPTED'),
-        preDeleteSyncStatus: clean(row.syncStatus || 'synced'),
-        status: 'DELETED',
-        scanStatus: 'DELETED',
-        syncStatus: 'deleted',
-        activeInventory: false,
-        remainingQty: 0,
-        lastModifiedBy: actor.userId || actor.username || actor.name,
-        lastModifiedByUsername: actor.username,
-        lastModifiedByName: actor.name,
-        lastModifiedByRole: actor.role,
-        lastModifiedAt: deletedAt,
-        updatedAt: deletedAt
-      };
-      const after = await Inventory.findOneAndUpdate({ _id: row._id || row.id, dealerCode: row.dealerCode }, { $set: update }, { new: true }).lean();
-      if (!after) throw new Error(`Scan ${scanIdentifier(row)} could not be deleted`);
-      changed.push({ before: row, after });
-      const audit = await ScanAuditLog.create(auditPayload('DELETE', row, after, req, reason, remarks));
-      auditIds.push(audit._id || audit.id);
+    if (typeof getPrismaClient().$executeRaw === 'function') {
+      await Inventory.bulkSaveById(deletedRows, { batchSize: 100, timeout: 120000 });
+      await ScanAuditLog.bulkSaveById(auditRows, { batchSize: 100, timeout: 120000 });
+    } else {
+      const savedRows = [];
+      for (let index = 0; index < rows.length; index += 1) {
+        const after = await Inventory.findOneAndUpdate(
+          { _id: rows[index]._id || rows[index].id, dealerCode: rows[index].dealerCode },
+          { $set: deletedRows[index] },
+          { new: true }
+        ).lean();
+        if (!after) throw new Error(`Scan ${scanIdentifier(rows[index])} could not be deleted`);
+        await ScanAuditLog.create(auditPayload('DELETE', rows[index], after, req, reason, remarks));
+        savedRows.push(after);
+      }
+      deletedRows = savedRows;
     }
   } catch (error) {
-    for (const item of changed) {
-      await Inventory.findOneAndUpdate({ _id: item.before._id || item.before.id, dealerCode: item.before.dealerCode }, { $set: item.before }, { new: true }).catch(() => null);
-    }
-    if (auditIds.length) await ScanAuditLog.deleteMany({ _id: { $in: auditIds } }).catch(() => null);
     if (error.status) throw error;
-    const wrapped = new Error('Scan deletion was rolled back because the audit log could not be created.');
+    const wrapped = new Error('Scan change was rolled back because the audit log could not be created.');
     wrapped.status = 500;
     wrapped.cause = error;
     throw wrapped;
   }
-
-  const deletedRows = changed.map((item) => item.after);
   afterDatabaseCommit(() => {
     invalidateScanCaches(deletedRows);
     return Promise.all([refreshPartBinProjections(deletedRows), syncAffectedBinActivity(deletedRows)]);
@@ -479,6 +606,7 @@ module.exports = {
   assertAdmin,
   requireReason,
   scanIdFilter,
+  findBulkInwardDependencies,
   updateScan,
   softDeleteScans,
   restoreScan

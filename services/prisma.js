@@ -20,6 +20,10 @@ const slowQueryThresholdMs = Number.isFinite(configuredSlowQueryMs) && configure
 const prismaLogLevels = process.env.PRISMA_LOG_QUERIES === 'true'
   ? ['query', 'warn']
   : ['warn'];
+const configuredTransactionTimeoutMs = Number(process.env.PRISMA_TRANSACTION_TIMEOUT_MS || 120000);
+const defaultTransactionTimeoutMs = Number.isFinite(configuredTransactionTimeoutMs)
+  ? Math.max(30000, configuredTransactionTimeoutMs)
+  : 120000;
 const basePrisma = new PrismaClient({
   log: prismaLogLevels
 });
@@ -126,7 +130,7 @@ async function withDatabaseTransaction(work, options = {}) {
     try {
       const result = await prisma.$transaction(
         (client) => transactionContext.run({ client, afterCommit }, () => work(client)),
-        { isolationLevel: options.isolationLevel || Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: options.timeout || 30000 }
+        { isolationLevel: options.isolationLevel || Prisma.TransactionIsolationLevel.Serializable, maxWait: 30000, timeout: options.timeout || defaultTransactionTimeoutMs }
       );
       for (const callback of afterCommit) {
         try { await callback(); } catch (error) { console.error('Post-commit callback failed:', error); }

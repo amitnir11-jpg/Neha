@@ -6,13 +6,27 @@ const html = fs.readFileSync('public/Daksh.html', 'utf8');
 const ui = fs.readFileSync('public/ui.js', 'utf8');
 const css = fs.readFileSync('public/style.css', 'utf8');
 
-test('User name and user ID have distinct fixed columns and logout remains in Actions', () => {
+test('User name, ID and email remain separate and Actions contains active-session logout', () => {
   assert.match(html, /<col class="user-col-name"><col class="user-col-id">/);
   assert.match(ui, /<td class="user-name-cell user-sticky-name">/);
   assert.match(ui, /<td class="user-id-cell user-sticky-id">/);
-  assert.match(ui, /<td class="user-actions-cell user-sticky-actions">\s*<div class="user-actions-content">\s*<button class="btn danger forceLogoutUserBtn/);
+  assert.match(html, /<th>Registered Email<\/th><th>Role<\/th><th>Dealer Access<\/th><th>Approval<\/th>/);
+  assert.match(ui, /<button class="user-force-logout-icon"[^>]*\$\{canEndSession && session\.status === 'Active' \? '' : 'disabled'\}/);
+  assert.match(ui, /data-user-action="dealer-access">Manage Dealer Access/);
   assert.match(css, /\.user-management-table \{[^}]*table-layout:fixed/s);
-  assert.match(css, /\.user-management-table \.user-sticky-id \{ left:185px; \}/);
+  assert.match(html, /<th>Login Time \/ Last Activity<\/th>/);
+  const userTable = html.match(/<table class="user-management-table">([\s\S]*?)<\/table>/)?.[1] || '';
+  assert.equal((userTable.match(/<th(?:\s[^>]*)?>/g) || []).length, 11);
+  assert.doesNotMatch(userTable, /<th>Device<\/th>/);
+});
+
+test('Summary cards, aligned filters and refresh behavior match the approved workspace', () => {
+  assert.equal((html.match(/class="user-summary-card/g) || []).length, 4);
+  assert.match(html, /id="userSummarySessions"/);
+  assert.match(html, /id="clearUserFiltersBtn"/);
+  assert.match(ui, /userSearchTimer = setTimeout\(\(\) => \{ userListPage = 1; renderUsers\(\); \}, 250\)/);
+  assert.match(ui, /if \(userLoadPromise\)/);
+  assert.match(ui, /loadUsers\(\{ force: true \}\)/);
 });
 
 test('User action menus are moved out of table overflow and positioned beside their row', () => {

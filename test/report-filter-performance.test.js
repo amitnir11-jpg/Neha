@@ -5,14 +5,14 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const test = require('node:test');
 
-function modelHarness(values) {
+function modelHarness(values, queryCalls = []) {
   const filename = path.resolve('models/prismaModel.js');
   const localRequire = createRequire(filename);
   const records = values.map((partNumber, index) => ({ id: String(index), data: { partNumber } }));
   const context = { module: { exports: {} }, process, console, Buffer, RegExp,
     require: name => name === '../services/prisma' ? {
       Prisma: require('@prisma/client').Prisma,
-      getPrismaClient: () => ({ $queryRaw: async () => records })
+      getPrismaClient: () => ({ $queryRaw: async query => { queryCalls.push(query); return records; } })
     } : localRequire(name)
   };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), context);
@@ -45,4 +45,26 @@ test('optimized membership preserves collation, numeric strings, null and regex 
       assert.deepEqual(Array.from(rows, row => row.partNumber), expected);
     }
   }
+});
+
+test('supported field selection projects requested JSON fields in PostgreSQL', async () => {
+  const queryCalls = [];
+  const Model = modelHarness(['PART001'], queryCalls);
+  await Model.find({ partNumber: 'PART001' }).select('_id partNumber customField').lean();
+
+  assert.equal(queryCalls.length, 1);
+  assert.match(queryCalls[0].sql, /jsonb_build_object/);
+  assert.match(queryCalls[0].sql, /"data"->/);
+  assert.doesNotMatch(queryCalls[0].sql, /SELECT \* FROM/);
+});
+
+test('large JSON projections split jsonb_build_object calls at PostgreSQL function limit', async () => {
+  const queryCalls = [];
+  const Model = modelHarness(['PART001'], queryCalls);
+  const fields = Array.from({ length: 120 }, (_, index) => `customField${index}`).join(' ');
+  await Model.find({ partNumber: 'PART001' }).select(`partNumber ${fields}`).lean();
+
+  assert.equal(queryCalls.length, 1);
+  assert.equal((queryCalls[0].sql.match(/jsonb_build_object\(/g) || []).length, 3);
+  assert.match(queryCalls[0].sql, /\) \|\| jsonb_build_object\(/);
 });

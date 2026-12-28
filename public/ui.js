@@ -246,8 +246,6 @@
     reconDashboardStats: null,
     reconLastUpdatedAt: null,
     reconDashboardDrilldown: '',
-    validatorInvalidRows: [],
-    validatorMapIndex: null,
     catalogueFailureDownloadId: '',
     catalogueUploadSessionId: '',
     catalogueUploadInFlight: false,
@@ -526,9 +524,7 @@
     reports: 'Reports',
     binTransfer: 'Bin Transfer',
     reconciliation: 'Reconciliation',
-    quotations: 'Quotation Management',
     master: 'Master Data',
-    validator: 'Validator',
     qr: 'QR / Barcode',
     devices: 'Device Control',
     syncCenter: 'Sync Report',
@@ -3645,8 +3641,6 @@
     initScanHistorySorting(scanHistoryTable);
     enhanceDataTable($('#localPartHistoryTable'), 'daksh_table_local_part_history');
     enhanceDataTable($('#reconciliationReportTable'), 'daksh_table_reconciliation_report');
-    enhanceDataTable($('#validatorMissingRows')?.closest('table'), 'daksh_table_invalid_scans');
-    enhanceDataTable($('#validatorDetailRows')?.closest('table'), 'daksh_table_invalid_scan_details');
     enhanceDataTable($('#scanModificationHistoryRows')?.closest('table'), 'daksh_table_scan_modification_history');
   }
 
@@ -4842,12 +4836,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let scanDashboardRefreshTimer = null;
   function scheduleDashboardRefreshAfterScan() {
+    // Keep the current figures on screen while scans continue. The existing
+    // five-minute freshness checks and the manual Refresh button perform the
+    // next aggregate; a scan must not trigger a forced dashboard calculation.
     if (scanDashboardRefreshTimer) clearTimeout(scanDashboardRefreshTimer);
-    scanDashboardRefreshTimer = setTimeout(() => {
-      scanDashboardRefreshTimer = null;
-      if (!$('#dashboard')?.classList.contains('active')) return;
-      loadDashboard({ force: true }).catch((error) => console.warn('[DASHBOARD] scan refresh failed', error.message));
-    }, 800);
+    scanDashboardRefreshTimer = null;
+    if (state.dashboardLoaded) updateDashboardRefreshMeta('A scan was saved; figures refresh within five minutes.');
   }
 
   async function handleNewScan(scan = {}, options = {}) {
@@ -5761,7 +5755,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function bindSuggestions() {
     const bindFields = () => {
-      $$('input[name="part"], input[name="partNumber"], #binTransferPartSearch, #validatorMapPartNumber, #binLabelPartSearch, #excelEditPart').forEach((input) => {
+      $$('input[name="part"], input[name="partNumber"], #binTransferPartSearch, #binLabelPartSearch, #excelEditPart').forEach((input) => {
         if (input.closest('#localPartForm, #localPartHistoryFilters')) return;
         const form = input.form || input.closest('form');
         const dealer = () => cleanDealerCode(input.id === 'excelEditPart' ? input.closest('dialog')?.dataset.dealerCode : form?.elements.dealerCode?.value || currentDealerCode() || activeDealerId());
@@ -10630,7 +10624,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         <td>${escapeHtml(auditUserDisplay(dealer) || '-')}</td><td><span class="dealer-status-badge ${statusInfo[1]}">${statusInfo[0]}</span></td>
         <td>${escapeHtml(created)}</td><td class="dealer-row-actions">
           <button class="dealer-icon-btn edit dealer-row-edit" type="button" data-code="${escapeHtml(code)}" aria-label="Edit dealer ${escapeHtml(code)}">✎</button>
-          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="${status === 'COMPLETED' ? `Open permanent cleanup for dealer ${escapeHtml(code)}` : `Deactivate dealer ${escapeHtml(code)}`}" title="${status === 'COMPLETED' ? 'Open permanent cleanup' : 'Deactivate dealer'}">🗑</button>
+          <button class="dealer-icon-btn delete dealer-row-delete" type="button" data-code="${escapeHtml(code)}" data-name="${escapeHtml(dealer.dealerName || code)}" aria-label="${status === 'COMPLETED' || normalizeUiRole(state.user?.role) === 'super_admin' ? `Open permanent cleanup for dealer ${escapeHtml(code)}` : `Deactivate dealer ${escapeHtml(code)}`}" title="${status === 'COMPLETED' || normalizeUiRole(state.user?.role) === 'super_admin' ? 'Open permanent cleanup' : 'Deactivate dealer'}">🗑</button>
           <select class="dealer-audit-action" data-code="${escapeHtml(code)}" data-audit-id="${escapeHtml(dealer.currentAuditId || '')}" aria-label="Audit actions for ${escapeHtml(code)}">
             <option value="">Audit Actions</option><option value="start">Start New Audit</option>
             ${['ACTIVE', 'IN_PROGRESS'].includes(status) && dealer.currentAuditId ? '<option value="complete">Complete Current Audit</option><option value="lock">Lock Current Audit</option>' : ''}
@@ -10701,19 +10695,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const label = dealerName ? `${dealerName} (${code})` : code;
     const dealer = dealerByCode(code);
     const auditStatus = normalizeAuditWorkflowStatus(dealer?.auditStatus || dealer?.status || 'NONE');
-    if (auditStatus === 'COMPLETED') {
+    if (normalizeUiRole(state.user?.role) === 'super_admin') {
       const adminDeleteTab = $('.master-tab[data-master-tab="adminDeleteMasterTab"]');
       if (!adminDeleteTab || adminDeleteTab.classList.contains('hidden')) throw new Error('Admin Delete Manager is unavailable for this account.');
       adminDeleteTab.click();
-      await switchAdminDeleteTab('permanent');
-      const dealers = await api('/api/admin-delete/permanent-cleanup/dealers');
-      const target = (dealers.dealers || []).find(item => cleanDealerCode(item.dealerCode) === code);
-      if (!target) throw new Error(`Dealer ${code} is no longer available. Refresh the dealer list and try again.`);
-      const select = $('#permanentCleanupDealer');
-      select.value = String(target.id);
-      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await selectPermanentCleanupDealerByCode(code);
       await executePermanentCleanup('DELETE_DEALER');
       return;
+    }
+    if (auditStatus === 'COMPLETED') {
+      throw new Error('Only a Super Admin can permanently delete a completed dealer and its data.');
     }
     if (!window.confirm(`Deactivate ${label}? Historical audits and inventory will be retained.`)) return;
     const data = await api(`/api/master/dealers/${encodeURIComponent(code)}`, { method: 'DELETE', body: {} });
@@ -11742,7 +11733,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
           }))
         }
       });
-      selectedParts.forEach((part) => state.binTransferPartDrafts.delete(binTransferPartDraftKey(part.partNumber, part.currentBin)));
+      selectedParts.forEach((part) => {
+        state.binTransferPartDrafts.delete(binTransferPartDraftKey(part.partNumber, part.currentBin));
+        const row = $$('#binTransferPartsRows tr[data-part]').find((item) =>
+          binTransferPartDraftKey(item.dataset.part, item.dataset.currentBin) === binTransferPartDraftKey(part.partNumber, part.currentBin)
+        );
+        const checkbox = row?.querySelector('.bin-transfer-check');
+        if (checkbox) checkbox.checked = false;
+      });
       captureBinTransferPartDrafts();
       await refreshAfterBinTransfer();
       state.binTransferExplicitDestinationBin = '';
@@ -11762,7 +11760,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (criteria.fromBins.length === 1) await loadBinTransferDestinationBins(criteria.dealerCode, criteria.fromBins[0], criteria.toBin).catch(() => null);
     await Promise.all([
       loadBinTransferHistory().catch(() => null),
-      loadBinTransferParts(activeBinTransferForm()).catch(() => null),
       loadScanHistory().catch(() => null)
     ]);
     queueDashboardRefresh(300);
@@ -12435,142 +12432,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     loadScannerLogs().catch(() => null);
   }
 
-  async function loadMasterScanValidator() {
-    const panel = $('#validatorStats');
-    if (!panel) return;
-    const params = new URLSearchParams(queryFromForm($('#validatorFilters')));
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    if (dealerCode) params.set('dealerCode', dealerCode);
-    const query = params.toString();
-    const data = await api(`/api/master/scan-validator${query ? `?${query}` : ''}`);
-    state.validatorInvalidRows = data.invalidRows || data.missingRows || [];
-    const stats = [
-      ['Total Master Parts', data.totalMasterParts],
-      ['Total Scanned Parts', data.scannedPartsCount || data.totalScannedRecords],
-      ['Matched With Master', data.scannedPartsMatchedWithMaster],
-      ['Invalid Scans', data.scannedPartsNotFoundInMaster],
-      ['Duplicate Scans', data.duplicateScanIdCount],
-      ['Failed Sync', data.failedSyncRecords]
-    ];
-    panel.innerHTML = stats.map(([label, value]) => `<div class="metric mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value || 0)}</strong></div>`).join('');
-    const rows = $('#validatorMissingRows');
-    if (rows) {
-      rows.innerHTML = state.validatorInvalidRows.map((row, index) => `
-        <tr class="app-table-row">
-          <td><button class="link-button validator-detail-btn" type="button" data-index="${index}">${escapeHtml(row.invalidPart || row.rawScannedValue || '-')}</button></td>
-          <td><span class="validator-status-badge duplicate">${escapeHtml(row.scanCount || 0)}</span></td>
-          <td>${escapeHtml(row.dealerCode || '-')}</td>
-          <td title="${escapeHtml(row.deviceId || '')}">${deviceLink(row.deviceId)}</td>
-          <td title="${escapeHtml(row.user || '')}">${escapeHtml(row.user || '-')}</td>
-          <td>${escapeHtml(row.lastScanTime ? dateTime(row.lastScanTime) : '-')}</td>
-          <td title="${escapeHtml(row.reason || 'Invalid part number - not found in master catalogue')}">${escapeHtml(row.reason || 'Invalid part number - not found in master catalogue')}</td>
-          <td><span class="validator-status-badge ${row.status === 'mapped' || row.status === 'corrected' ? 'matched' : row.scanCount > 1 ? 'duplicate' : 'invalid'}">${escapeHtml(row.status === 'mapped' || row.status === 'corrected' ? row.status : row.scanCount > 1 ? 'Duplicate' : 'Invalid')}</span></td>
-          <td>
-            <select class="app-action-dropdown validator-action-dropdown" data-index="${index}" aria-label="Validation action">
-              <option value="">Action</option>
-              <option value="map">Correct / Map</option>
-              <option value="corrected">Mark Corrected</option>
-              <option value="ignore">Ignore</option>
-              <option value="delete">Delete</option>
-            </select>
-          </td>
-        </tr>
-      `).join('') || '<tr><td colspan="9" class="muted">No invalid unmatched scans found.</td></tr>';
-      enhanceDataTable(rows.closest('table'), 'daksh_table_invalid_scans');
-      bindValidatorRowActions();
-    }
-  }
-
-  async function runValidatorAction(endpoint, message) {
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    const data = await api(endpoint, { method: 'POST', body: { dealerCode } });
-    toast(data.message || message);
-    await loadMasterScanValidator();
-  }
-
-  function validatorRowIds(index) {
-    const row = state.validatorInvalidRows[Number(index)] || {};
-    return (row.detailIds || (row.details || []).map((detail) => detail.id)).filter(Boolean);
-  }
-
-  function showValidatorDetails(index) {
-    const row = state.validatorInvalidRows[Number(index)] || {};
-    $('#validatorDetailTitle').textContent = `Invalid Scan Details - ${row.invalidPart || row.rawScannedValue || ''}`;
-    $('#validatorDetailRows').innerHTML = (row.details || []).map((detail) => `
-      <tr>
-        <td>${escapeHtml(detail.time ? dateTime(detail.time) : '-')}</td>
-        <td title="${escapeHtml(detail.rawScannedValue || '')}">${escapeHtml(detail.rawScannedValue || '-')}</td>
-        <td title="${escapeHtml(detail.deviceId || '')}">${deviceLink(detail.deviceId)}</td>
-        <td title="${escapeHtml(detail.user || '')}">${escapeHtml(detail.user || '-')}</td>
-        <td>${escapeHtml(detail.scanType || '-')}</td>
-        <td>${escapeHtml(detail.binLocation || '-')}</td>
-      </tr>
-    `).join('') || '<tr><td colspan="6" class="muted">No scan detail available.</td></tr>';
-    enhanceDataTable($('#validatorDetailRows')?.closest('table'), 'daksh_table_invalid_scan_details');
-    $('#validatorDetailModal')?.classList.remove('hidden');
-  }
-
-  function closeValidatorMapModal() {
-    state.validatorMapIndex = null;
-    $('#validatorMapForm')?.reset();
-    $('#validatorMapModal')?.classList.add('hidden');
-  }
-
-  function openValidatorMapModal(index) {
-    state.validatorMapIndex = Number(index);
-    const row = state.validatorInvalidRows[state.validatorMapIndex] || {};
-    const input = $('#validatorMapPartNumber');
-    if (input) {
-      input.value = row.invalidPart || '';
-      setTimeout(() => input.focus(), 0);
-    }
-    $('#validatorMapModal')?.classList.remove('hidden');
-  }
-
-  async function submitValidatorMap(event) {
-    event.preventDefault();
-    const index = state.validatorMapIndex;
-    const ids = validatorRowIds(index);
-    const partNumber = String($('#validatorMapPartNumber')?.value || '').trim();
-    if (!ids.length) throw new Error('No invalid scan details selected');
-    if (!partNumber) throw new Error('Existing master part number is required');
-    const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-    const data = await api('/api/master/scan-validator/map', { method: 'POST', body: { ids, partNumber, dealerCode } });
-    toast(data.message || 'Invalid scans mapped with existing part');
-    closeValidatorMapModal();
-    await loadMasterScanValidator();
-  }
-
-  async function validatorCorrectionAction(action, index) {
-    const ids = validatorRowIds(index);
-    if (!ids.length) throw new Error('No invalid scan details selected');
-    let endpoint = '';
-    let body = { ids, dealerCode: cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '') };
-    if (action === 'ignore') endpoint = '/api/master/scan-validator/ignore';
-    if (action === 'corrected') endpoint = '/api/master/scan-validator/mark-corrected';
-    if (action === 'delete') {
-      if (!window.confirm('Delete these invalid scan records?')) return;
-      endpoint = '/api/master/scan-validator/delete-invalid';
-    }
-    if (action === 'map') {
-      openValidatorMapModal(index);
-      return;
-    }
-    const data = await api(endpoint, { method: 'POST', body });
-    toast(data.message || 'Validator action complete');
-    await loadMasterScanValidator();
-  }
-
-  function bindValidatorRowActions() {
-    $$('.validator-detail-btn').forEach((button) => button.addEventListener('click', () => showValidatorDetails(button.dataset.index)));
-    $$('.validator-action-dropdown').forEach((select) => select.addEventListener('change', () => {
-      const action = select.value;
-      select.value = '';
-      if (!action) return;
-      validatorCorrectionAction(action, select.dataset.index).catch((error) => toast(error.message, 'error'));
-    }));
-  }
-
   function confirmPermanentDelete() {
     return window.confirm('Are you sure? This will permanently delete selected dealer data.');
   }
@@ -12796,21 +12657,28 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function selectedScanIdsForDelete() {
     if (!state.scanHistorySelectAllMatching) return selectedScanIds();
 
-    // The header checkbox represents every result under the active history
-    // filters.  Load their stable IDs before deleting so pagination cannot
-    // leave later pages behind.
+    // Fetch only stable IDs. The regular history endpoint also runs dashboard
+    // totals, inventory summaries and master lookups, none of which deletion
+    // needs. Finish the read before deleting so offset pagination cannot skip
+    // rows as pages shrink.
     const params = scanHistoryQueryParams();
     params.set('page', '1');
-    params.set('limit', '500');
+    params.set('limit', '1000');
+    params.set('idsOnly', 'true');
     const firstPage = await api(`/api/scans/history?${params.toString()}`);
     const pages = Math.max(1, Number(firstPage.pagination?.totalPages || 1));
-    const responses = [firstPage];
-    for (let page = 2; page <= pages; page += 1) {
-      params.set('page', String(page));
-      responses.push(await api(`/api/scans/history?${params.toString()}`));
+    const ids = [...(firstPage.ids || [])];
+    const pageNumbers = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => index + 2);
+    for (let start = 0; start < pageNumbers.length; start += 3) {
+      const batch = pageNumbers.slice(start, start + 3);
+      const responses = await Promise.all(batch.map((page) => {
+        const pageParams = new URLSearchParams(params);
+        pageParams.set('page', String(page));
+        return api(`/api/scans/history?${pageParams.toString()}`);
+      }));
+      responses.forEach((response) => ids.push(...(response.ids || [])));
     }
-    return Array.from(new Set(responses.flatMap((response) => (response.records || [])
-      .map((scan) => cleanId(scanHistoryRecordId(scan))).filter(Boolean))));
+    return Array.from(new Set(ids.map(cleanId).filter(Boolean)));
   }
 
   function cleanupCriteriaFromForm() {
@@ -12958,30 +12826,45 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   async function deleteSelectedScans() {
-    const ids = await selectedScanIdsForDelete();
-    if (!ids.length) {
-      toast('Select scans first', 'error');
-      return;
-    }
-    const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
-    if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
-    const deleteDetails = lastDeleteDetails();
-    const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
+    const button = $('#scanHistoryDeleteSelectedBtn');
+    const previousLabel = button?.textContent || '';
+    const wasDisabled = Boolean(button?.disabled);
+    let totalSelected = 0;
+    let deletedCount = 0;
     try {
-      // Keep each database query and request body bounded for large histories.
-      const batchSize = 500;
-      for (let start = 0; start < ids.length; start += batchSize) {
-        await api('/api/admin/scans/delete-selected', {
-          method: 'POST', body: { ids: ids.slice(start, start + batchSize), ...deleteDetails }
-        });
+      if (button) {
+        button.disabled = true;
+        button.textContent = state.scanHistorySelectAllMatching ? 'Loading scan IDs…' : 'Preparing…';
       }
+      const ids = await selectedScanIdsForDelete();
+      totalSelected = ids.length;
+      if (!ids.length) {
+        toast('Select scans first', 'error');
+        return;
+      }
+      const scope = state.scanHistorySelectAllMatching ? `all ${ids.length} matching scans` : `${ids.length} selected scan(s)`;
+      if (!(await confirmDeleteAction(`Are you sure you want to delete ${scope}?`))) return;
+      const deleteDetails = lastDeleteDetails();
+      const scans = ids.map((id) => scanHistoryRecord(id) || scanHistoryDeleteReference(id));
+      if (button) button.textContent = `Deleting ${ids.length.toLocaleString()} scans on server…`;
+      const result = await api('/api/admin/scans/delete-selected', {
+        method: 'POST', body: { ids, ...deleteDetails }
+      });
+      deletedCount = Number(result.deletedCount || 0);
+      state.scanHistorySelectAllMatching = false;
+      removeScanHistoryRecords(scans);
+      toast(`${deletedCount} scan(s) deleted`);
+      await refreshAfterDelete();
     } catch (error) {
-      throw deleteFailureError(error);
+      const failure = deleteFailureError(error);
+      if (deletedCount) failure.message = `Deleted ${deletedCount} of ${totalSelected} selected scans before the next batch failed. ${failure.message} Retry to process the remaining matches.`;
+      throw failure;
+    } finally {
+      if (button) {
+        button.disabled = wasDisabled;
+        button.textContent = previousLabel;
+      }
     }
-    state.scanHistorySelectAllMatching = false;
-    removeScanHistoryRecords(scans);
-    toast(`${ids.length} scan(s) deleted`);
-    await refreshAfterDelete();
   }
 
   async function cleanUnknownParts(criteria = {}) {
@@ -13158,15 +13041,47 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   let permanentCleanupPreviewData = null;
   let permanentCleanupInProgress = false;
 
+  function updatePermanentCleanupActions() {
+    const select = $('#permanentCleanupDealer');
+    const selectedOption = select?.selectedOptions?.[0];
+    const hasDealer = Boolean(select?.value);
+    const locked = selectedOption?.dataset.cleanupStatus === 'DELETING';
+    $('#permanentCleanupPreviewBtn').disabled = !hasDealer || permanentCleanupInProgress;
+    $('#permanentDeleteDataBtn').disabled = !hasDealer || locked || permanentCleanupInProgress;
+    $('#permanentDeleteDealerBtn').disabled = !hasDealer || locked || permanentCleanupInProgress;
+  }
+
   async function loadPermanentCleanupDealers() {
     const select = $('#permanentCleanupDealer');
     if (!select) return;
-    const data = await api('/api/admin-delete/permanent-cleanup/dealers');
-    const selected = select.value;
-    select.innerHTML = '<option value="">Select exact dealer</option>' + (data.dealers || []).map((dealer) =>
-      `<option value="${escapeHtml(dealer.id)}" ${dealer.cleanupStatus === 'DELETING' ? 'disabled' : ''}>${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup locked)' : ''}</option>`
-    ).join('');
-    if (Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
+    try {
+      const data = await api('/api/admin-delete/permanent-cleanup/dealers');
+      const selected = select.value;
+      select.innerHTML = '<option value="">Select exact dealer</option>' + (data.dealers || []).map((dealer) =>
+        `<option value="${escapeHtml(dealer.id)}" data-dealer-code="${escapeHtml(dealer.dealerCode)}" data-cleanup-status="${escapeHtml(dealer.cleanupStatus || '')}">${escapeHtml(dealer.dealerCode)} — ${escapeHtml(dealer.dealerName)}${dealer.cleanupStatus === 'DELETING' ? ' (cleanup may be running; preview to check)' : ''}</option>`
+      ).join('');
+      if (Array.from(select.options).some((option) => option.value === selected)) select.value = selected;
+      updatePermanentCleanupActions();
+    } catch (error) {
+      setText('permanentCleanupResult', `Could not load dealer cleanup status. No deletion was performed. ${error.message}`);
+      throw error;
+    }
+  }
+
+  async function selectPermanentCleanupDealerByCode(dealerCode) {
+    if (normalizeUiRole(state.user?.role) !== 'super_admin') {
+      throw new Error('Only a Super Admin can permanently delete a complete dealer and its server data.');
+    }
+    await switchAdminDeleteTab('permanent');
+    const select = $('#permanentCleanupDealer');
+    const option = Array.from(select?.options || []).find((item) =>
+      cleanDealerCode(item.dataset.dealerCode) === cleanDealerCode(dealerCode)
+    );
+    if (!option) throw new Error(`Dealer ${dealerCode} is no longer available for permanent cleanup.`);
+    select.value = option.value;
+    permanentCleanupPreviewData = null;
+    updatePermanentCleanupActions();
+    return option.value;
   }
 
   function renderPermanentCleanupPreview(data) {
@@ -13192,12 +13107,13 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if ($('#permanentCleanupDealer')?.value !== dealerId) throw new Error('Dealer changed. Preview the selected dealer again.');
     permanentCleanupPreviewData = data;
     renderPermanentCleanupPreview(data);
-    $('#permanentDeleteDataBtn').disabled = false;
-    $('#permanentDeleteDealerBtn').disabled = false;
+    const selectedOption = $('#permanentCleanupDealer')?.selectedOptions?.[0];
+    if (selectedOption) selectedOption.dataset.cleanupStatus = '';
+    updatePermanentCleanupActions();
     setText('permanentCleanupResult', '');
   }
 
-  async function executePermanentCleanup(operation) {
+  async function executePermanentCleanup(operation, options = {}) {
     if (permanentCleanupInProgress) return;
     const select = $('#permanentCleanupDealer');
     const dealerId = select?.value;
@@ -13206,12 +13122,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const button = $(operation === 'DELETE_DEALER' ? '#permanentDeleteDealerBtn' : '#permanentDeleteDataBtn');
     const label = button.textContent;
     select.disabled = true;
-    $('#permanentDeleteDataBtn').disabled = true;
-    $('#permanentDeleteDealerBtn').disabled = true;
+    let progressTimer = null;
+    let progressStopped = false;
+    updatePermanentCleanupActions();
     try {
       await previewPermanentCleanup();
-      $('#permanentDeleteDataBtn').disabled = true;
-      $('#permanentDeleteDealerBtn').disabled = true;
+      updatePermanentCleanupActions();
       const { dealer, previewToken } = permanentCleanupPreviewData;
       const message = operation === 'DELETE_DEALER'
         ? `Are you sure you want to permanently delete dealer ${dealer.dealerCode} — ${dealer.dealerName} and all their data?`
@@ -13219,21 +13135,87 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!window.confirm(message)) return;
       if (select.value !== dealer.id) throw new Error('Dealer changed. Select the dealer and try again.');
       button.textContent = 'Deleting...';
-      const result = await api('/api/admin-delete/permanent-cleanup/execute', {
-        method: 'POST', body: { dealerId: dealer.id, previewToken, operation, confirmed: true }
-      });
-      setText('permanentCleanupResult', `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} rows. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}`);
+      setText('permanentCleanupResult', 'Checking dealer scope and waiting for server confirmation...');
+      const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '';
+      // Poll only while this request is active; no overlapping requests or
+      // misleading percentages (table work is uncommitted until verified).
+      const progressPath = requestId ? `/api/admin-delete/permanent-cleanup/status/${requestId}` : '';
+      const poll = async () => {
+        if (progressStopped || !progressPath) return;
+        try {
+          const progress = await api(progressPath, { timeoutMs: 5000 });
+          if (progressStopped) return;
+          const stage = progress.stage;
+          const message = stage === 'DELETE_TABLE'
+            ? `Removing ${progress.table} (${progress.completedTables} of ${progress.totalTables} tables processed; not yet committed)...`
+            : ({ CHECKING_SCOPE: 'Checking dealer records...', LOCKING_DEALER: 'Waiting for dealer lock...', REMOVING_ASSIGNMENTS: 'Removing dealer assignments...', VERIFYING: 'Verifying no scoped records remain...', COMMITTED: 'Server committed cleanup. Updating screen...', FAILED: 'Cleanup stopped. Checking final server response...' })[stage];
+          if (message) setText('permanentCleanupResult', message);
+        } catch (_error) { /* A status read must not interrupt cleanup. */ }
+        if (!progressStopped) progressTimer = setTimeout(poll, 2000);
+      };
+      if (progressPath) progressTimer = setTimeout(poll, 1000);
+      let result;
+      try {
+        result = await api('/api/admin-delete/permanent-cleanup/execute', {
+          method: 'POST', timeoutMs: 240000,
+          body: { dealerId: dealer.id, previewToken, operation, confirmed: true, ...(requestId ? { requestId } : {}) }
+        });
+      } catch (error) {
+        // A gateway or connection timeout does not establish whether a
+        // transaction committed. Recover the authoritative outcome if possible.
+        let status;
+        if (progressPath) {
+          try { status = await api(progressPath, { timeoutMs: 5000 }); } catch (_statusError) {}
+        }
+        if (status?.status === 'SUCCEEDED' && status.result) result = status.result;
+        else {
+          const detail = status?.status === 'FAILED' ? status.message || error.message
+            : status?.status === 'RUNNING' ? 'Cleanup is still running on the server. Do not submit another deletion; check dealer status later.'
+            : error.message + ' Verify dealer status before retrying.';
+          setText('permanentCleanupResult', detail);
+          throw new Error(detail);
+        }
+      } finally {
+        progressStopped = true;
+        if (progressTimer !== null) clearTimeout(progressTimer);
+      }
+      button.textContent = 'Updating views...';
+      let localCleanup = { localQueueDeleted: 0 };
+      let localCleanupError = '';
+      if (options.clearLocal !== false) {
+        try {
+          localCleanup = removeLocalMatching({ dealerCode: dealer.dealerCode });
+        } catch (error) {
+          localCleanupError = error.message || 'local pending scans could not be cleared';
+          console.error('[DEALER CLEANUP] server cleanup committed, but local queue cleanup failed:', localCleanupError);
+        }
+      }
+      const committedMessage = `Cleanup succeeded. Job ${result.jobId}. Removed ${Object.values(result.deletedCounts || {}).reduce((sum, n) => sum + Number(n || 0), 0).toLocaleString()} server rows${options.clearLocal === false ? '' : ` and ${Number(localCleanup.localQueueDeleted || 0).toLocaleString()} local pending scans`}. ${result.dealerDeleted ? 'Dealer account retired.' : 'Dealer account retained and unlocked.'}${localCleanupError ? ` Local cleanup failed: ${localCleanupError}.` : ''}`;
       permanentCleanupPreviewData = null;
       if (result.dealerDeleted) select.value = '';
-      await loadPermanentCleanupDealers();
-      await loadDealers({ force: true });
-      await refreshAfterDelete();
+      setText('permanentCleanupResult', committedMessage);
+      const refreshJobs = [
+        ['cleanup dealer list', () => loadPermanentCleanupDealers()],
+        ['dealer selector', () => loadDealers({ force: true })],
+        ['application views', () => refreshAfterDelete()]
+      ];
+      const refreshResults = await Promise.allSettled(refreshJobs.map(([, refresh]) => refresh()));
+      const refreshErrors = refreshResults.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const label = refreshJobs[index][0];
+        console.warn(`[DEALER CLEANUP] ${label} refresh failed after committed cleanup:`, result.reason?.message || result.reason);
+        return [`${label}: ${result.reason?.message || 'refresh failed'}`];
+      });
+      if (refreshErrors.length) {
+        setText('permanentCleanupResult', `${committedMessage} The cleanup is committed; refresh failed: ${refreshErrors.join('; ')}. Reload this page to update the dealer list.`);
+      }
     } finally {
+      progressStopped = true;
+      if (progressTimer !== null) clearTimeout(progressTimer);
       permanentCleanupInProgress = false;
       select.disabled = false;
       button.textContent = label;
-      $('#permanentDeleteDataBtn').disabled = !select.value;
-      $('#permanentDeleteDealerBtn').disabled = !select.value;
+      updatePermanentCleanupActions();
     }
   }
 
@@ -13342,6 +13324,11 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function deleteAllForDealer() {
     const criteria = dealerDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
+    if (String(criteria.deleteType).toLowerCase() === 'full-dealer-data') {
+      await selectPermanentCleanupDealerByCode(criteria.dealerCode);
+      await executePermanentCleanup('DELETE_DEALER');
+      return;
+    }
     const preview = await previewDealerDelete({ allDealer: true });
     const count = Number(preview.totalCount ?? preview.count ?? 0);
     if (!count) throw new Error('Preview count is 0. Nothing will be deleted.');
@@ -13405,9 +13392,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const criteria = locationDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
     const local = ['local', 'both'].includes(criteria.dataLocation) ? localDealerDeleteCount(criteria) : { count: 0 };
-    const server = ['server', 'both'].includes(criteria.dataLocation)
-      ? await api('/api/admin-delete/check-location-count', { method: 'POST', body: criteria })
-      : { totalCount: 0 };
+    let server = { totalCount: 0 };
+    if (['server', 'both'].includes(criteria.dataLocation)) {
+      server = await api('/api/admin-delete/check-location-count', { method: 'POST', body: criteria });
+    }
     const total = Number(local.count || 0) + Number(server.totalCount || server.count || 0);
     state.locationDeleteLastCount = { criteria, local, server, total };
     setText('locationDeleteCount', `Count: ${total} | Local: ${local.count || 0} | Server: ${server.totalCount || server.count || 0}`);
@@ -13418,16 +13406,34 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   async function deleteLocationData() {
     const criteria = locationDeleteCriteria();
     if (!criteria.dealerCode) throw new Error('Dealer Code required');
+    if (criteria.dataType === 'full-dealer-data' && ['server', 'both'].includes(criteria.dataLocation)) {
+      await selectPermanentCleanupDealerByCode(criteria.dealerCode);
+      await executePermanentCleanup('DELETE_DEALER', { clearLocal: criteria.dataLocation === 'both' });
+      return;
+    }
     const preview = await checkLocationDeleteCount();
     if (!preview.total) throw new Error('Preview count is 0. Nothing will be deleted.');
-    if (!(await confirmDeleteAction(`Preview count: ${preview.total}. Archive ${criteria.dataType} from ${criteria.dataLocation} for dealer ${criteria.dealerCode}?`))) return;
+    const permanentServerDelete = criteria.dataType === 'full-dealer-data' && ['server', 'both'].includes(criteria.dataLocation);
+    const confirmMessage = permanentServerDelete
+      ? `Preview count: ${preview.total}. Permanently delete dealer ${criteria.dealerCode} and all of its server data? This also removes it from Dealer Master and Admin Delete Manager. This cannot be undone.${criteria.dataLocation === 'both' ? ' Matching local pending scans and sync history will be cleared after the server confirms deletion.' : ''}`
+      : `Preview count: ${preview.total}. Delete ${criteria.dataType} from ${criteria.dataLocation} for dealer ${criteria.dealerCode}?`;
+    if (!(await confirmDeleteAction(confirmMessage))) return;
     const deleteDetails = lastDeleteDetails();
     let local = { deletedCount: 0 };
     let server = { deletedCount: 0 };
+    if (['server', 'both'].includes(criteria.dataLocation)) {
+      server = await api('/api/admin-delete/delete-location-data', {
+        method: 'POST',
+        timeoutMs: permanentServerDelete ? 240000 : undefined,
+        body: { ...criteria, ...deleteDetails }
+      });
+    }
+    // For "both", retain offline data unless the authoritative server delete
+    // succeeds. A timeout/error must never silently discard the local queue.
     if (['local', 'both'].includes(criteria.dataLocation)) local = deleteLocalDealerData(criteria);
-    if (['server', 'both'].includes(criteria.dataLocation)) server = await api('/api/admin-delete/delete-location-data', { method: 'POST', body: { ...criteria, ...deleteDetails } });
     toast(`Delete complete. Local ${local.deletedCount || 0}, Server ${server.totalDeleted || server.deletedCount || 0}`);
     await checkLocationDeleteCount().catch(() => {});
+    if (permanentServerDelete) await loadDealers({ force: true });
     await refreshAfterDelete();
   }
 
@@ -13540,15 +13546,33 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return dealer.auditorName || dealer.auditorUsername || dealer.auditUserName || '';
   }
 
-  async function loadUsers() {
+  let userLoadPromise = null;
+  let userRefreshQueued = false;
+  async function loadUsers(options = {}) {
     if (!isAdmin()) return;
     if (normalizeUiRole(state.user?.role) !== 'super_admin' &&
         !(state.effectiveAccessLoaded && state.effectiveAccess['function:user-management']?.show === true && state.effectiveAccess['function:user-management']?.view === true)) return;
-    const data = await api('/api/users');
-    state.users = data.users || [];
-    renderUsers();
-    renderAuditUserOptions();
-    if ($('#dealerAuditTab')) renderDealerMaster();
+    if (userLoadPromise) {
+      if (options.force === true) userRefreshQueued = true;
+      return userLoadPromise;
+    }
+    userLoadPromise = (async () => {
+      do {
+        userRefreshQueued = false;
+        const data = await api('/api/users');
+        state.users = data.users || [];
+        const activeSessionIds = new Set(state.users.filter((user) => user.session?.status === 'Active').map((user) => String(user.id || user._id || '')));
+        for (const selectedId of selectedUserIds) if (!activeSessionIds.has(selectedId)) selectedUserIds.delete(selectedId);
+        renderUsers();
+        renderAuditUserOptions();
+        if ($('#dealerAuditTab')) renderDealerMaster();
+      } while (userRefreshQueued);
+    })();
+    try {
+      return await userLoadPromise;
+    } finally {
+      userLoadPromise = null;
+    }
   }
 
   function onUserActionChange(event) {
@@ -13562,6 +13586,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   let userListPage = 1;
   const USER_LIST_PAGE_SIZE = 10;
+  const selectedUserIds = new Set();
+  let userSearchTimer = null;
   function filteredUsers() {
     const query = String($('#userSearchInput')?.value || '').trim().toLowerCase();
     const role = $('#userRoleFilter')?.value || '';
@@ -13589,7 +13615,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('#userSummaryEnabled', enabled);
     setText('#userSummaryLoggedIn', loggedIn);
     setText('#userSummaryOffline', state.users.length - loggedIn);
-    setText('#userSummarySessions', loggedIn);
+    setText('#userSummarySessions', `(${loggedIn} active session${loggedIn === 1 ? '' : 's'})`);
     const dealerSelect = $('#userDealerFilter');
     if (dealerSelect) {
       const selected = dealerSelect.value;
@@ -13615,7 +13641,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     document.querySelectorAll('.user-row-actions-menu[data-portal="true"]').forEach((menu) => menu.remove());
     userRows.innerHTML = visibleUsers.map((user) => {
       const session = user.session || { status: 'Offline' };
-      const sessionStatusClass = session.status === 'Active' ? 'status-ok' : session.status === 'Expired' ? 'status-warn' : '';
+      const accountEnabled = user.active !== false && user.isActive !== false;
+      const userApproved = user.approved !== false;
+      const sessionStatusClass = session.status === 'Active' ? 'user-badge-online' : session.status === 'Expired' ? 'user-badge-expired' : 'user-badge-offline';
       const canBulkEnd = canForceLogout && session.status === 'Active'
         && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
         && String(user.id) !== String(state.user?.id || state.user?._id || '');
@@ -13625,31 +13653,30 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       const menuId = `user-actions-${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
       return `
       <tr data-user-id="${escapeHtml(user.id)}">
-        <td class="user-sticky-select"><input class="user-row-select" type="checkbox" aria-label="Select ${escapeHtml(user.username || user.name || 'user')}" data-id="${escapeHtml(user.id)}" ${canBulkEnd ? '' : 'disabled'}></td>
+        <td class="user-sticky-select"><input class="user-row-select" type="checkbox" aria-label="Select ${escapeHtml(user.username || user.name || 'user')}" data-id="${escapeHtml(user.id)}" ${canBulkEnd ? '' : 'disabled'} ${canBulkEnd && selectedUserIds.has(String(user.id)) ? 'checked' : ''}></td>
         <td class="user-name-cell user-sticky-name">${escapeHtml(user.name || user.username || '-')}</td>
         <td class="user-id-cell user-sticky-id">${escapeHtml(user.username || '-')}</td>
         <td>${escapeHtml(user.email)}</td>
         <td>${escapeHtml(roleDisplayName(user.role))}</td>
         <td>${escapeHtml(dealerAccessDisplay(user.dealerAccess || []))}</td>
-        <td>${user.approved ? '<span class="status-ok">Approved</span>' : '<span class="status-warn">Pending</span>'}</td>
-        <td>${user.active ? '<span class="status-ok">Active</span>' : '<span class="status-warn">Blocked</span>'}</td>
-        <td><span class="${sessionStatusClass}">${escapeHtml(session.status || 'Offline')}</span></td>
-        <td>${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</td>
-        <td>${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</td>
-        <td>${escapeHtml(session.deviceType || session.deviceId || '-')}</td>
+        <td><span class="user-status-badge ${userApproved ? 'user-badge-approved' : 'user-badge-pending'}">${userApproved ? 'Approved' : 'Pending Approval'}</span></td>
+        <td><span class="user-status-badge ${accountEnabled ? 'user-badge-active' : 'user-badge-blocked'}">${accountEnabled ? 'Active' : 'Blocked'}</span></td>
+        <td><span class="user-status-badge ${sessionStatusClass}">${session.status === 'Active' ? 'Online' : escapeHtml(session.status || 'Offline')}</span></td>
+        <td class="user-login-activity"><span>Login: ${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</span><span>Activity: ${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</span></td>
         <td class="user-actions-cell user-sticky-actions">
           <div class="user-actions-content">
-          <button class="btn danger forceLogoutUserBtn" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻ Force Logout</button>
-          <button class="user-row-actions-toggle" type="button" data-menu-id="${menuId}" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" hidden>
+          <button class="user-force-logout-icon" type="button" data-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" aria-label="Force logout ${escapeHtml(user.username || user.name)}" title="Force Logout" ${canEndSession && session.status === 'Active' ? '' : 'disabled'}>⏻</button>
+          <button class="user-row-actions-toggle" type="button" data-menu-id="${menuId}" aria-expanded="false" aria-label="More actions for ${escapeHtml(user.username || user.name || 'user')}">•••</button><div id="${menuId}" class="user-row-actions-menu" data-id="${escapeHtml(user.id)}" data-active="${accountEnabled ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}" hidden>
             <button type="button" data-user-action="edit">Edit</button>
-            <button type="button" data-user-action="approve" ${user.approved ? 'disabled' : ''}>Approve</button>
-            <button type="button" data-user-action="toggle">${user.active ? 'Block' : 'Unblock'}</button>
+            <button type="button" data-user-action="dealer-access">Manage Dealer Access</button>
+            <button type="button" data-user-action="approve" ${userApproved ? 'disabled' : ''}>Approve</button>
+            <button type="button" data-user-action="toggle">${accountEnabled ? 'Block' : 'Unblock'}</button>
             <button type="button" data-user-action="email">Email</button>
             <button type="button" data-user-action="send-reset">Send Password Reset Link</button>
             <button type="button" data-user-action="reset-password">Reset</button>
             <button type="button" data-user-action="delete">Delete</button>
           </div>
-          <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${user.active ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
+          <span class="sr-only user-action-data" data-id="${escapeHtml(user.id)}" data-active="${accountEnabled ? 'false' : 'true'}" data-email="${escapeHtml(user.email)}" data-username="${escapeHtml(user.username)}"></span>
           </div>
         </td>
       </tr>
@@ -13670,16 +13697,86 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (buttons) buttons.innerHTML = `<span>${userListPage} / ${pageCount}</span>`;
     if ($('#userPrevPageBtn')) $('#userPrevPageBtn').disabled = userListPage <= 1;
     if ($('#userNextPageBtn')) $('#userNextPageBtn').disabled = userListPage >= pageCount;
-    if ($('#selectVisibleUsers')) $('#selectVisibleUsers').checked = visibleUsers.length > 0 && visibleUsers.every((user) => userRows.querySelector(`.user-row-select[data-id="${CSS.escape(String(user.id))}"]`)?.checked);
+    if ($('#selectVisibleUsers')) $('#selectVisibleUsers').checked = visibleUsers.length > 0 && visibleUsers.filter((user) => canForceLogout && user.session?.status === 'Active').every((user) => userRows.querySelector(`.user-row-select[data-id="${CSS.escape(String(user.id))}"]`)?.checked);
     updateUserBulkButton();
   }
 
   function updateUserBulkButton() {
-    const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const currentUserId = String(state.user?.id || state.user?._id || '');
+    const selected = state.users.filter((user) => selectedUserIds.has(String(user.id || user._id || ''))
+      && user.session?.status === 'Active'
+      && ['admin', 'super_admin'].includes(viewerRole)
+      && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+      && (viewerRole === 'super_admin' || String(user.id || user._id || '') !== currentUserId));
     const button = $('#forceLogoutSelectedBtn');
     if (!button) return;
     button.textContent = `⏻ Force Logout Selected (${selected.length})`;
     button.disabled = selected.length === 0;
+  }
+
+  function patchUserInState(id, patch = {}) {
+    const user = state.users.find((item) => String(item.id || item._id || '') === String(id));
+    if (!user) return;
+    Object.assign(user, patch);
+    if (user.session?.status !== 'Active') selectedUserIds.delete(String(id));
+    renderUserSummary();
+    const row = $('#userRows')?.querySelector(`tr[data-user-id="${CSS.escape(String(id))}"]`);
+    const filteredIndex = filteredUsers().findIndex((item) => String(item.id || item._id || '') === String(id));
+    const currentPageFirst = (userListPage - 1) * USER_LIST_PAGE_SIZE;
+    if (!row || filteredIndex < currentPageFirst || filteredIndex >= currentPageFirst + USER_LIST_PAGE_SIZE) {
+      renderUsers();
+      return;
+    }
+    const cells = row.cells;
+    const session = user.session || { status: 'Offline' };
+    const enabled = user.active !== false && user.isActive !== false;
+    const approved = user.approved !== false;
+    cells[1].textContent = user.name || user.username || '-';
+    cells[2].textContent = user.username || '-';
+    cells[3].textContent = user.email || '';
+    cells[4].textContent = roleDisplayName(user.role);
+    cells[5].textContent = dealerAccessDisplay(user.dealerAccess || []);
+    const setBadge = (cell, text, badgeClass) => {
+      const badge = cell.querySelector('.user-status-badge');
+      if (!badge) return;
+      badge.className = `user-status-badge ${badgeClass}`;
+      badge.textContent = text;
+    };
+    setBadge(cells[6], approved ? 'Approved' : 'Pending Approval', approved ? 'user-badge-approved' : 'user-badge-pending');
+    setBadge(cells[7], enabled ? 'Active' : 'Blocked', enabled ? 'user-badge-active' : 'user-badge-blocked');
+    setBadge(cells[8], session.status === 'Active' ? 'Online' : session.status || 'Offline', session.status === 'Active' ? 'user-badge-online' : session.status === 'Expired' ? 'user-badge-expired' : 'user-badge-offline');
+    cells[9].innerHTML = `<span>Login: ${session.startedAt ? escapeHtml(dateTime(session.startedAt)) : '-'}</span><span>Activity: ${session.lastActivityAt ? escapeHtml(dateTime(session.lastActivityAt)) : '-'}</span>`;
+    const forceButton = row.querySelector('.user-force-logout-icon');
+    const viewerRole = normalizeUiRole(state.user?.role);
+    const canEndSession = ['admin', 'super_admin'].includes(viewerRole)
+      && (viewerRole === 'super_admin' || normalizeUiRole(user.role) !== 'super_admin')
+      && (viewerRole === 'super_admin' || String(user.id) !== String(state.user?.id || state.user?._id || ''));
+    if (forceButton) {
+      forceButton.disabled = !(canEndSession && session.status === 'Active');
+      forceButton.dataset.username = user.username || user.name || '';
+      forceButton.setAttribute('aria-label', `Force logout ${user.username || user.name || 'user'}`);
+    }
+    const menu = row.querySelector('.user-row-actions-menu') || document.getElementById(`user-actions-${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`);
+    if (menu) {
+      menu.dataset.active = enabled ? 'false' : 'true';
+      menu.dataset.email = user.email || '';
+      menu.dataset.username = user.username || user.name || '';
+      const approveButton = menu.querySelector('[data-user-action="approve"]');
+      if (approveButton) approveButton.disabled = user.approved !== false;
+      const toggleButton = menu.querySelector('[data-user-action="toggle"]');
+      if (toggleButton) toggleButton.textContent = enabled ? 'Block' : 'Unblock';
+    }
+    if ($('#selectVisibleUsers')) {
+      const visible = filteredUsers().slice(currentPageFirst, currentPageFirst + USER_LIST_PAGE_SIZE).filter((item) => item.session?.status === 'Active');
+      $('#selectVisibleUsers').checked = visible.length > 0 && visible.every((item) => selectedUserIds.has(String(item.id || item._id || '')));
+    }
+    updateUserBulkButton();
+  }
+
+  function applyReturnedUser(id, returnedUser, extra = {}) {
+    const current = state.users.find((item) => String(item.id || item._id || '') === String(id));
+    patchUserInState(id, { ...(returnedUser || {}), dealerAccess: returnedUser?.dealerAccess || current?.dealerAccess || [], session: current?.session || { status: 'Offline' }, ...extra });
   }
 
   async function handleUserAction(select, action) {
@@ -13689,16 +13786,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       openEditUserModal(id);
       return;
     }
+    if (action === 'dealer-access') {
+      openEditUserModal(id);
+      $('#editUserForm [name="dealerAccess"]')?.focus();
+      return;
+    }
     if (action === 'approve') {
-      await api(`/api/users/${id}/approve`, { method: 'PUT', body: {} });
+      const result = await api(`/api/users/${id}/approve`, { method: 'PUT', body: {} });
+      applyReturnedUser(id, result.user, { approved: true, active: true, isActive: true });
       toast('User approved');
-      await loadUsers();
       return;
     }
     if (action === 'toggle') {
-      await api(`/api/users/${id}/block`, { method: 'PUT', body: { active: select.dataset.active } });
+      const result = await api(`/api/users/${id}/block`, { method: 'PUT', body: { active: select.dataset.active } });
+      const active = select.dataset.active === 'true';
+      applyReturnedUser(id, result.user, { active, isActive: active });
       toast(select.dataset.active === 'true' ? 'User activated' : 'User blocked');
-      await loadUsers();
       return;
     }
     if (action === 'email') {
@@ -13706,7 +13809,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!email) return;
       await api(`/api/auth/users/${id}/email`, { method: 'POST', body: { email } });
       toast('User email updated');
-      await loadUsers();
+      patchUserInState(id, { email: email.trim().toLowerCase() });
       return;
     }
     if (action === 'send-reset') {
@@ -13722,9 +13825,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (action === 'reset-password') {
       const password = window.prompt('Enter new password for this user');
       if (!password) return;
-      await api(`/api/auth/users/${id}/reset-password`, { method: 'POST', body: { password } });
+      const result = await api(`/api/auth/users/${id}/reset-password`, { method: 'POST', body: { password } });
       toast('Password reset by admin');
-      await loadUsers();
+      applyReturnedUser(id, result.user, { session: { status: 'Offline' } });
       return;
     }
     if (action === 'delete') {
@@ -13746,7 +13849,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         throw error;
       }
       toast('User deleted. Login blocked for that user.');
-      loadUsers().catch((error) => toast(error.message, 'error'));
     }
   }
 
@@ -13855,7 +13957,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const pin = String(payload.pin || '').trim();
     if (!id) throw new Error('User not found');
     if (pin && !/^\d{4}$/.test(pin)) throw new Error('PIN must be exactly 4 digits');
-    await api(`/api/users/${id}`, {
+    let result = await api(`/api/users/${id}`, {
       method: 'PUT',
       body: {
         name: payload.name,
@@ -13868,7 +13970,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       }
     });
     if (password || pin) {
-      await api(`/api/users/${id}/password`, {
+      result = await api(`/api/users/${id}/password`, {
         method: 'PUT',
         body: {
           ...(password ? { password } : {}),
@@ -13879,7 +13981,17 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     message.className = 'form-message success';
     message.textContent = 'User updated';
     toast('User updated');
-    await loadUsers();
+    applyReturnedUser(id, result.user, {
+      name: payload.name,
+      username: payload.username,
+      email: payload.email,
+      role: payload.role,
+      dealerAccess: cleanDealerAccessInput(payload.dealerAccess),
+      approved: form.elements.approved.checked,
+      active: form.elements.active.checked,
+      isActive: form.elements.active.checked,
+      ...(password ? { session: { status: 'Offline' } } : {})
+    });
     closeEditUserModal();
   }
 
@@ -13991,7 +14103,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true) viewJobs.push(loadUsers());
       if (normalizeUiRole(state.user?.role) === 'super_admin') viewJobs.push(loadAuthSessionSettings());
     }
-    if ($('#validator')?.classList.contains('active')) viewJobs.push(loadMasterScanValidator());
     if ($('#devices')?.classList.contains('active')) viewJobs.push(loadDevices(), loadPairingQr());
     await Promise.all(viewJobs);
     renderSyncQueue();
@@ -15127,122 +15238,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setTimeout(() => document.body.classList.remove('print-labels'), 500);
   }
 
-  function quotationFormPayload() {
-    const form = $('#quotationForm');
-    return form ? Object.fromEntries(new FormData(form).entries()) : {};
-  }
-
-  function renderQuotationCalculation(calculation = {}) {
-    const node = $('#quoteCalculationPreview');
-    if (!node) return;
-    const rupees = value => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    if (calculation.hasEstimatedStockValue === false) {
-      node.innerHTML = [['Applicable audit rate', `${Number(calculation.rate || 0)}%`], ['Minimum audit fee', rupees(calculation.minimumAuditFee)], ['Commercial total', 'To be finalised after stock verification']]
-        .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
-      return;
-    }
-    node.innerHTML = [
-      ['Professional audit fee', rupees(calculation.auditFee)], [`GST (${Number(calculation.gstRate || 0)}%)`, rupees(calculation.gst)],
-      ['Estimated quotation total', rupees(calculation.total)], [`Advance payable (${Number(calculation.advanceRate || 0)}%)`, rupees(calculation.advanceAmount)], ['Balance amount', rupees(calculation.balanceAmount)]
-    ].map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
-  }
-
-  async function refreshQuotationCalculation() {
-    const form = $('#quotationForm');
-    if (!form) return;
-    const data = await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() });
-    renderQuotationCalculation(data.calculation || {});
-  }
-
-  async function previewQuotationPdf() {
-    const form = $('#quotationForm');
-    if (!form || !form.reportValidity()) return;
-    const previewWindow = window.open('', '_blank');
-    if (!previewWindow) throw new Error('Allow pop-ups to preview the quotation PDF.');
-    previewWindow.document.title = 'Preparing quotation preview...';
-    try {
-      const response = await fetch(apiUrl('/api/quotations/preview'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
-        body: JSON.stringify(withActiveDealerBody(quotationFormPayload()))
-      });
-      if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
-      const url = URL.createObjectURL(await response.blob());
-      previewWindow.location.replace(url);
-      window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-    } catch (error) { previewWindow.close(); throw error; }
-  }
-
-  async function downloadQuotationPdf(id, filename = 'Audit_Quotation.pdf') {
-    const response = await fetch(apiUrl(`/api/quotations/${encodeURIComponent(id)}/pdf`), { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
-    if (!response.ok) throw new Error(apiErrorMessage(await parseApiResponse(response), response.statusText));
-    const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-  }
-
-  function setQuotationTab(id) {
-    $$('.quotation-tab').forEach(button => button.classList.toggle('active', button.dataset.quotationTab === id));
-    $$('.quotation-panel').forEach(panel => panel.classList.toggle('active', panel.id === id));
-  }
-
-  async function loadQuotationList() {
-    const data = await api('/api/quotations'); const rows = data.quotations || []; const target = $('#quoteListRows'); const recent = $('#quoteRecentRows');
-    const totalText = q => String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be finalised' : Number(q.total || 0).toLocaleString('en-IN');
-    const render = (list, node, limit = list.length) => { if (!node) return; node.innerHTML = list.slice(0, limit).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerCode)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(String(q.hasEstimatedStockValue).toLowerCase() === 'false' ? 'To be verified' : Number(q.estimatedStockValue || 0).toLocaleString('en-IN'))}</td><td>${escapeHtml(`${q.rate || 0}%`)}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td>${escapeHtml(q.createdBy || '')}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Edit</button> <button class="btn light quote-action" data-quote-action="preview" data-id="${escapeHtml(q.id)}">Preview</button> <button class="btn light quote-action" data-quote-action="download" data-id="${escapeHtml(q.id)}" data-number="${escapeHtml(q.quoteNumber)}">Download</button>${q.status === 'DRAFT' ? ` <button class="btn light quote-action" data-quote-action="submit" data-id="${escapeHtml(q.id)}">Submit</button>` : ''}${q.status === 'PENDING_APPROVAL' ? ` <button class="btn primary quote-action" data-quote-action="approve" data-id="${escapeHtml(q.id)}">Approve</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No quotations found.</td></tr>'; };
-    render(rows, target); if (recent) recent.innerHTML = rows.slice(0, 5).map(q => `<tr><td>${escapeHtml(q.quoteNumber)}</td><td>${escapeHtml(q.dealerName)}</td><td>${escapeHtml(String(q.quotationDate || '').slice(0, 10))}</td><td>${escapeHtml(totalText(q))}</td><td>${escapeHtml(q.status)}</td><td><button class="btn light quote-action" data-quote-action="edit" data-id="${escapeHtml(q.id)}">Open</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No quotations found.</td></tr>';
-  }
-
-  async function openQuotationForEdit(id) {
-    const result = await api(`/api/quotations/${encodeURIComponent(id)}`); const quote = result.quotation; const form = $('#quotationForm');
-    Object.entries({ ...quote, ...quote.calculation, quotationId: quote.id, quotationDate: String(quote.quotationDate || '').slice(0, 10), validityDate: String(quote.validityDate || '').slice(0, 10) }).forEach(([key, value]) => { if (form.elements[key] && value !== undefined && value !== null) form.elements[key].value = value; });
-    if (quote.calculation?.hasEstimatedStockValue === false) form.elements.estimatedStockValue.value = '';
-    setQuotationTab('quoteCreate'); await refreshQuotationCalculation(); $('#quoteSavedActions').hidden = false; $('#quoteDownloadLink').dataset.id = quote.id; $('#quoteDownloadLink').dataset.number = quote.quoteNumber;
-  }
-
-  function bindQuotationWorkspace() {
-    const form = $('#quotationForm');
-    if (!form || form.dataset.bound === 'true') return;
-    form.dataset.bound = 'true';
-    const today = new Date().toISOString().slice(0, 10);
-    if (!form.elements.quotationDate.value) form.elements.quotationDate.value = today;
-    if (!form.elements.validityDate.value) { const future = new Date(); future.setDate(future.getDate() + 30); form.elements.validityDate.value = future.toISOString().slice(0, 10); }
-    form.addEventListener('input', () => refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error)));
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      try {
-        const payload = quotationFormPayload(); const id = payload.quotationId; delete payload.quotationId;
-        const data = await api(id ? `/api/quotations/${encodeURIComponent(id)}` : '/api/quotations', { method: id ? 'PUT' : 'POST', body: payload });
-        const quote = data.quotation; const actions = $('#quoteSavedActions'); const link = $('#quoteDownloadLink');
-        if (actions) actions.hidden = false;
-        if (link && quote?.id) { link.dataset.id = quote.id; link.dataset.number = quote.quoteNumber; }
-        await loadQuotationList();
-        toast(data.message || 'Quotation saved as draft.', 'success');
-      } catch (error) { toast(error.message || 'Quotation could not be saved.', 'error'); }
-    });
-    $('#quotePreviewButton')?.addEventListener('click', () => previewQuotationPdf().catch(error => toast(error.message || 'PDF preview could not be generated.', 'error')));
-    $('#quoteDownloadLink')?.addEventListener('click', event => downloadQuotationPdf(event.currentTarget.dataset.id, `${event.currentTarget.dataset.number || 'Audit_Quotation'}.pdf`).catch(error => toast(error.message || 'PDF could not be downloaded.', 'error')));
-    $('#quoteSubmitApproval')?.addEventListener('click', async () => { const id = $('#quoteDownloadLink')?.dataset.id; if (!id) return; await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: 'PENDING_APPROVAL' } }); toast('Quotation submitted for approval.', 'success'); await loadQuotationList(); });
-    $$('.quotation-tab').forEach(button => button.addEventListener('click', () => setQuotationTab(button.dataset.quotationTab)));
-    $('#quotationCreateNew')?.addEventListener('click', () => { form.reset(); form.elements.quotationId.value = ''; setQuotationTab('quoteCreate'); refreshQuotationCalculation().catch(() => {}); });
-    $('#quoteRefreshList')?.addEventListener('click', () => loadQuotationList().catch(error => toast(error.message, 'error')));
-    document.addEventListener('click', event => {
-      const button = event.target.closest('.quote-action'); if (!button) return; const id = button.dataset.id;
-      const run = async () => { if (button.dataset.quoteAction === 'edit') return openQuotationForEdit(id); if (button.dataset.quoteAction === 'download') return downloadQuotationPdf(id, `${button.dataset.number || 'Audit_Quotation'}.pdf`); if (button.dataset.quoteAction === 'preview') { const quote = (await api(`/api/quotations/${encodeURIComponent(id)}`)).quotation; const previewWindow = window.open('', '_blank'); const response = await fetch(apiUrl('/api/quotations/preview'), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) }, body: JSON.stringify({ ...quote, ...quote.calculation }) }); if (!response.ok) throw new Error('Preview could not be generated.'); previewWindow.location.replace(URL.createObjectURL(await response.blob())); return; } if (button.dataset.quoteAction === 'submit' || button.dataset.quoteAction === 'approve') { await api(`/api/quotations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status: button.dataset.quoteAction === 'approve' ? 'APPROVED' : 'PENDING_APPROVAL' } }); await loadQuotationList(); toast('Quotation status updated.', 'success'); } }; run().catch(error => toast(error.message || 'Quotation action failed.', 'error'));
-    });
-    $('#quoteSettingsForm')?.addEventListener('submit', async event => { event.preventDefault(); const current = (await api('/api/quotations/settings')).settings || {}; const saved = await api('/api/quotations/settings', { method: 'PUT', body: { ...current, ...Object.fromEntries(new FormData(event.currentTarget).entries()) } }); toast('Rate settings saved.', 'success'); renderQuotationCalculation((await api('/api/quotations/calculate', { method: 'POST', body: quotationFormPayload() })).calculation); return saved; });
-    $('#quoteTemplateForm')?.addEventListener('submit', async event => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); const current = (await api('/api/quotations/settings')).settings || {}; await api('/api/quotations/settings', { method: 'PUT', body: { ...current, company: { name: values.companyName, address: values.companyAddress, signatoryName: values.signatoryName, signatoryTitle: values.signatoryTitle } } }); toast('Company profile saved for future quotations.', 'success'); });
-    refreshQuotationCalculation().catch(error => console.warn('Quotation calculation failed', error));
-  }
-
-  async function loadQuotationWorkspace() {
-    bindQuotationWorkspace();
-    const [settingsResponse, dashboard] = await Promise.all([api('/api/quotations/settings'), api('/api/quotations/dashboard')]); const settings = settingsResponse.settings || {};
-    const form = $('#quotationForm'); ['baseRate', 'highRate', 'minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { const field = $(`[name="${key}"]`, $('#quoteSettingsForm')); if (field) field.value = settings[key] ?? ''; });
-    ['minimumAuditFee', 'gstRate', 'advanceRate'].forEach(key => { if (form?.elements[key] && !form.elements.quotationId.value) form.elements[key].value = settings[key] ?? form.elements[key].value; });
-    const template = $('#quoteTemplateForm'); if (template) { template.elements.companyName.value = settings.company?.name || ''; template.elements.companyAddress.value = settings.company?.address || ''; template.elements.signatoryName.value = settings.company?.signatoryName || ''; template.elements.signatoryTitle.value = settings.company?.signatoryTitle || ''; }
-    const summary = dashboard.summary || {}; [['quoteTotal', 'total'], ['quoteDrafts', 'drafts'], ['quotePending', 'pending'], ['quoteApproved', 'approved']].forEach(([id, key]) => { const node = $(`#${id}`); if (node) node.textContent = summary[key] || 0; }); if ($('#quoteValue')) $('#quoteValue').textContent = `₹ ${Number(summary.value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-    await Promise.all([refreshQuotationCalculation(), loadQuotationList()]);
-  }
-
   let accessControlState = { policy: { roles: {}, users: {} }, resources: [], actions: [], users: [], assignments: [], expanded: {}, loading: false, error: '' };
   function setAccessControlMessage(message = '', type = '') { const node = $('#accessControlMessage'); if (!node) return; node.textContent = message; node.className = `form-message ${type}`.trim(); }
   function setupAccessPermissionColumnResize() {
@@ -15479,8 +15474,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       'function:bin-master-sequence': ['[data-bin-operation="binSequenceTab"]', '#binSequenceTab'],
       'function:part-master-import': ['#uploadMissingCatalogueBtn'],
       'function:part-master-price': ['#updateCataloguePricesBtn'],
-      'function:quotation-create': ['[data-quotation-tab="quoteCreate"]', '#quoteCreate'],
-      'function:quotation-rate-settings': ['[data-quotation-tab="quoteRates"]', '#quoteRates']
     };
     Object.entries(nested).forEach(([resource, selectors]) => {
       const permissions = effective[resource] || {};
@@ -15642,9 +15635,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) searchJobs.push(loadCatalogueRequiredColumns());
       Promise.all(searchJobs).catch((error) => toast(error.message, 'error'));
     }
-    if (viewId === 'validator') {
-      loadMasterScanValidator().catch((error) => toast(error.message, 'error'));
-    }
     if (viewId === 'devices') {
       Promise.all([loadDevices(), loadPairingQr()]).catch((error) => toast(error.message, 'error'));
     }
@@ -15655,7 +15645,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (viewId === 'reconciliation' && !state.reconLoaded && activeReconDealer()) {
       loadReconciliation().catch((error) => toast(error.message, 'error'));
     }
-    if (viewId === 'quotations') loadQuotationWorkspace().catch((error) => toast(error.message, 'error'));
   }
 
   function restoreActiveViewShell() {
@@ -17048,39 +17037,6 @@ if (expectedBin && expectedDealer &&
     $('#deleteModal')?.addEventListener('click', (event) => {
       if (event.target.id === 'deleteModal') closeDeleteModal(false);
     });
-    $('#validatorRefreshBtn')?.addEventListener('click', () => loadMasterScanValidator().catch((error) => toast(error.message, 'error')));
-    $('#recheckInvalidPartsBtn')?.addEventListener('click', () => runValidatorAction('/api/master/scan-validator/normalize-scans', 'Invalid parts rechecked').catch((error) => toast(error.message, 'error')));
-    $('#exportMissingMasterBtn')?.addEventListener('click', () => {
-      const params = new URLSearchParams(queryFromForm($('#validatorFilters')));
-      const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || state.activeDealerId || '');
-      if (dealerCode) params.set('dealerCode', dealerCode);
-      const query = params.toString();
-      downloadGet(`/api/master/scan-validator/missing-master/export${query ? `?${query}` : ''}`, 'Invalid_Master_Parts.xlsx').catch((error) => toast(error.message, 'error'));
-    });
-    $('#validatorFilters')?.addEventListener('submit', (event) => {
-      event.preventDefault();
-      loadMasterScanValidator().catch((error) => toast(error.message, 'error'));
-    });
-    $$('#validatorFilters input, #validatorFilters select').forEach((field) => {
-      field.addEventListener('change', () => loadMasterScanValidator().catch((error) => toast(error.message, 'error')));
-    });
-    let validatorFilterTimer;
-    $$('#validatorFilters input').forEach((field) => {
-      field.addEventListener('input', () => {
-        clearTimeout(validatorFilterTimer);
-        validatorFilterTimer = setTimeout(() => loadMasterScanValidator().catch((error) => toast(error.message, 'error')), 350);
-      });
-    });
-    $('#validatorDetailClose')?.addEventListener('click', () => $('#validatorDetailModal')?.classList.add('hidden'));
-    $('#validatorDetailModal')?.addEventListener('click', (event) => {
-      if (event.target.id === 'validatorDetailModal') $('#validatorDetailModal')?.classList.add('hidden');
-    });
-    $('#validatorMapCancel')?.addEventListener('click', closeValidatorMapModal);
-    $('#validatorMapForm')?.addEventListener('submit', (event) => submitValidatorMap(event).catch((error) => toast(error.message, 'error')));
-    $('#validatorMapModal')?.addEventListener('click', (event) => {
-      if (event.target.id === 'validatorMapModal') closeValidatorMapModal();
-    });
-
     const reportFiltersForm = $('#reportFilters');
     reportFiltersForm?.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -18089,8 +18045,7 @@ if (expectedBin && expectedDealer &&
       permanentCleanupPreviewData = null;
       $('#permanentCleanupPreview').innerHTML = 'Preview the selected dealer to calculate affected record counts.';
       $('#permanentCleanupPreview').classList.add('muted');
-      $('#permanentDeleteDataBtn').disabled = !$('#permanentCleanupDealer').value;
-      $('#permanentDeleteDealerBtn').disabled = !$('#permanentCleanupDealer').value;
+      updatePermanentCleanupActions();
     });
     $('#permanentCleanupPreviewBtn')?.addEventListener('click', () => previewPermanentCleanup().catch((error) => toast(error.message, 'error')));
     $('#permanentDeleteDataBtn')?.addEventListener('click', () => executePermanentCleanup('DELETE_DATA').catch((error) => toast(error.message, 'error')));
@@ -18167,7 +18122,7 @@ if (expectedBin && expectedDealer &&
     $('#createUserModal')?.addEventListener('click', (event) => {
       if (event.target.id === 'createUserModal') closeCreateUserModal();
     });
-    $('#refreshUsersBtn').addEventListener('click', () => loadUsers().then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
+    $('#refreshUsersBtn').addEventListener('click', () => loadUsers({ force: true }).then(() => toast('Users refreshed')).catch((error) => toast(error.message, 'error')));
     $('#userRows')?.addEventListener('change', onUserActionChange);
     $('#userRows')?.addEventListener('click', (event) => {
       const menuToggle = event.target.closest('.user-row-actions-toggle');
@@ -18175,7 +18130,7 @@ if (expectedBin && expectedDealer &&
         positionUserActionsMenu(menuToggle);
         return;
       }
-      const button = event.target.closest('.forceLogoutUserBtn');
+      const button = event.target.closest('.user-force-logout-icon');
       if (button && !button.disabled) {
         const username = button.dataset.username || 'this user';
         if (!window.confirm(`Force logout ${username}? They will need to sign in again.`)) return;
@@ -18184,7 +18139,7 @@ if (expectedBin && expectedDealer &&
           body: { userId: button.dataset.id, reason: 'Force logout from User & Session Control' }
         }).then(async (result) => {
           toast(result.ended ? `${username} was logged out.` : result.message);
-          await loadUsers();
+          if (result.ended) patchUserInState(button.dataset.id, { session: { status: 'Offline' } });
         }).catch((error) => toast(error.message, 'error'));
         return;
       }
@@ -18202,20 +18157,36 @@ if (expectedBin && expectedDealer &&
     }, { passive: true });
     window.addEventListener('resize', syncUserStickyOffsets, { passive: true });
     $('#userRows')?.addEventListener('change', (event) => {
-      if (event.target.matches('.user-row-select')) updateUserBulkButton();
+      if (!event.target.matches('.user-row-select')) return;
+      if (event.target.checked) selectedUserIds.add(String(event.target.dataset.id));
+      else selectedUserIds.delete(String(event.target.dataset.id));
+      updateUserBulkButton();
     });
-    $('#userSearchInput')?.addEventListener('input', () => { userListPage = 1; renderUsers(); });
+    $('#userSearchInput')?.addEventListener('input', () => {
+      if (userSearchTimer) clearTimeout(userSearchTimer);
+      userSearchTimer = setTimeout(() => { userListPage = 1; renderUsers(); }, 250);
+    });
     ['#userRoleFilter', '#userDealerFilter', '#userAccountFilter', '#userSessionFilter'].forEach((selector) => $(selector)?.addEventListener('change', () => { userListPage = 1; renderUsers(); }));
     $('#selectVisibleUsers')?.addEventListener('change', (event) => {
       $('#userRows')?.querySelectorAll('.user-row-select:not(:disabled)').forEach((checkbox) => { checkbox.checked = event.target.checked; });
+      document.querySelectorAll('#userRows .user-row-select').forEach((checkbox) => {
+        if (checkbox.checked) selectedUserIds.add(String(checkbox.dataset.id));
+        else selectedUserIds.delete(String(checkbox.dataset.id));
+      });
       updateUserBulkButton();
+    });
+    $('#clearUserFiltersBtn')?.addEventListener('click', () => {
+      $('#userSearchInput').value = '';
+      ['#userRoleFilter', '#userDealerFilter', '#userAccountFilter', '#userSessionFilter'].forEach((selector) => { if ($(selector)) $(selector).value = ''; });
+      userListPage = 1;
+      renderUsers();
     });
     $('#userPrevPageBtn')?.addEventListener('click', () => { userListPage = Math.max(1, userListPage - 1); renderUsers(); });
     $('#userNextPageBtn')?.addEventListener('click', () => { userListPage += 1; renderUsers(); });
     $('#forceLogoutSelectedBtn')?.addEventListener('click', async () => {
-      const selected = Array.from(document.querySelectorAll('#userRows .user-row-select:checked'));
+      const selected = state.users.filter((user) => selectedUserIds.has(String(user.id || user._id || '')) && user.session?.status === 'Active');
       if (!selected.length) return;
-      const selectedIds = selected.map((checkbox) => checkbox.dataset.id);
+      const selectedIds = selected.map((user) => String(user.id || user._id || ''));
       if (!window.confirm(`Force logout ${selected.length} selected user(s)? Your current administrator session is excluded.`)) return;
       const button = $('#forceLogoutSelectedBtn');
       button.disabled = true;
@@ -18223,10 +18194,13 @@ if (expectedBin && expectedDealer &&
       try {
         for (const userId of selectedIds) {
           const result = await api('/api/auth/force-logout', { method: 'POST', body: { userId, reason: 'Bulk force logout from User & Session Control' } });
-          if (result.ended) ended += 1;
+          if (result.ended) {
+            ended += 1;
+            patchUserInState(userId, { session: { status: 'Offline' } });
+            selectedUserIds.delete(String(userId));
+          }
         }
         toast(`${ended} user session(s) ended.`);
-        await loadUsers();
       } catch (error) {
         toast(error.message, 'error');
       } finally {

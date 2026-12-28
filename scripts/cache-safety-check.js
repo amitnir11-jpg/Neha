@@ -55,12 +55,56 @@ async function main() {
   assert.strictEqual(searchBuilds, 2, 'different dealer should have separate search cache');
   assert.strictEqual(otherDealerSearch.cacheHit, false);
 
+  const dealerTwoBefore = await getCachedResponse('dashboard', { dealerCode: '24781' }, async () => {
+    searchBuilds += 1;
+    return { dealer: '24781', build: searchBuilds };
+  }, { scope: { dealerCode: '24781' } });
+  const dealerTwoBuildCount = searchBuilds;
+  invalidateCache({ tags: ['scan', 'dashboard'], scope: { dealerCode: '24780', auditId: 'A-1' } });
+  const dealerTwoAfter = await getCachedResponse('dashboard', { dealerCode: '24781' }, async () => {
+    searchBuilds += 1;
+    return { dealer: '24781', build: searchBuilds };
+  }, { scope: { dealerCode: '24781' } });
+  assert.equal(searchBuilds, dealerTwoBuildCount, 'dealer-scoped invalidation must preserve another dealer cache');
+  assert.equal(dealerTwoAfter.cacheHit, true);
+  assert.deepEqual(dealerTwoAfter.data, dealerTwoBefore.data);
+
+  let forcedBuilds = 0;
+  let finishForcedBuild;
+  const forcedQuery = { dealerCode: '24780', auditId: 'A-2', refresh: 'true' };
+  const forcedBuilder = () => {
+    forcedBuilds += 1;
+    return new Promise((resolve) => { finishForcedBuild = resolve; });
+  };
+  const forcedOne = getCachedResponse('dashboard', forcedQuery, forcedBuilder, { scope: { dealerCode: '24780', auditId: 'A-2' } });
+  const forcedTwo = getCachedResponse('dashboard', forcedQuery, forcedBuilder, { scope: { dealerCode: '24780', auditId: 'A-2' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(forcedBuilds, 1, 'concurrent forced refreshes for one scope must share a calculation');
+  finishForcedBuild({ ok: true });
+  const [forcedResultOne, forcedResultTwo] = await Promise.all([forcedOne, forcedTwo]);
+  assert.deepEqual(forcedResultOne.data, forcedResultTwo.data);
+
+  let invalidatedBuilds = 0;
+  let finishInvalidatedBuild;
+  const invalidatedQuery = { dealerCode: '24780', auditId: 'A-3' };
+  const invalidatedPending = getCachedResponse('dashboard', invalidatedQuery, () => {
+    invalidatedBuilds += 1;
+    return new Promise((resolve) => { finishInvalidatedBuild = resolve; });
+  }, { scope: { dealerCode: '24780', auditId: 'A-3' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  invalidateCache({ tags: ['scan', 'dashboard'], scope: { dealerCode: '24780', auditId: 'A-3' } });
+  finishInvalidatedBuild({ staleSnapshot: true });
+  const invalidatedResult = await invalidatedPending;
+  assert.equal(invalidatedBuilds, 1, 'invalidation during a calculation must not launch a second calculation');
+  assert.equal(invalidatedResult.data.staleSnapshot, true);
+
+  const beforeCatalogueInvalidation = searchBuilds;
   invalidateCache({ tags: ['catalogue', 'master', 'search', 'dashboard', 'report'], scope: searchScope });
   const searchAfterCatalogue = await getCachedResponse('search', searchQuery, async () => {
     searchBuilds += 1;
     return { parts: [{ partNumber: 'AFTER-CATALOGUE' }] };
   }, { scope: searchScope });
-  assert.strictEqual(searchBuilds, 3, 'catalogue invalidation should rebuild search cache');
+  assert.strictEqual(searchBuilds, beforeCatalogueInvalidation + 1, 'catalogue invalidation should rebuild search cache');
   assert.strictEqual(searchAfterCatalogue.cacheHit, false);
 
   invalidateCache({ tags: ['price', 'master', 'report', 'dashboard'], scope: searchScope });

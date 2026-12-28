@@ -1417,32 +1417,6 @@
     `).join('');
   }
 
-  async function loadVerification() {
-    const params = dashboardQuery();
-    const data = await api(`/api/reports/data?${params}`);
-    const body = $('#verifyTableBody');
-    if (!body) return;
-    const reportDealerCode = $('#dashboardDealerFilter')?.value || '';
-    const reportAuditId = $('#dashboardAuditFilter')?.value || '';
-    body.innerHTML = (data.finalRows || []).map((row) => `
-      <tr>
-        <td>${partLink(row.partNo, 'table-link', {
-          removeMode: 'part',
-          dealerCode: row.dealerCode || reportDealerCode,
-          auditId: row.auditId || reportAuditId,
-          partNumber: row.partNo,
-          copyLabel: 'Part number'
-        })}</td>
-        <td>${escapeHtml(row.partDescription || row.partName)}</td>
-        <td>${escapeHtml(row.systemQty)}</td>
-        <td>${escapeHtml(row.physicalQty)}</td>
-        <td>${escapeHtml(row.differenceQty)}</td>
-        <td>${escapeHtml(row.status)}</td>
-        <td>${escapeHtml(row.mrp)}</td>
-      </tr>
-    `).join('');
-  }
-
   async function loadPartIntelligence(partNo) {
     const dealerCode = cleanDealerCode($('#dashboardDealerSelect')?.value || activeDealerCode());
     const data = await api(`/api/master/intelligence/${encodeURIComponent(partNo)}?${new URLSearchParams({ dealerCode })}`);
@@ -1555,7 +1529,6 @@
         $(`#${button.dataset.view}`).classList.add('active');
         $('#pageTitle').textContent = button.textContent;
         if (button.dataset.view === 'masterView') loadRequiredColumns().catch(() => {});
-        if (button.dataset.view === 'verifyView') loadVerification().catch((error) => toast(error.message, 'error'));
     };
     $$('.nav-link[data-view]').forEach(button => button.addEventListener('click', () => activateView(button.dataset.view)));
     window.DAKSH_NAV?.commitView('dashboardView', activateView);
@@ -1566,7 +1539,6 @@
     });
     $('#loadDashboardButton').addEventListener('click', loadInventory);
     $('#loadDealersButton').addEventListener('click', loadDealers);
-    $('#loadVerifyButton').addEventListener('click', loadVerification);
 
     $('#scanDealerSelect').addEventListener('change', (event) => {
       const dealer = state.dealers.find((item) => item.dealerCode === event.target.value);
