@@ -5174,20 +5174,21 @@ router.post('/sync', auth.requireAuth, async (req, res) => {
   }
 });
 
-async function scanInventorySummary(query = {}, req = {}) {
+async function scanInventorySummary(query = {}, req = {}, filterOverride = null) {
   const scope = { dealerCode: query.dealerCode, auditId: query.auditId };
   if (scope.dealerCode && !scope.auditId) {
     const audit = await getActiveAudit({ dealerCode: scope.dealerCode });
     if (!audit) return { scanRows: 0, uniqueParts: 0, netAvailableQuantity: 0 };
     scope.auditId = clean(audit.auditId || audit._id);
   }
-  const filter = applyScanVisibility(req, applyTestScanMode(buildListQuery(scope), query.testScanMode || 'real'));
-  const records = await Inventory.find(filter).select('partNumber normalizedPartNumber part qty quantity scanType type movementType fittedQty status fittedStatus isDeleted deletedAt isDuplicate masterFound masterMatch isMasterMatched scanStatus syncStatus timestamp uniqueScanId scanId upiNo upiId dealerCode auditId binLocation bin rawScanString').lean();
+  const filter = filterOverride || applyScanVisibility(req, applyTestScanMode(buildListQuery(scope), query.testScanMode || 'real'));
+  const records = await Inventory.find(filter).select('_id id uniqueScanId scanId clientScanId localId syncKey clientSyncKey qrFingerprint rawUpiHash upiNo upiId dealerCode auditId normalizedPartNumber partNumber part qty quantity scanType type movementType fittedQty status fittedStatus isDeleted deletedAt isDuplicate isReversed reversedAt masterFound masterMatch isMasterMatched scanStatus syncStatus timestamp createdAt binLocation bin stockDeductedFromBin sourceBin rawScanString rawUpi rawScan rawBarcode rawQR source scanMode entryMode scanSourceLabel').lean();
   const totals = reportTotals(applyMovementCountRules(uniqueReportScans(records)));
   return {
     scanRows: totals.scanRows,
     uniqueParts: totals.uniqueParts,
-    netAvailableQuantity: totals.totalDealerStockQty
+    netAvailableQuantity: totals.totalDealerStockQty,
+    totalQuantity: totals.totalQuantity
   };
 }
 
@@ -5316,14 +5317,18 @@ router.get('/validate-bin', auth.requireAuth, async (req, res) => {
 router.get('/history', auth.requireAuth, async (req, res) => {
   try {
     const historyQuery = { ...req.query };
+    const hasPartSearch = Boolean(historyQuery.part || historyQuery.partNo || historyQuery.partNumber);
+    const hasBinSearch = Boolean(historyQuery.bin);
+    const hasOtherSearch = Boolean(historyQuery.type || historyQuery.dealer || historyQuery.from || historyQuery.to);
+    const recentOnly = !hasPartSearch && !hasBinSearch && !hasOtherSearch;
     if (historyQuery.dealerCode && !historyQuery.auditId) {
       const audit = await getActiveAudit({ dealerCode: historyQuery.dealerCode });
       historyQuery.auditId = audit ? clean(audit.auditId || audit._id) : '__NO_ACTIVE_AUDIT__';
     }
     const filter = applyScanVisibility(req, applyTestScanMode(buildListQuery(historyQuery), req.query.testScanMode || 'real'));
-    const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1);
-    const limit = Math.min(500, Math.max(10, Number.parseInt(req.query.limit || '100', 10) || 100));
-    const skip = (page - 1) * limit;
+    const page = recentOnly ? 1 : Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1);
+    const limit = recentOnly ? 20 : Math.min(100, Math.max(1, Number.parseInt(req.query.limit || '20', 10) || 20));
+    const skip = recentOnly ? 0 : (page - 1) * limit;
     let partSearchValue = '';
     let exactPartSearch = false;
     let partSearchClauseIndex = -1;
@@ -5338,7 +5343,9 @@ router.get('/history', auth.requireAuth, async (req, res) => {
     }
     if (req.query.bin) {
       const binRegex = { $regex: escapeRegex(String(req.query.bin).trim()), $options: 'i' };
-      filter.$and = (filter.$and || []).concat([{ $or: [{ bin: binRegex }, { binLocation: binRegex }] }]);
+      filter.$and = (filter.$and || []).concat([{ $or: [
+        { bin: binRegex }, { binLocation: binRegex }, { sourceBin: binRegex }, { stockDeductedFromBin: binRegex }
+      ] }]);
     }
     if (req.query.dealer) {
       const dealer = String(req.query.dealer).trim();
@@ -5354,7 +5361,7 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         totalRecords = await Inventory.countDocuments(filter);
       }
       const records = totalRecords
-        ? await Inventory.find(filter).sort({ timestamp: -1, createdAt: -1 }).skip(skip).limit(limit).select('_id').lean()
+        ? await Inventory.find(filter).sort({ timestamp: -1, createdAt: -1, id: -1 }).skip(skip).limit(limit).select('_id').lean()
         : [];
       return res.json({
         success: true,
@@ -5362,62 +5369,49 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         pagination: { page, limit, skip, totalRows: totalRecords, totalPages: Math.max(1, Math.ceil(totalRecords / limit)) }
       });
     }
-    const duplicateFilter = {};
-    if (filter.dealerCode) duplicateFilter.dealerCode = filter.dealerCode;
-    if (filter.auditId) duplicateFilter.auditId = filter.auditId;
-    if (filter.timestamp) duplicateFilter.timestamp = filter.timestamp;
-    if (req.query.type) duplicateFilter.scanType = upper(req.query.type);
-    if (req.query.part || req.query.partNo || req.query.partNumber) duplicateFilter.partNumber = { $regex: escapeRegex(upper(req.query.part || req.query.partNo || req.query.partNumber)), $options: 'i' };
-    if (req.query.bin) duplicateFilter.$or = [{ binLocation: { $regex: escapeRegex(String(req.query.bin).trim()), $options: 'i' } }, { duplicateBin: { $regex: escapeRegex(String(req.query.bin).trim()), $options: 'i' } }];
-    const loadHistoryResults = () => Promise.all([
-      Inventory.find(filter).sort({ timestamp: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
-      Inventory.countDocuments(filter),
-      DuplicateScanLog.countDocuments(duplicateFilter),
-      Inventory.aggregate([
-        { $match: filter },
-        {
-          $group: {
-            _id: null,
-            uniqueParts: {
-              $addToSet: {
-                $ifNull: ['$normalizedPartNumber', { $ifNull: ['$partNumber', '$part'] }]
-              }
-            },
-            totalQuantity: {
-              $sum: {
-                $cond: [
-                  { $ne: ['$qty', null] },
-                  '$qty',
-                  {
-                    $cond: [
-                      { $ne: ['$quantity', null] },
-                      '$quantity',
-                      1
-                    ]
-                  }
-                ]
-              }
-            }
-          }
+    // Initial Scan view: fetch a bounded recent window only. Full counts and
+    // stock summaries are deferred until a search is submitted.
+    if (recentOnly) {
+      const records = await Inventory.find(filter)
+        .sort({ timestamp: -1, createdAt: -1, id: -1 })
+        .limit(20)
+        .lean();
+      const masterLookup = await masterLookupForScans(records);
+      const publicRecords = records.map((record) => publicScanWithMaster(record, masterLookup));
+      const uniqueParts = new Set(publicRecords.map((record) => normalizePartNumber(record.normalizedPartNumber || record.partNumber || record.part || '')).filter(Boolean));
+      return res.json({
+        success: true,
+        records: publicRecords,
+        pagination: { page: 1, limit: 20, skip: 0, totalRows: publicRecords.length, totalPages: 1, recentOnly: true },
+        summary: {
+          summaryScope: 'recent',
+          scanRows: publicRecords.length,
+          totalRows: publicRecords.length,
+          totalRecords: publicRecords.length,
+          visibleRows: publicRecords.length,
+          uniqueParts: uniqueParts.size,
+          netAvailableQuantity: null
         }
-      ])
+      });
+    }
+
+    const loadHistoryResults = () => Promise.all([
+      Inventory.find(filter).sort({ timestamp: -1, createdAt: -1, id: -1 }).skip(skip).limit(limit).lean(),
+      Inventory.countDocuments(filter)
     ]);
-    let [records, totalRecords, duplicateCount, totals] = await loadHistoryResults();
+    let [records, totalRecords] = await loadHistoryResults();
     if (exactPartSearch && totalRecords === 0) {
       filter.$and[partSearchClauseIndex] = scanHistoryPartClause(partSearchValue, { exactPart: false });
-      [records, totalRecords, duplicateCount, totals] = await loadHistoryResults();
+      [records, totalRecords] = await loadHistoryResults();
     }
     if (req.query.repair === '1' || req.query.repair === 'true') await repairParsedFields(records);
     const masterLookup = await masterLookupForScans(records);
     const publicRecords = records.map((record) => publicScanWithMaster(record, masterLookup));
-    const aggregateTotals = totals[0] || {};
-    const uniqueParts = (aggregateTotals.uniqueParts || []).map((part) => normalizePartNumber(part || '')).filter(Boolean);
     const normalizedRecords = applyMovementCountRules(uniqueReportScans(publicRecords));
     const visibleTotals = reportTotals(normalizedRecords, {
-      visibleRows: normalizedRecords.length,
-      duplicateCount
+      visibleRows: normalizedRecords.length
     });
-    const inventorySummary = await scanInventorySummary(historyQuery, req);
+    const inventorySummary = await scanInventorySummary(historyQuery, req, filter);
     const partsScanned = Number(inventorySummary.netAvailableQuantity || 0);
     res.json({
       success: true,
@@ -5440,8 +5434,7 @@ router.get('/history', auth.requireAuth, async (req, res) => {
         visiblePartsScanned: visibleTotals.partsScanned,
         totalQuantity: partsScanned,
         netAvailableQuantity: inventorySummary.netAvailableQuantity,
-        databaseQuantity: Number(aggregateTotals.totalQuantity || 0),
-        duplicateCount,
+        databaseQuantity: Number(inventorySummary.totalQuantity || 0),
         unknownPartsCount: visibleTotals.unknownPartsCount,
         inwardCount: visibleTotals.inwardCount,
         outwardCount: visibleTotals.outwardCount,

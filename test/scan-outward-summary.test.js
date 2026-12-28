@@ -114,13 +114,13 @@ test('recent history includes OUTWARD and retains dealer/audit validity filter',
   assert.ok(matchesFilter(stockRow('out1', 'OUTWARD', 1), filter));
   assert.ok(!matchesFilter(stockRow('out1', 'OUTWARD', 1, { auditId: 'OLD' }), filter));
 });
-test('history loading preserves full server totals while rendering ten visible rows', async () => {
-  const records = Array.from({ length: 10 }, (_, i) => stockRow(`in${i}`, 'INWARD', 1));
+test('history loading preserves full search totals while rendering twenty paginated rows', async () => {
+  const records = Array.from({ length: 30 }, (_, i) => stockRow(`in${i}`, 'INWARD', 1));
   const state = {};
   let rendered;
   const context = vm.createContext({ state, URLSearchParams,
     scanHistoryQueryParams: () => new URLSearchParams(),
-    api: async () => ({ records, pagination: { totalPages: 2 }, summary: { scanRows: 16, netAvailableQuantity: 94, uniqueParts: 1, visibleRows: 10 } }),
+    api: async () => ({ records: records.slice(0, 20), pagination: { totalPages: 2 }, summary: { scanRows: 16, totalRows: 30, netAvailableQuantity: 94, uniqueParts: 1, visibleRows: 20 } }),
     sortScanHistoryRecords: rows => rows, mergeScanHistoryRecords: rows => rows,
     scanHistoryQuantity: scan => scan.qty, scanHistoryPartNumber: scan => scan.partNumber,
     setText() {}, $: () => null, enhanceCoreTables() {},
@@ -129,12 +129,12 @@ test('history loading preserves full server totals while rendering ten visible r
   vm.runInContext(extract('public/ui.js', 'function scanHistorySummary(', 'function updateScanHistorySummary('), context);
   vm.runInContext(extract('public/ui.js', 'async function loadScanHistory(', 'function canEditScanDetails('), context);
   await context.loadScanHistory();
-  assert.equal(rendered.rows.length, 10);
+  assert.equal(rendered.rows.length, 20);
   assert.equal(rendered.summary.partsScanned, 94);
   assert.equal(rendered.summary.scanRows, 16);
 });
 
-test('committed outward updates history and debounces dashboard refresh after the save event', async () => {
+test('committed outward updates history without recalculating dashboard totals', async () => {
   const state = { recentRealtimeScanIds: new Set() };
   let refreshes = 0;
   let dashboardRefreshes = 0;
@@ -150,11 +150,9 @@ test('committed outward updates history and debounces dashboard refresh after th
   const outward = stockRow('out1', 'OUTWARD', 1);
   await context.handleNewScan(outward);
   assert.equal(inserted, outward);
-  assert.equal(timers.length, 1, 'the dashboard refresh is scheduled without delaying this handler');
+  assert.equal(timers.length, 0, 'no background full dashboard calculation is scheduled by a scan');
   assert.equal(dashboardRefreshes, 0);
-  await timers[0]();
   assert.equal(refreshes, 0);
-  assert.equal(dashboardRefreshes, 1);
 });
 test('mobile history orders a newly committed remote outward ahead of twenty old local scans', () => {
   const old = Array.from({ length: 20 }, (_, i) => stockRow(`in${i + 1}`, 'INWARD', 1));
