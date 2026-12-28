@@ -288,6 +288,7 @@
     barcodeCaptureQueue: [],
     barcodeLastCaptureKey: '',
     scanHistoryPage: 1,
+    scanHistoryAbortController: null,
     // The history table is paginated in the barcode workspace.  Keep this
     // intent separately from the rendered checkboxes so Select All applies
     // to the entire filtered result, not only the current page.
@@ -2535,7 +2536,7 @@
 
     const beforeHistory = state.scanHistoryRecords || [];
     const beforeStream = state.scanStreamRecords || [];
-    state.scanHistoryRecords = sortScanHistoryRecords(beforeHistory.filter((record) => !matches(record))).slice(0, 500);
+    state.scanHistoryRecords = sortScanHistoryRecords(beforeHistory.filter((record) => !matches(record))).slice(0, 20);
     state.scanStreamRecords = beforeStream.filter((record) => !matches(record)).slice(0, 12);
 
     const historyBody = $('#scanHistoryRows');
@@ -2757,7 +2758,7 @@
       });
       return replaced ? next : [replacement].concat(next);
     };
-    state.scanHistoryRecords = sortScanHistoryRecords(mergeScanHistoryRecords(replace(state.scanHistoryRecords || []))).slice(0, 500);
+    state.scanHistoryRecords = sortScanHistoryRecords(mergeScanHistoryRecords(replace(state.scanHistoryRecords || []))).slice(0, 20);
     state.scanStreamRecords = mergeScanStreamRecords(replace(state.scanStreamRecords || []));
     const historyBody = $('#scanHistoryRows');
     if (historyBody) {
@@ -4140,10 +4141,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function updateScanHistorySummary(records = [], summary = {}) {
     const totals = scanHistorySummary(records, summary);
-    setText('scanHistoryTotalQty', wholeNumber(totals.partsScanned));
-    setText('scanHistoryTotalRows', wholeNumber(totals.scanRows));
-    setText('scanHistoryUniqueParts', wholeNumber(totals.uniqueParts));
-    setText('scanHistoryVisibleRows', wholeNumber(totals.visibleRows));
+    const recentOnly = summary.summaryScope === 'recent';
+    setText('scanHistoryQtyLabel', recentOnly ? 'Search for net quantity' : 'Net available quantity');
+    setText('scanHistoryTotalQty', recentOnly ? '—' : wholeNumber(totals.partsScanned));
+    setText('scanHistoryTotalRows', wholeNumber(recentOnly ? records.length : (summary.totalRows ?? totals.scanRows)));
+    setText('scanHistoryUniqueParts', wholeNumber(recentOnly ? new Set(records.map(scanHistoryPartNumber).filter(Boolean)).size : totals.uniqueParts));
+    setText('scanHistoryVisibleRows', wholeNumber(records.length));
   }
 
   const SCAN_HISTORY_SORT_LABELS = {
@@ -4273,7 +4276,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('scanHistoryTitle', compact ? 'Recent Scan History' : 'Scan History');
     const filters = $('#scanHistoryFilters');
     const searching = Boolean(filters?.elements.part.value || filters?.elements.bin.value || filters?.elements.type.value);
-    setText('scanHistoryScopeBadge', searching || (state.scanHistoryPage || 1) > 1 ? 'Search Results' : 'Last 10 Scans');
+    setText('scanHistoryScopeBadge', searching || (state.scanHistoryPage || 1) > 1 ? 'Search Results' : 'Last 20 Scans');
     bindScanHistorySelection();
   }
 
@@ -4305,7 +4308,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const body = $('#scanHistoryRows');
     if (!body) return;
     configureScanHistoryLayout();
-    const rows = (Array.isArray(records) ? records : []).slice(0, isBarcodeWorkspaceActive() ? 10 : 500);
+    const rows = (Array.isArray(records) ? records : []).slice(0, 20);
     body.innerHTML = rows.length ? rows.map((scan, index) => scanHistoryRow(scan, index)).join('') : `<tr><td colspan="${isBarcodeWorkspaceActive() ? 14 : 18}" class="muted">No scan history found</td></tr>`;
     if (state.scanHistorySelectAllMatching) {
       $$('.scan-history-checkbox', body).forEach((box) => { box.checked = true; });
@@ -4429,8 +4432,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     } else {
       params.delete('dealerCode');
     }
-    if (!params.has('page')) params.set('page', String(state.scanHistoryPage || 1));
-    if (!params.has('limit')) params.set('limit', isBarcodeWorkspaceActive() ? '10' : '100');
+    const hasSearch = Boolean(params.get('part') || params.get('bin') || params.get('type') || params.get('dealer') || params.get('from') || params.get('to'));
+    if (!hasSearch) {
+      params.set('page', '1');
+      params.set('recent', '1');
+    } else {
+      params.set('page', String(state.scanHistoryPage || 1));
+      params.delete('recent');
+    }
+    params.set('limit', '20');
     if (isBarcodeWorkspaceActive()) params.set('partMatch', 'partial');
     return params;
   }
@@ -5303,22 +5313,18 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const params = scanHistoryQueryParams();
     const query = params.toString();
     const requestId = `${Date.now()}:${Math.random()}`;
+    state.scanHistoryAbortController?.abort('superseded-scan-history');
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    state.scanHistoryAbortController = controller;
     state.scanHistoryLoadRequestId = requestId;
     let data;
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        data = await api(`/api/scans/history?${query}`);
-        break;
-      } catch (error) {
-        lastError = error;
-        const retryable = !Number(error?.status) || Number(error.status) === 429 || Number(error.status) >= 500;
-        if (!retryable || attempt === 2) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
-      }
+    try {
+      data = await api(`/api/scans/history?${query}`, { signal: controller?.signal, timeoutMs: 12000 });
+    } catch (error) {
+      if (controller?.signal.aborted) return;
+      throw error;
     }
-    if (!data) throw lastError || new Error('Scan history could not be loaded');
-    if (state.scanHistoryLoadRequestId !== requestId) return;
+    if (!data || state.scanHistoryLoadRequestId !== requestId || controller?.signal.aborted) return;
     const records = sortScanHistoryRecords(mergeScanHistoryRecords(data.records || []));
     state.scanHistoryRecords = records;
     state.scanHistoryPagination = data.pagination || {};
@@ -5329,6 +5335,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     state.scanHistorySummary = { ...(data.summary || {}), ...summary };
     renderScanHistoryRecords(records, state.scanHistorySummary);
     enhanceCoreTables();
+    if (state.scanHistoryAbortController === controller) state.scanHistoryAbortController = null;
   }
 
   function canEditScanDetails(scan = {}) {
@@ -5659,6 +5666,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   function prependScanHistory(scan = {}) {
     const body = $('#scanHistoryRows');
     if (!body || !activeAuditMatchesScan(scan)) return;
+    // A server-paginated search is a snapshot. Keep it stable until the user
+    // changes the query; locally inserting a scan would corrupt its totals.
+    if (scanHistoryPageIsSearch()) return;
     if (!scanMatchesScanHistoryFilters(scan)) return;
     if (body.querySelector('.muted')) body.innerHTML = '';
     const recordKey = scanHistoryRecordKey(scan);
@@ -5666,11 +5676,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const nextRecords = alreadyVisible
       ? (state.scanHistoryRecords || []).map((item) => scanHistoryRecordKey(item) === recordKey ? scan : item)
       : [scan].concat(state.scanHistoryRecords || []);
-    state.scanHistoryRecords = sortScanHistoryRecords(mergeScanHistoryRecords(nextRecords)).slice(0, isBarcodeWorkspaceActive() ? 10 : 500);
+    state.scanHistoryRecords = sortScanHistoryRecords(mergeScanHistoryRecords(nextRecords)).slice(0, 20);
     const summary = { ...state.scanHistorySummary, visibleRows: state.scanHistoryRecords.length };
     state.scanHistorySummary = summary;
     renderScanHistoryRecords(state.scanHistoryRecords, state.scanHistorySummary);
     enhanceCoreTables();
+  }
+
+  function scanHistoryPageIsSearch() {
+    const params = scanHistoryQueryParams();
+    return !params.has('recent');
   }
 
   async function repairSyncStatus() {
@@ -10003,9 +10018,19 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const params = partSearchParams(page);
     state.masterSearch = { ...state.masterSearch, q: params.get('partNumber') || '', page, limit: state.masterSearch.limit || 10 };
     const box = $('#partSearchMessage');
+    if (!hasPartSearchFilter()) {
+      state.masterSearchRows = [];
+      $('#partMasterResultsCard').hidden = true;
+      $('#partMasterRows').innerHTML = '';
+      if (box) {
+        box.className = 'form-message';
+        box.textContent = 'Enter search criteria to load catalogue parts.';
+      }
+      return;
+    }
     if (box) {
       box.className = 'form-message loading';
-      box.textContent = hasPartSearchFilter() ? 'Searching master data...' : 'Loading all master parts...';
+      box.textContent = 'Searching master data...';
     }
     const data = await api(`/api/master/search?${params.toString()}`);
     if (requestId !== state.partSearchRequestId) return;
@@ -15628,7 +15653,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       }
     }
     if (viewId === 'master') {
-      const searchJobs = [loadPartSearchFilters(), loadParts(1)];
+      // Opening Master prepares its search controls. Catalogue rows load only
+      // after an explicit search, not as a tab side effect.
+      if ($('#partMasterResultsCard')) $('#partMasterResultsCard').hidden = true;
+      const searchJobs = [loadPartSearchFilters()];
       if (isAdmin() && (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:user-management']?.view === true)) searchJobs.push(loadUsers());
       if (normalizeUiRole(state.user?.role) === 'super_admin') searchJobs.push(loadAuthSessionSettings());
       if (normalizeUiRole(state.user?.role) === 'super_admin' || state.effectiveAccess['function:part-master-import']?.import === true) searchJobs.push(loadCatalogueRequiredColumns());
@@ -16991,6 +17019,11 @@ if (expectedBin && expectedDealer &&
       state.scanHistoryPage = 1;
       loadScanHistory().catch((error) => toast(error.message, 'error'));
     });
+    $('#scanHistoryViewFullReportBtn')?.addEventListener('click', () => {
+      const reportType = $('#reportTypeSelect');
+      if (reportType) reportType.value = 'scan-register';
+      openView('reports');
+    });
     $('#scanHistoryPrev')?.addEventListener('click', () => {
       state.scanHistoryPage = Math.max(1, (state.scanHistoryPage || 1) - 1);
       loadScanHistory().catch((error) => toast(error.message, 'error'));
@@ -17762,7 +17795,8 @@ if (expectedBin && expectedDealer &&
     $('#partClearSearchBtn')?.addEventListener('click', () => {
       clearTimeout(partSearchTimer);
       $('#partSearchForm').reset();
-      $('#partPageSize').value = '10'; state.masterSearch.limit = 10; clearPartSearch(); loadParts(1).catch((error) => toast(error.message, 'error'));
+      $('#partPageSize').value = '10'; state.masterSearch.limit = 10; clearPartSearch();
+      $('#partMasterResultsCard').hidden = true;
       const menu = $('#partMasterSuggestMenu');
       if (menu) menu.style.display = 'none';
     });

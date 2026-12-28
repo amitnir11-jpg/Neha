@@ -521,7 +521,7 @@
         </div>
 
         <section class="card scan-history-card">
-          <div class="card-head scan-history-head"><div class="scan-history-heading"><h2 id="scanHistoryTitle">Scan History</h2><span id="scanHistoryScopeBadge">Last 10 Scans</span><button id="scanHistoryResetLayout" class="btn light" type="button">Reset Column Layout</button></div><div class="actions"><button id="scanHistoryDeleteSelectedBtn" class="btn danger-soft admin-only" type="button">Delete Selected</button><button id="scanHistoryDeleteUnknownBtn" class="btn danger-soft admin-only" type="button">Delete Unknown Parts</button><button id="scanHistoryDeleteDealerBtn" class="btn danger-soft admin-only" type="button">Delete by Dealer Code</button></div></div>
+          <div class="card-head scan-history-head"><div class="scan-history-heading"><h2 id="scanHistoryTitle">Scan History</h2><span id="scanHistoryScopeBadge">Last 20 Scans</span><button id="scanHistoryResetLayout" class="btn light" type="button">Reset Column Layout</button></div><div class="actions"><button id="scanHistoryViewFullReportBtn" class="btn light" type="button">View Full Report</button><button id="scanHistoryDeleteSelectedBtn" class="btn danger-soft admin-only" type="button">Delete Selected</button><button id="scanHistoryDeleteUnknownBtn" class="btn danger-soft admin-only" type="button">Delete Unknown Parts</button><button id="scanHistoryDeleteDealerBtn" class="btn danger-soft admin-only" type="button">Delete by Dealer Code</button></div></div>
           <form id="scanHistoryFilters" class="filter-grid">
             <label>Search Part Number<input name="part" placeholder="Enter part number to search..." autocomplete="off"></label>
             <label>Search Bin<input name="bin" placeholder="Enter bin location..." autocomplete="off"></label>
@@ -531,7 +531,7 @@
             <div class="actions scan-history-filter-actions"><button id="scanHistorySearchBtn" class="btn primary" type="submit">Search</button><button id="scanHistoryClearBtn" class="btn light" type="button">Clear</button></div>
           </form>
           <div class="metric-grid four scan-history-summary">
-            <div class="metric mini"><span>Net available quantity</span><strong id="scanHistoryTotalQty">0</strong></div>
+            <div class="metric mini"><span id="scanHistoryQtyLabel">Search for net quantity</span><strong id="scanHistoryTotalQty">—</strong></div>
             <div class="metric mini"><span>Scan rows</span><strong id="scanHistoryTotalRows">0</strong></div>
             <div class="metric mini"><span>Unique parts</span><strong id="scanHistoryUniqueParts">0</strong></div>
             <div class="metric mini"><span>Visible rows</span><strong id="scanHistoryVisibleRows">0</strong></div>
