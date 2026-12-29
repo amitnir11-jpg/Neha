@@ -45,5 +45,8 @@ test('mobile correction route targets the existing scan through the audited modi
   assert.match(route, /scanModification\.updateScan\(scan/);
   assert.match(route, /mobileCorrection: mobileUser/);
   assert.match(route, /BIN_CORRECTION_BREAKS_LEDGER/);
+  assert.match(route, /refreshMobileCorrectionProjections\(updated, dealerCode\)/);
+  assert.doesNotMatch(route, /await refreshMobileCorrectionProjections/);
+  assert.doesNotMatch(source.slice(0, start), /recoverStockBins\(dealerCode\)/);
   assert.doesNotMatch(route, /Inventory\.create\(|Inventory\.insertMany\(/);
 });

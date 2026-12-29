@@ -521,14 +521,18 @@ router.post('/realtime-scan', auth.requireAuth, processMobileScan);
 
 // Corrections target the existing inventory row by its server scan identifier.
 // The correction id and expected version make automatic offline retries safe.
-async function refreshMobileCorrectionProjections(scan = {}, dealerCode = '') {
-  await require('../services/PartBinLocationService').rebuildPartBinLocations({
+function refreshMobileCorrectionProjections(scan = {}, dealerCode = '') {
+  const scope = {
     dealerCode,
     auditId: clean(scan.auditId),
     partNumber: clean(scan.normalizedPartNumber || scan.partNumber || scan.part)
-  }).catch(error => console.warn('[MOBILE CORRECTION] part-bin projection refresh failed', error.message));
-  await require('../services/CentralBinService').recoverStockBins(dealerCode)
-    .catch(error => console.warn('[MOBILE CORRECTION] bin ledger refresh failed', error.message));
+  };
+  // The scan row is the stock ledger. Refresh only its derived part/bin view
+  // after replying; a correction must not wait for a dealer-wide stock rebuild.
+  setImmediate(() => {
+    require('../services/PartBinLocationService').rebuildPartBinLocations(scope)
+      .catch(error => console.warn('[MOBILE CORRECTION] part-bin projection refresh failed', error.message));
+  });
 }
 
 router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
@@ -559,7 +563,6 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       }
     }
     if (scan.lastCorrectionId === correctionId) {
-      await refreshMobileCorrectionProjections(scan, dealerCode);
       return res.json({ success: true, scan, alreadyApplied: true });
     }
     if (scan.auditId) {
@@ -662,7 +665,7 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       mobileCorrection: mobileUser,
       deviceId
     });
-    await refreshMobileCorrectionProjections(updated, dealerCode);
+    refreshMobileCorrectionProjections(updated, dealerCode);
     return res.json({ success: true, scan: updated, message: 'Scan correction saved.' });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, code: error.code || '', message: error.message || 'Could not update scan record.' });
