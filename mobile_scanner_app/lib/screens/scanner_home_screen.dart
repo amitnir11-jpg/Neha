@@ -93,6 +93,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   bool _scanReady = false;
   bool _syncInFlight = false;
   bool _syncRequested = false;
+  Completer<void>? _syncCompletion;
   Timer? _liveRefreshTimer;
   Timer? _binCreateTimer;
   bool _duplicateDialogOpen = false;
@@ -469,8 +470,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     // completes instead of waiting for the two-minute background timer.
     if (_syncInFlight) {
       _syncRequested = true;
+      await _syncCompletion?.future;
       return;
     }
+    final completion = Completer<void>();
+    _syncCompletion = completion;
     setState(() {
       _syncInFlight = true;
       if (!silent) {
@@ -535,7 +539,15 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       final syncAgain = _syncRequested;
       _syncRequested = false;
       if (syncAgain && mounted) {
-        unawaited(_syncPending(silent: true));
+        try {
+          await _syncPending(silent: true);
+        } catch (error) {
+          debugPrint('[SYNC] queued retry failed: $error');
+        }
+      }
+      if (!completion.isCompleted) completion.complete();
+      if (identical(_syncCompletion, completion)) {
+        _syncCompletion = null;
       }
     }
   }
