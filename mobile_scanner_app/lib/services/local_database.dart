@@ -95,6 +95,25 @@ class LocalDatabase {
         where: 'localId = ?', whereArgs: [record.localId]);
   }
 
+  /// A recent server record need not already exist in this phone's database.
+  /// Persist the pending edit atomically before attempting any network call.
+  Future<void> saveCorrection(ScanRecord record) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert('scans', record.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+      await txn.update('scans', record.toMap(),
+          where: 'localId = ?', whereArgs: [record.localId]);
+    });
+  }
+
+  Future<ScanRecord?> scanById(String localId) async {
+    final db = await database;
+    final rows = await db.query('scans',
+        where: 'localId = ?', whereArgs: [localId], limit: 1);
+    return rows.isEmpty ? null : ScanRecord.fromMap(rows.first);
+  }
+
   Future<void> updateResolvedScans(List<ScanRecord> records) async {
     if (records.isEmpty) return;
     final db = await database;
@@ -112,7 +131,7 @@ class LocalDatabase {
     final rows = await db.query(
       'scans',
       where: includeFailed
-          ? 'status IN (?, ?) AND scanType != ?'
+          ? "(status = ? OR (status = ? AND COALESCE(serverSyncId, '') = '')) AND scanType != ?"
           : 'status = ? AND scanType != ?',
       whereArgs: includeFailed
           ? ['Pending', 'Failed', 'VERIFICATION']
@@ -135,8 +154,13 @@ class LocalDatabase {
 
   Future<List<ScanRecord>> pendingCorrections({int limit = 200}) async {
     final db = await database;
-    final rows =
-        await db.query('scans', orderBy: 'createdAt DESC', limit: limit);
+    // Query the correction queue directly so older unsynced edits cannot be
+    // hidden by a long list of newer ordinary scans.
+    final rows = await db.query('scans',
+        where: 'status = ?',
+        whereArgs: ['Correction Pending'],
+        orderBy: 'createdAt ASC',
+        limit: limit);
     return rows
         .map(ScanRecord.fromMap)
         .where((record) => record.metadata['pendingCorrection'] is Map)

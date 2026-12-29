@@ -198,10 +198,12 @@ class SyncService {
           expectedUpdatedAt: (pending['expectedUpdatedAt'] ?? '').toString(),
         );
         correctionServerReached = true;
-        final serverScan = response['scan'] is Map
-            ? ScanRecord.fromServerMap(
-                Map<String, dynamic>.from(response['scan'] as Map))
-            : record;
+        if (response['success'] != true || response['scan'] is! Map) {
+          throw ApiException('Correction confirmation missing from server',
+              retryable: true);
+        }
+        final serverScan = ScanRecord.fromServerMap(
+            Map<String, dynamic>.from(response['scan'] as Map));
         final metadata = Map<String, dynamic>.from(record.metadata)
           ..remove('pendingCorrection');
         metadata.addAll(serverScan.metadata);
@@ -219,9 +221,18 @@ class SyncService {
         corrected++;
       } on ApiException catch (error) {
         if (error.statusCode != null) correctionServerReached = true;
-        if (error.statusCode != null &&
-            error.statusCode! >= 400 &&
-            error.statusCode! < 500) {
+        final status = error.statusCode;
+        // A missing route during a rolling server deployment (or an expired
+        // session / temporary failure) must retain the correction for retry.
+        // A genuine validation or record-not-found result is terminal.
+        final temporary = status == null ||
+            status == 401 ||
+            status == 408 ||
+            status == 429 ||
+            status >= 500 ||
+            (status == 404 &&
+                error.message.toLowerCase().contains('api endpoint not found'));
+        if (!temporary && status != null && status >= 400 && status < 500) {
           final metadata = Map<String, dynamic>.from(record.metadata)
             ..remove('pendingCorrection');
           final previousQuantity = int.tryParse(
@@ -231,6 +242,10 @@ class SyncService {
               (pending['previousBinLocation'] ?? record.binLocation).toString();
           await database.updateResolvedScan(record.copyWith(
             status: 'Failed',
+            // This is a failed edit to an existing server row, not a new scan.
+            serverSyncId: record.serverSyncId.isNotEmpty
+                ? record.serverSyncId
+                : record.localId,
             quantity: previousQuantity,
             binLocation: previousBin,
             metadata: metadata,
@@ -239,6 +254,8 @@ class SyncService {
           correctionFailureMessage = error.message;
         } else {
           correctionRetryPending = true;
+          await database.updateResolvedScan(record.copyWith(
+              status: 'Correction Pending', errorMessage: error.message));
         }
       } catch (_) {
         correctionRetryPending = true;
@@ -450,7 +467,7 @@ class SyncService {
               : correctionRetryPending
                   ? 'Correction sync is still pending'
                   : (data['message'] ?? 'Sync completed').toString(),
-          synced: synced,
+          synced: synced + corrected,
           serverReached: true,
           hasClockSkew: hasClockSkew,
           duplicateRecords: duplicateRecords);

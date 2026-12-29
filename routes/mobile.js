@@ -38,7 +38,7 @@ const MOBILE_SCAN_SELECT = [
   'qty quantity mrp scanMRP manualMRP valuationMRP valuationSource finalInventoryValue finalMRP currentCatalogueMRP currentCatalogueDLC dlc',
   'bin binLocation autoDetectedBin binSelectionMode stockDeductedFromBin returnedToBin sourceBin sourceFittedScanId regdNo jobCardNo isFitted fittedQty fittedLocation fittedStatus billedAt returnedAt status type scanType movementType activeInventory remainingQty',
   'upiId upiNo upiCode dealerCode dealerName auditId rawScan rawScanString rawBarcode rawQR rawUpi',
-  'deviceId deviceName entryChannel userId loginId staffName userName role timestamp scanTime createdAt',
+  'deviceId deviceName entryChannel userId loginId staffName userName role timestamp scanTime createdAt updatedAt',
   'syncStatus synced isSynced scanStatus source scanMode warnings remarks masterFound masterMatch isMasterMatched'
 ].join(' ');
 
@@ -297,7 +297,7 @@ function mobileItem(scan) {
     id: scan.rawScan || scan.rawScanString || scan.uniqueScanId || String(scan._id),
     _id: clean(scan._id || scan.id),
     uniqueScanId: clean(scan.uniqueScanId || scan.scanId),
-    scanId: clean(scan.scanId || scan.uniqueScanId),
+    scanId: clean(scan.scanId || scan.uniqueScanId || scan.syncKey || scan._id),
     auditId: clean(scan.auditId),
     deviceId: clean(scan.deviceId),
     deviceName: clean(scan.deviceName),
@@ -337,6 +337,7 @@ function mobileItem(scan) {
     rawScanString: scan.rawScanString || scan.rawScan || '',
     timestamp,
     scanTime: scan.scanTime || scan.timestamp || timestamp,
+    updatedAt: scan.updatedAt || timestamp,
     syncStatus: scan.syncStatus || (scan.synced || scan.isSynced ? 'synced' : 'pending'),
     isSynced: true,
     isDuplicate: false

@@ -12,7 +12,7 @@ import '../models/scan_record.dart';
 import '../models/session.dart';
 import 'settings_store.dart';
 
-const mobileAppVersionName = 'Daksh Scan Lite v1.2.50';
+const mobileAppVersionName = 'Daksh Scan Lite v1.2.51';
 
 class ApiException implements Exception {
   ApiException(this.message,
@@ -288,10 +288,22 @@ class ApiClient {
     required Map<String, String> headers,
     Map<String, dynamic>? body,
   }) {
-    if (method == 'POST') {
-      return client.post(uri, headers: headers, body: jsonEncode(body ?? {}));
+    // Preserve the caller's HTTP verb. Corrections use PATCH and security
+    // question updates use PUT; neither can be sent as a GET.
+    switch (method.toUpperCase()) {
+      case 'GET':
+        return client.get(uri, headers: headers);
+      case 'POST':
+        return client.post(uri, headers: headers, body: jsonEncode(body ?? {}));
+      case 'PATCH':
+        return client.patch(uri, headers: headers, body: jsonEncode(body ?? {}));
+      case 'PUT':
+        return client.put(uri, headers: headers, body: jsonEncode(body ?? {}));
+      case 'DELETE':
+        return client.delete(uri, headers: headers, body: jsonEncode(body ?? {}));
+      default:
+        throw ArgumentError.value(method, 'method', 'Unsupported HTTP method');
     }
-    return client.get(uri, headers: headers);
   }
 
   Future<Map<String, dynamic>> health() => _request('/api/health', auth: false);
