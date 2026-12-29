@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const User = require('../models/User');
 const Setting = require('../models/Setting');
 const AuditLog = require('../models/AuditLog');
-const { withDatabaseTransaction } = require('./prisma');
+const prismaService = require('./prisma');
+const { withDatabaseTransaction } = prismaService;
 
 const SESSION_SETTINGS_KEY = 'auth-session-management';
 const DEFAULT_SESSION_SETTINGS = {
@@ -128,6 +129,14 @@ function canForceLogoutRole(actorRole, targetRole) {
 
 async function audit(eventType, user, req, extras = {}) {
   const forcedByAdmin = eventType === 'auth.force_logout' && req?.user;
+  let dealerCode = clean(extras.dealerCode || req?.body?.dealerCode || user?.activeSessionDealerCode).toUpperCase();
+  if (dealerCode) {
+    const retiredDealer = await prismaService.getPrismaClient().deletedDealer.findUnique({
+      where: { targetDealerCode: dealerCode },
+      select: { id: true }
+    });
+    if (retiredDealer) dealerCode = '';
+  }
   return AuditLog.create({
     eventType,
     module: 'authentication',
@@ -137,7 +146,7 @@ async function audit(eventType, user, req, extras = {}) {
     actorRole: clean(forcedByAdmin ? req.user.role : user?.role),
     sessionId: clean(extras.sessionId),
     deviceId: clean(extras.deviceId || req?.body?.deviceId || user?.activeSessionDeviceId),
-    dealerCode: clean(extras.dealerCode || req?.body?.dealerCode || user?.activeSessionDealerCode).toUpperCase(),
+    dealerCode,
     ipAddress: clean(req?.ip || req?.socket?.remoteAddress),
     userAgent: clean(req?.headers?.['user-agent']),
     message: clean(extras.message),

@@ -39,6 +39,18 @@ class ScanRecord {
   final String errorMessage;
   final Map<String, dynamic> metadata;
 
+  String get serverRecordId {
+    for (final value in [
+      metadata['serverRecordId'],
+      metadata['id'],
+      metadata['_id'],
+    ]) {
+      final id = _string(value);
+      if (id.isNotEmpty) return id;
+    }
+    return localId;
+  }
+
   ScanRecord copyWith(
       {String? status,
       String? partNumber,
@@ -86,6 +98,7 @@ class ScanRecord {
         'serverSyncId': serverSyncId,
         'errorMessage': errorMessage,
         'metadata': jsonEncode(metadata),
+        'hasPendingCorrection': metadata['pendingCorrection'] is Map ? 1 : 0,
       };
 
   factory ScanRecord.fromMap(Map<String, Object?> map) {
@@ -223,6 +236,12 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
   final metadata = <String, dynamic>{};
   final direct = _metadataMap(map['metadata']);
   metadata.addAll(direct);
+  final serverRecordId = _string(map['id']).isNotEmpty
+      ? _string(map['id'])
+      : _string(map['_id']);
+  if (serverRecordId.isNotEmpty) {
+    metadata['serverRecordId'] = serverRecordId;
+  }
   for (final key in [
     'moq',
     'mrp',

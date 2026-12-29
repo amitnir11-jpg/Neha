@@ -1,6 +1,18 @@
 # Daksh Mobile Sync Implementation
 
-The Android app source is not present in this workspace. Apply the following Room, Retrofit, repository, and UI changes in the mobile project to stop null crashes, skip corrupted rows, handle duplicate server records, and prevent double sync clicks.
+> The Kotlin/Room examples below are a legacy reference and are not used by the current APK. The production and testing scanners are Flutter apps in `../mobile_scanner_app`.
+
+The current correction flow is implemented in:
+
+- `../mobile_scanner_app/lib/screens/scanner_home_screen.dart` — edit UI and immediate local persistence.
+- `../mobile_scanner_app/lib/services/api_client.dart` — `PATCH /api/mobile/scan/:scanId/correction`.
+- `../mobile_scanner_app/lib/services/local_database.dart` — durable SQLite queue and pending-correction index.
+- `../mobile_scanner_app/lib/services/sync_service.dart` — serialized correction delivery, server acknowledgment, failure display, and retry queue.
+- `../routes/mobile.js` and `../services/ScanModificationService.js` — dealer/audit/device authorization, idempotent update of the existing row, and audit/realtime invalidation.
+
+The client uses the server row ID returned by scan sync, falling back to the existing client scan ID for older queued records. Transient failures are retained locally and retried with bounded exponential backoff; the client reports `Synced` only when the correction response includes the committed scan. Offline rows remain queued for later synchronization.
+
+The API client must preserve the requested HTTP verb. The correction endpoint is registered as `PATCH`; sending a `GET` to that path returns a route-not-found response and leaves the local correction queued.
 
 ## InventoryItem.kt
 

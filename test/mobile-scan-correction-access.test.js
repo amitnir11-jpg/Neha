@@ -44,6 +44,9 @@ test('mobile correction route targets the existing scan through the audited modi
   const route = source.slice(start, end);
   assert.match(route, /Inventory\.findOne\(/);
   assert.match(route, /scanModification\.updateScan\(scan/);
+  assert.match(route, /lastCorrectionId: \{ \$ne: correctionId \}/);
+  assert.match(route, /alreadyApplied: true/);
+  assert.match(route, /code: 'SCAN_CHANGED'/);
   assert.match(route, /mobileCorrection: mobileUser/);
   assert.match(route, /BIN_CORRECTION_BREAKS_LEDGER/);
   assert.match(route, /getAvailableQrStock\(dealerCode, \{ partNumber: correctedPart \}\)/);
@@ -52,6 +55,16 @@ test('mobile correction route targets the existing scan through the audited modi
   assert.doesNotMatch(route, /await refreshMobileCorrectionProjections/);
   assert.doesNotMatch(source.slice(0, start), /recoverStockBins\(dealerCode\)/);
   assert.doesNotMatch(route, /Inventory\.create\(|Inventory\.insertMany\(/);
+});
+
+test('mobile sync acknowledgment returns the stable row ID and concurrency version', () => {
+  const source = fs.readFileSync('routes/sync.js', 'utf8');
+  const start = source.indexOf('function scanPublicDebug(');
+  const end = source.indexOf('\nfunction incomingScansFromBody', start);
+  assert.ok(start >= 0 && end > start);
+  const response = source.slice(start, end);
+  assert.match(response, /id: scan\._id/);
+  assert.match(response, /updatedAt: scan\.updatedAt/);
 });
 
 test('correction stock validation loads only the affected part records', async () => {

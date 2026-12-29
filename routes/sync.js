@@ -736,6 +736,7 @@ function scanPublicDebug(scan = {}) {
     timestamp: scan.timestamp,
     scanTime: scan.scanTime || scan.timestamp,
     createdAt: scan.createdAt,
+    updatedAt: scan.updatedAt,
     mrp: Number(scan.mrp || 0),
     scanMRP: Number(scan.scanMRP || 0),
     manualMRP: Number(scan.manualMRP || 0),

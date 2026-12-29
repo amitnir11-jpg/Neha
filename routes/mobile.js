@@ -668,11 +668,34 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
     if (!Object.prototype.hasOwnProperty.call(update, 'quantity') && !Object.prototype.hasOwnProperty.call(update, 'binLocation')) {
       return res.status(400).json({ success: false, message: 'No correction was provided.' });
     }
-    const updated = await scanModification.updateScan(scan, { $set: update }, req, {
-      action: 'MOBILE_SCAN_CORRECTION', reason, remarks: clean(req.body.remarks),
-      mobileCorrection: mobileUser,
-      deviceId
-    });
+    let updated;
+    try {
+      updated = await scanModification.updateScan(scan, { $set: update }, req, {
+        action: 'MOBILE_SCAN_CORRECTION', reason, remarks: clean(req.body.remarks),
+        mobileCorrection: mobileUser,
+        deviceId,
+        filter: {
+          lastCorrectionId: { $ne: correctionId },
+          ...(scan.updatedAt ? { updatedAt: scan.updatedAt } : {})
+        }
+      });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      const current = await Inventory.findOne({ dealerCode, $or: [
+        { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId }, { syncKey: scanId }, { clientScanId: scanId }
+      ] }).lean();
+      if (current?.lastCorrectionId === correctionId) {
+        return res.json({ success: true, scan: current, alreadyApplied: true });
+      }
+      if (current) {
+        return res.status(409).json({
+          success: false,
+          code: 'SCAN_CHANGED',
+          message: 'This scan changed on the server. Refresh it before editing again.'
+        });
+      }
+      throw error;
+    }
     refreshMobileCorrectionProjections(updated, dealerCode);
     return res.json({ success: true, scan: updated, message: 'Scan correction saved.' });
   } catch (error) {

@@ -2,6 +2,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 
 import '../models/scan_record.dart';
 import 'api_client.dart';
+import 'correction_retry_policy.dart';
 import 'local_database.dart';
 import 'settings_store.dart';
 
@@ -172,6 +173,40 @@ class SyncService {
     }
   }
 
+  Future<bool> _saveCorrectionFailure(
+    ScanRecord record,
+    Map<String, dynamic> pending,
+    String message, {
+    required bool retryable,
+  }) async {
+    final attempt = (int.tryParse('${pending['retryCount'] ?? 0}') ?? 0) + 1;
+    final shouldRetry =
+        CorrectionRetryPolicy.canRetry(retryable: retryable, attempt: attempt);
+    final updatedPending = Map<String, dynamic>.from(pending)
+      ..['retryCount'] = attempt
+      ..['nextAttemptAt'] = shouldRetry
+          ? DateTime.now()
+              .add(CorrectionRetryPolicy.delayForAttempt(attempt))
+              .toUtc()
+              .toIso8601String()
+          : '';
+    final metadata = Map<String, dynamic>.from(record.metadata)
+      ..['pendingCorrection'] = updatedPending;
+    await database.updateResolvedScan(record.copyWith(
+      status: shouldRetry ? 'Correction Pending' : 'Failed',
+      quantity: shouldRetry
+          ? record.quantity
+          : int.tryParse('${pending['previousQuantity'] ?? record.quantity}') ??
+              record.quantity,
+      binLocation: shouldRetry
+          ? record.binLocation
+          : (pending['previousBinLocation'] ?? record.binLocation).toString(),
+      metadata: metadata,
+      errorMessage: message,
+    ));
+    return shouldRetry;
+  }
+
   Future<SyncResult> _syncPendingBatch({required bool includeFailed}) async {
     if (!await hasNetwork) {
       return SyncResult(false, 'Offline', synced: 0, serverReached: false);
@@ -179,14 +214,43 @@ class SyncService {
 
     var corrected = 0;
     var correctionRetryPending = false;
+    var correctionDeferred = false;
+    var correctionRetryMessage = '';
     var correctionFailureMessage = '';
     var correctionServerReached = false;
-    for (final record in await database.pendingCorrections()) {
+    for (final queuedRecord
+        in await database.pendingCorrections(includeFailed: includeFailed)) {
+      var record = queuedRecord;
       final pending = Map<String, dynamic>.from(
           record.metadata['pendingCorrection'] as Map);
+      final explicitRetry = record.status == 'Failed' && includeFailed;
+      if (!explicitRetry &&
+          !CorrectionRetryPolicy.isDue(pending['nextAttemptAt'])) {
+        correctionDeferred = true;
+        continue;
+      }
+      if (explicitRetry) {
+        pending
+          ..['retryCount'] = 0
+          ..['nextAttemptAt'] = '';
+        record = record.copyWith(
+          status: 'Correction Pending',
+          quantity: pending['quantity'] == null
+              ? record.quantity
+              : int.tryParse('${pending['quantity']}') ?? record.quantity,
+          binLocation:
+              (pending['binLocation'] ?? record.binLocation).toString(),
+          metadata: {
+            ...record.metadata,
+            'pendingCorrection': pending,
+          },
+          errorMessage: '',
+        );
+        await database.updateResolvedScan(record);
+      }
       try {
         final response = await ApiClient(settings).correctScan(
-          scanId: record.localId,
+          scanId: record.serverRecordId,
           dealerCode: record.dealerCode,
           deviceId: record.deviceId,
           correctionId: (pending['correctionId'] ?? '').toString(),
@@ -222,43 +286,36 @@ class SyncService {
       } on ApiException catch (error) {
         if (error.statusCode != null) correctionServerReached = true;
         final status = error.statusCode;
-        // A missing route during a rolling server deployment (or an expired
-        // session / temporary failure) must retain the correction for retry.
-        // A genuine validation or record-not-found result is terminal.
-        final temporary = status == null ||
-            status == 401 ||
-            status == 408 ||
-            status == 429 ||
-            status >= 500 ||
-            (status == 404 &&
-                error.message.toLowerCase().contains('api endpoint not found'));
-        if (!temporary && status != null && status >= 400 && status < 500) {
-          final metadata = Map<String, dynamic>.from(record.metadata)
-            ..remove('pendingCorrection');
-          final previousQuantity = int.tryParse(
-                  '${pending['previousQuantity'] ?? record.quantity}') ??
-              record.quantity;
-          final previousBin =
-              (pending['previousBinLocation'] ?? record.binLocation).toString();
-          await database.updateResolvedScan(record.copyWith(
-            status: 'Failed',
-            // This is a failed edit to an existing server row, not a new scan.
-            serverSyncId: record.serverSyncId.isNotEmpty
-                ? record.serverSyncId
-                : record.localId,
-            quantity: previousQuantity,
-            binLocation: previousBin,
-            metadata: metadata,
-            errorMessage: error.message,
-          ));
-          correctionFailureMessage = error.message;
-        } else {
+        if (error.statusCode == 401) await settings.clearSession();
+        final missingRoute = status == 404 &&
+            error.message.toLowerCase().contains('api endpoint not found');
+        final retryable = status == 404
+            ? missingRoute
+            : status == 401
+                ? false
+                : error.retryable || status == 408 || status == 429;
+        final retry = await _saveCorrectionFailure(
+          record,
+          pending,
+          error.message,
+          retryable: retryable,
+        );
+        if (retry) {
           correctionRetryPending = true;
-          await database.updateResolvedScan(record.copyWith(
-              status: 'Correction Pending', errorMessage: error.message));
+          correctionRetryMessage = error.message;
+        } else {
+          correctionFailureMessage = error.message;
         }
-      } catch (_) {
-        correctionRetryPending = true;
+      } catch (error) {
+        final retry = await _saveCorrectionFailure(
+            record, pending, error.toString(),
+            retryable: true);
+        if (retry) {
+          correctionRetryPending = true;
+          correctionRetryMessage = error.toString();
+        } else {
+          correctionFailureMessage = error.toString();
+        }
       }
     }
 
@@ -282,7 +339,16 @@ class SyncService {
             synced: corrected, serverReached: true);
       }
       if (correctionRetryPending) {
-        return SyncResult(false, 'Correction sync is still pending',
+        return SyncResult(
+            false,
+            correctionRetryMessage.isEmpty
+                ? 'Correction pending - retry scheduled'
+                : 'Correction pending - retry scheduled: $correctionRetryMessage',
+            synced: corrected,
+            serverReached: correctionServerReached);
+      }
+      if (correctionDeferred) {
+        return SyncResult(false, 'Correction pending - retry scheduled',
             synced: corrected, serverReached: correctionServerReached);
       }
       try {
@@ -458,15 +524,20 @@ class SyncService {
         }
       }
 
-      final correctionOk =
-          correctionFailureMessage.isEmpty && !correctionRetryPending;
+      final correctionOk = correctionFailureMessage.isEmpty &&
+          !correctionRetryPending &&
+          !correctionDeferred;
       return SyncResult(
           correctionOk,
           correctionFailureMessage.isNotEmpty
               ? correctionFailureMessage
               : correctionRetryPending
-                  ? 'Correction sync is still pending'
-                  : (data['message'] ?? 'Sync completed').toString(),
+                  ? correctionRetryMessage.isEmpty
+                      ? 'Correction pending - retry scheduled'
+                      : 'Correction pending - retry scheduled: $correctionRetryMessage'
+                  : correctionDeferred
+                      ? 'Correction pending - retry scheduled'
+                      : (data['message'] ?? 'Sync completed').toString(),
           synced: synced + corrected,
           serverReached: true,
           hasClockSkew: hasClockSkew,

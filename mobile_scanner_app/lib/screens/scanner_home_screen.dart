@@ -1615,7 +1615,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
   String _scanSecondaryLine(ScanRecord scan) {
     if (scan.metadata['pendingCorrection'] is Map) {
-      return 'Correction saved locally. Pending server sync.';
+      if (scan.errorMessage.isNotEmpty) return scan.errorMessage;
+      return _online
+          ? 'Correction pending - retry scheduled'
+          : 'Pending - Offline';
     }
     if (scan.status == 'Duplicate') {
       return scan.serverSyncId.isNotEmpty ? 'Synced' : 'Duplicate';
@@ -1837,6 +1840,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         binLocation: correctedBin,
         metadata: metadata,
         errorMessage: '');
+    _setStatus('Saving correction...', Colors.blue);
     if (serverBacked) {
       await _database.saveCorrection(updated);
     } else {
@@ -1875,7 +1879,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                     : serverResult.errorMessage,
                 Colors.red);
           } else {
-            _setStatus('Correction saved locally. Pending server sync.',
+            _setStatus(
+                serverResult.errorMessage.isNotEmpty
+                    ? 'Correction pending - retry scheduled: ${serverResult.errorMessage}'
+                    : _online
+                        ? 'Correction pending - retry scheduled'
+                        : 'Pending - Offline',
                 Colors.orange);
           }
           return;
@@ -1884,8 +1893,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       if (mounted) {
         _setStatus(
             online
-                ? 'Correction is waiting for server confirmation.'
-                : 'Correction saved locally. Pending server sync.',
+                ? 'Correction pending - retry scheduled'
+                : 'Pending - Offline',
             Colors.orange);
       }
     } else if (mounted) {

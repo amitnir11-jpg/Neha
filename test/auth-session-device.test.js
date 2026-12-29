@@ -15,7 +15,8 @@ const {
 const User = require('../models/User');
 const Setting = require('../models/Setting');
 const AuditLog = require('../models/AuditLog');
-const { prisma } = require('../services/prisma');
+const prismaService = require('../services/prisma');
+const { prisma } = prismaService;
 
 Setting.findOne = () => ({ async lean() { return { ...DEFAULT_SESSION_SETTINGS }; } });
 
@@ -29,6 +30,36 @@ function windowsRequest(deviceId, remoteAddress = '') {
 
 test('browser login identifies a WEB device as Windows, not Android', () => {
   assert.equal(deviceType(windowsRequest('WEB-PC-123')), 'Windows PC');
+});
+
+test('login auditing omits dealer scope for a permanently retired dealer', async () => {
+  const original = {
+    findOne: User.findOne,
+    findOneAndUpdate: User.findOneAndUpdate,
+    auditCreate: AuditLog.create,
+    transaction: prisma.$transaction,
+    getPrismaClient: prismaService.getPrismaClient
+  };
+  const user = { _id: 'user-retired-dealer', username: 'operator', activeSessionId: '' };
+  let auditEntry;
+  try {
+    prisma.$transaction = async work => work({ $executeRawUnsafe: async () => 1 });
+    prismaService.getPrismaClient = () => ({
+      deletedDealer: { findUnique: async ({ where }) => where.targetDealerCode === '10720' ? { id: 'retired-1' } : null }
+    });
+    User.findOne = () => ({ async lean() { return { ...user }; } });
+    User.findOneAndUpdate = async (_filter, update) => ({ ...user, ...update.$set });
+    AuditLog.create = async entry => { auditEntry = entry; return {}; };
+    await start(user, { ...windowsRequest('APK-RET-1'), body: { deviceId: 'APK-RET-1', dealerCode: '10720' } }, '10720');
+    assert.equal(auditEntry.eventType, 'auth.login');
+    assert.equal(auditEntry.dealerCode, '');
+  } finally {
+    User.findOne = original.findOne;
+    User.findOneAndUpdate = original.findOneAndUpdate;
+    AuditLog.create = original.auditCreate;
+    prisma.$transaction = original.transaction;
+    prismaService.getPrismaClient = original.getPrismaClient;
+  }
 });
 
 test('an active session remains current regardless of device ID', () => {

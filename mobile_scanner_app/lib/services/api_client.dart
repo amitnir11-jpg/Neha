@@ -12,7 +12,7 @@ import '../models/scan_record.dart';
 import '../models/session.dart';
 import 'settings_store.dart';
 
-const mobileAppVersionName = 'Daksh Scan Lite v1.2.51';
+const mobileAppVersionName = 'Daksh Scan Lite v1.2.52';
 
 class ApiException implements Exception {
   ApiException(this.message,
@@ -649,7 +649,7 @@ class ApiClient {
     return _request(
       '/api/mobile/scan/${Uri.encodeComponent(scanId)}/correction',
       method: 'PATCH',
-      timeout: const Duration(seconds: 30),
+      timeout: const Duration(seconds: 8),
       body: {
         ...session,
         'dealerCode': dealerCode,
