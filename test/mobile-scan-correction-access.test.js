@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const { assertScanModificationAccess } = require('../utils/scanModificationAccess');
+const { getAvailableQrStock } = require('../services/QrAvailableStockService');
 
 test('mobile scan correction is limited to the authorized dealer, audit, and originating device', () => {
   const scan = {
@@ -45,8 +46,25 @@ test('mobile correction route targets the existing scan through the audited modi
   assert.match(route, /scanModification\.updateScan\(scan/);
   assert.match(route, /mobileCorrection: mobileUser/);
   assert.match(route, /BIN_CORRECTION_BREAKS_LEDGER/);
+  assert.match(route, /getAvailableQrStock\(dealerCode, \{ partNumber: correctedPart \}\)/);
+  assert.match(route, /loadAffectedPartLedger/);
   assert.match(route, /refreshMobileCorrectionProjections\(updated, dealerCode\)/);
   assert.doesNotMatch(route, /await refreshMobileCorrectionProjections/);
   assert.doesNotMatch(source.slice(0, start), /recoverStockBins\(dealerCode\)/);
   assert.doesNotMatch(route, /Inventory\.create\(|Inventory\.insertMany\(/);
+});
+
+test('correction stock validation loads only the affected part records', async () => {
+  let scanFilter;
+  let localFilter;
+  await getAvailableQrStock('D1', {
+    partNumber: '83505AAH000SS',
+    resolveCurrentAudit: async () => ({ dealerCode: 'D1', auditId: 'A1', auditStatus: 'ACTIVE' }),
+    loadRows: async filter => { scanFilter = filter; return []; },
+    loadLocalParts: async filter => { localFilter = filter; return []; }
+  });
+  assert.equal(scanFilter.dealerCode, 'D1');
+  assert.equal(scanFilter.auditId, 'A1');
+  assert.ok(scanFilter.$or.some(row => row.normalizedPartNumber === '83505AAH000SS'));
+  assert.ok(localFilter.OR.some(row => row.normalizedPartNumber === '83505AAH000SS'));
 });
