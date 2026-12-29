@@ -1647,25 +1647,32 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
               title: const Text('Edit Bin Location'),
               onTap: () => Navigator.pop(sheetContext, 'bin'),
             ),
+            ListTile(
+              leading: const Icon(Icons.edit_note_outlined),
+              title: const Text('Edit Quantity and Bin Location'),
+              onTap: () => Navigator.pop(sheetContext, 'both'),
+            ),
           ],
         ),
       ),
     );
     if (!mounted || action == null) return;
-    await _editScanRecord(scan, editQuantity: action == 'quantity');
+    await _editScanRecord(scan,
+        editQuantity: action == 'quantity' || action == 'both',
+        editBin: action == 'bin' || action == 'both');
   }
 
   Future<void> _editScanRecord(ScanRecord scan,
-      {required bool editQuantity}) async {
+      {required bool editQuantity, bool editBin = false}) async {
     if (scan.partNumber.trim().isEmpty || !mounted) return;
     try {
       await _cameraController.stop();
     } catch (_) {}
     if (!mounted) return;
-    final valueController = TextEditingController(
-        text: editQuantity ? '${scan.quantity}' : scan.binLocation);
+    final valueController = TextEditingController(text: '${scan.quantity}');
+    final binController = TextEditingController(text: scan.binLocation);
     final reasonController = TextEditingController();
-    var value = editQuantity ? scan.quantity : 0;
+    var value = scan.quantity;
     final result = await showModalBottomSheet<Map<String, String>>(
       context: context,
       isScrollControlled: true,
@@ -1681,14 +1688,18 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(editQuantity ? 'Edit Scan Quantity' : 'Edit Bin Location',
+                Text(
+                    editQuantity && editBin
+                        ? 'Edit Quantity and Bin'
+                        : editQuantity
+                            ? 'Edit Scan Quantity'
+                            : 'Edit Bin Location',
                     style: const TextStyle(
                         fontSize: 20, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 12),
                 Text('Part Number: ${scan.partNumber}'),
-                Text(editQuantity
-                    ? 'Current Quantity: ${scan.quantity}'
-                    : 'Current Bin: ${scan.binLocation}'),
+                Text(
+                    'Current Quantity: ${scan.quantity} · Current Bin: ${scan.binLocation}'),
                 const SizedBox(height: 10),
                 if (editQuantity)
                   Row(children: [
@@ -1717,20 +1728,20 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                               valueController.text = '$value';
                             }),
                         icon: const Icon(Icons.add_circle_outline)),
-                  ])
-                else
+                  ]),
+                if (editBin)
                   Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         TextField(
-                            controller: valueController,
+                            controller: binController,
                             textCapitalization: TextCapitalization.characters,
                             decoration: const InputDecoration(
                                 labelText: 'New Bin Location',
                                 border: OutlineInputBorder())),
                         TextButton.icon(
                           onPressed: () => _scanBinQr(
-                              sheetContext, valueController, setSheetState),
+                              sheetContext, binController, setSheetState),
                           icon: const Icon(Icons.qr_code_scanner),
                           label: const Text('Scan Bin QR'),
                         ),
@@ -1752,26 +1763,31 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   Expanded(
                       child: FilledButton(
                           onPressed: () {
-                            final correctionValue =
-                                valueController.text.trim().toUpperCase();
+                            final correctedQty =
+                                int.tryParse(valueController.text.trim()) ?? 0;
+                            final correctedBin =
+                                binController.text.trim().toUpperCase();
                             if (reasonController.text.trim().isEmpty ||
-                                (editQuantity
-                                    ? (int.tryParse(correctionValue) ?? 0) < 1
-                                    : correctionValue.isEmpty)) return;
+                                (editQuantity && correctedQty < 1) ||
+                                (editBin && correctedBin.isEmpty)) return;
                             Navigator.pop(sheetContext, {
-                              'value': correctionValue,
+                              if (editQuantity) 'quantity': '$correctedQty',
+                              if (editBin) 'binLocation': correctedBin,
                               'reason': reasonController.text.trim()
                             });
                           },
-                          child: Text(editQuantity
-                              ? 'Update Quantity'
-                              : 'Update Bin'))),
+                          child: Text(editQuantity && editBin
+                              ? 'Update Both'
+                              : editQuantity
+                                  ? 'Update Quantity'
+                                  : 'Update Bin'))),
                 ]),
               ]),
         );
       }),
     );
     valueController.dispose();
+    binController.dispose();
     reasonController.dispose();
     if (mounted && _appResumed) {
       try {
@@ -1780,8 +1796,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     }
     if (result == null || !mounted) return;
     final correctedQuantity =
-        editQuantity ? int.parse(result['value']!) : scan.quantity;
-    final correctedBin = editQuantity ? scan.binLocation : result['value']!;
+        editQuantity ? int.parse(result['quantity']!) : scan.quantity;
+    final correctedBin = editBin ? result['binLocation']! : scan.binLocation;
     if (correctedQuantity == scan.quantity &&
         correctedBin == scan.binLocation) {
       return;
@@ -1793,10 +1809,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       'previousQuantity': scan.quantity,
       'previousBinLocation': scan.binLocation,
       'expectedUpdatedAt': (scan.metadata['updatedAt'] ?? '').toString(),
-      if (editQuantity)
-        'quantity': correctedQuantity
-      else
-        'binLocation': correctedBin,
+      if (editQuantity) 'quantity': correctedQuantity,
+      if (editBin) 'binLocation': correctedBin,
     };
     final metadata = Map<String, dynamic>.from(scan.metadata);
     if (scan.status == 'Synced') metadata['pendingCorrection'] = pending;
@@ -1827,9 +1841,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
           });
           if (serverResult.status == 'Synced') {
             _setStatus(
-                editQuantity
-                    ? 'Quantity updated and confirmed by server.'
-                    : 'Bin location updated and confirmed by server.',
+                editQuantity && editBin
+                    ? 'Quantity and bin updated and confirmed by server.'
+                    : editQuantity
+                        ? 'Quantity updated and confirmed by server.'
+                        : 'Bin location updated and confirmed by server.',
                 Colors.green);
           } else if (serverResult.status == 'Failed') {
             _setStatus(
