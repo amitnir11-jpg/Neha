@@ -76,6 +76,38 @@ void main() {
     expect(serverRecord.serverRecordId, 'server-row-8');
   });
 
+  test('server sync acknowledgment persists the existing database row ID', () {
+    final scan = ScanRecord(
+      localId: 'MANUAL:PART1:A-01:time',
+      rawValue: 'raw',
+      partNumber: 'PART1',
+      quantity: 1,
+      binLocation: 'A-01',
+      scanType: 'INWARD',
+      dealerCode: 'D1',
+      userId: 'user-1',
+      userName: 'Operator',
+      deviceId: 'device-1',
+      createdAt: DateTime.utc(2026),
+      status: 'Pending',
+    );
+
+    final synced = scan.withServerAcknowledgement({
+      'serverRecordId': 'database-row-12',
+      'serverUpdatedAt': '2026-02-01T10:00:00.000Z',
+      'quantity': 3,
+      'binLocation': 'B-02',
+    }, 'sync-1');
+
+    expect(synced.localId, scan.localId);
+    expect(synced.serverRecordId, 'database-row-12');
+    expect(synced.serverSyncId, 'sync-1');
+    expect(synced.status, 'Synced');
+    expect(synced.quantity, 3);
+    expect(synced.binLocation, 'B-02');
+    expect(synced.metadata['updatedAt'], '2026-02-01T10:00:00.000Z');
+  });
+
   test('correction retries use bounded exponential backoff and stop', () {
     expect(
         CorrectionRetryPolicy.delayForAttempt(1), const Duration(seconds: 15));

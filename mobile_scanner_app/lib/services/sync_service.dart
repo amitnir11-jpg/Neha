@@ -46,6 +46,23 @@ class SyncService {
   bool _intersects(Set<String> left, Set<String> right) =>
       left.any(right.contains);
 
+  Map<String, dynamic>? _successfulServerAck(
+      Iterable<dynamic> logs, Set<String> recordKeys) {
+    for (final item in logs) {
+      if (item is! Map) continue;
+      final log = Map<String, dynamic>.from(item);
+      final status = (log['status'] ?? '').toString().toLowerCase();
+      final serverId =
+          (log['serverRecordId'] ?? log['id'] ?? log['_id']).toString().trim();
+      if ((status == 'synced' || status == 'inserted') &&
+          serverId.isNotEmpty &&
+          _intersects(recordKeys, _logKeys(log))) {
+        return log;
+      }
+    }
+    return null;
+  }
+
   Future<void> _markFailuresFromResponse(List<ScanRecord> pending,
       Map<String, dynamic> data, String fallbackMessage) async {
     final statusByKey = <String, ({String status, String message})>{};
@@ -138,11 +155,8 @@ class SyncService {
     try {
       final data = await ApiClient(settings).syncBulk([confirmed]);
       final logs = data['logs'] as List? ?? const [];
-      final successLog = logs.whereType<Map>().any((item) {
-        final status = (item['status'] ?? '').toString().toLowerCase();
-        return status == 'synced' || status == 'inserted';
-      });
-      if (data['success'] != true || !successLog) {
+      final successLog = _successfulServerAck(logs, _recordKeys(record));
+      if (data['success'] != true || successLog == null) {
         final failed = logs.whereType<Map>().firstWhere(
               (item) =>
                   (item['status'] ?? '').toString().toLowerCase() == 'failed',
@@ -160,9 +174,8 @@ class SyncService {
       }).firstWhere((value) => value.isNotEmpty,
           orElse: () =>
               'Added ${record.quantity} more to ${record.binLocation}.');
-      await database.updateStatus(record.localId, 'Synced',
-          serverSyncId: (data['completedAt'] ?? '').toString(),
-          errorMessage: '');
+      await database.updateResolvedScan(record.withServerAcknowledgement(
+          successLog, (data['completedAt'] ?? '').toString()));
       return SyncResult(true, message, synced: 1, serverReached: true);
     } on ApiException catch (error) {
       return SyncResult(false, error.message,
@@ -429,6 +442,7 @@ class SyncService {
       var synced = 0;
       final completedKeys = <String>{};
       final duplicateByKey = <String, String>{};
+      final serverAckByKey = <String, Map<String, dynamic>>{};
       final duplicateRecords = <ScanRecord>[];
       final failedByKey = <String, String>{};
       final touchedLocalIds = <String>{};
@@ -450,6 +464,12 @@ class SyncService {
               status == 'synced' ||
               status == 'duplicate') {
             completedKeys.addAll(keys);
+            if (status != 'duplicate' &&
+                _successfulServerAck([log], keys) != null) {
+              for (final key in keys) {
+                serverAckByKey[key] = log;
+              }
+            }
             if (status == 'duplicate') {
               final message = (log['errorMessage'] ??
                       log['reason'] ??
@@ -501,8 +521,18 @@ class SyncService {
             continue;
           }
           if (_intersects(keys, completedKeys)) {
-            await database.updateStatus(record.localId, 'Synced',
-                serverSyncId: completedAt);
+            Map<String, dynamic>? serverAck;
+            for (final key in keys) {
+              serverAck = serverAckByKey[key];
+              if (serverAck != null) break;
+            }
+            if (serverAck != null) {
+              await database.updateResolvedScan(
+                  record.withServerAcknowledgement(serverAck, completedAt));
+            } else {
+              await database.updateStatus(record.localId, 'Synced',
+                  serverSyncId: completedAt);
+            }
             touchedLocalIds.add(record.localId);
             synced += 1;
           }

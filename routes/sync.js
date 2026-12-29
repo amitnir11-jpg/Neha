@@ -1091,6 +1091,12 @@ function syncLogFromAck(scan = {}, meta = {}, status = 'inserted', errorMessage 
     clientSyncKey,
     localId: clientScanId,
     mobileScanId: clientScanId,
+    serverRecordId: clean(scan._id || scan.id || scan.serverRecordId),
+    serverUpdatedAt: scan.updatedAt || null,
+    ...(scan.qty !== undefined || scan.quantity !== undefined
+      ? { quantity: numericValue(scan.qty !== undefined ? scan.qty : scan.quantity, 0) }
+      : {}),
+    binLocation: clean(scan.binLocation || scan.bin),
     status,
     errorMessage
   };
@@ -3232,7 +3238,7 @@ async function pushHandler(req, res) {
         const confirmedUpdate = await confirmedDuplicateUpdate(manualPolicy, scan, req);
         if (confirmedUpdate && confirmedUpdate.status === 'synced') {
           const statusMessage = confirmedUpdate.message || 'Manual quantity updated';
-          logs.push(syncLogFromAck(scan, ackMetaFromScan(scan, index + 1), 'synced', statusMessage));
+          logs.push(syncLogFromAck(confirmedUpdate.scan || scan, ackMetaFromScan(scan, index + 1), 'synced', statusMessage));
           if (scan.uniqueScanId) duplicateScanIds.add(scan.uniqueScanId);
           if (scan.scanId) duplicateScanIds.add(scan.scanId);
           if (scan.syncKey) duplicateScanIds.add(scan.syncKey);

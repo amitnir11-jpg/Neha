@@ -80,6 +80,28 @@ class ScanRecord {
     );
   }
 
+  ScanRecord withServerAcknowledgement(
+      Map<String, dynamic> acknowledgement, String completedAt) {
+    final serverId = _string(acknowledgement['serverRecordId'] ??
+        acknowledgement['id'] ??
+        acknowledgement['_id']);
+    final updatedAt = _string(
+        acknowledgement['serverUpdatedAt'] ?? acknowledgement['updatedAt']);
+    final nextMetadata = Map<String, dynamic>.from(metadata);
+    if (serverId.isNotEmpty) nextMetadata['serverRecordId'] = serverId;
+    if (updatedAt.isNotEmpty) nextMetadata['updatedAt'] = updatedAt;
+    final ackBin = _string(acknowledgement['binLocation']);
+    return copyWith(
+      status: 'Synced',
+      quantity:
+          _int(acknowledgement['quantity'] ?? acknowledgement['qty'], quantity),
+      binLocation: ackBin.isEmpty ? binLocation : ackBin,
+      serverSyncId: completedAt,
+      errorMessage: '',
+      metadata: nextMetadata,
+    );
+  }
+
   Map<String, Object?> toMap() => {
         'localId': localId,
         'rawValue': rawValue,
@@ -236,9 +258,8 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
   final metadata = <String, dynamic>{};
   final direct = _metadataMap(map['metadata']);
   metadata.addAll(direct);
-  final serverRecordId = _string(map['id']).isNotEmpty
-      ? _string(map['id'])
-      : _string(map['_id']);
+  final serverRecordId =
+      _string(map['id']).isNotEmpty ? _string(map['id']) : _string(map['_id']);
   if (serverRecordId.isNotEmpty) {
     metadata['serverRecordId'] = serverRecordId;
   }
