@@ -29,7 +29,7 @@ const { applyCacheHeaders, getCachedResponse } = require('../utils/safeCache');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'daksh_inventory_secret';
-const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.49';
+const MOBILE_APP_VERSION = 'Daksh Scan Lite v1.2.50';
 const WEB_SCANNER_BUILD = '20261213-bin-transfer-retry-v1';
 const INVALID_PART_MESSAGE = 'Invalid part number - not found in master catalogue';
 const MOBILE_SCAN_SELECT = [
@@ -582,6 +582,13 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       }
     }
     const update = { lastCorrectionId: correctionId };
+    const correctedPart = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+    let affectedPartLedger;
+    const loadAffectedPartLedger = async () => {
+      if (!affectedPartLedger) affectedPartLedger = await require('../services/QrAvailableStockService')
+        .getAvailableQrStock(dealerCode, { partNumber: correctedPart });
+      return affectedPartLedger;
+    };
     if (Object.prototype.hasOwnProperty.call(req.body, 'quantity')) {
       const quantity = Number(req.body.quantity);
       if (!Number.isSafeInteger(quantity) || quantity < 1) return res.status(400).json({ success: false, message: 'Quantity must be a positive whole number.' });
@@ -592,8 +599,8 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       const movement = String(scan.scanType || scan.type || scan.movementType || '').toUpperCase();
       const sign = ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(movement) ? 1 : ['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement) ? -1 : 0;
       if (sign && delta * sign < 0) {
-        const ledger = await require('../services/QrAvailableStockService').getAvailableQrStock(dealerCode);
-        const part = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+        const ledger = await loadAffectedPartLedger();
+        const part = correctedPart;
         const binCode = clean(scan.binLocation || scan.bin).toUpperCase();
         const available = ledger.parts.filter(row => clean(row.partNumber).toUpperCase() === part && clean(row.binLocation).toUpperCase() === binCode).reduce((sum, row) => sum + Number(row.qty || 0), 0);
         if (available + delta * sign < -0.000001) return res.status(409).json({ success: false, code: 'INSUFFICIENT_AVAILABLE_STOCK', message: 'This correction would make available stock negative. Resolve later stock movements first.' });
@@ -621,8 +628,8 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
         const isPositiveMovement = ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(movement);
         const isNegativeMovement = ['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement);
         if (isPositiveMovement || isNegativeMovement) {
-          const ledger = await require('../services/QrAvailableStockService').getAvailableQrStock(dealerCode);
-          const part = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+          const ledger = await loadAffectedPartLedger();
+          const part = correctedPart;
           const currentBin = clean(scan.returnedToBin || scan.stockDeductedFromBin || scan.sourceBin || scan.binLocation || scan.bin).toUpperCase();
           const availableAt = (binCode) => ledger.parts
             .filter(row => clean(row.partNumber).toUpperCase() === part && clean(row.binLocation).toUpperCase() === binCode)

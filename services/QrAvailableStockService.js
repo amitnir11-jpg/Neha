@@ -19,10 +19,16 @@ async function getAvailableQrStock(dealerCode, dependencies = {}) {
   if (!['ACTIVE','IN_PROGRESS'].includes(scope.auditStatus)) return { scope, parts: [], bins: new Map() };
   // Use the same accepted transaction scope and movement calculation as the
   // Bin Transfer / bin-wise stock workflow, never raw history or master stock.
+  const partNumber = String(dependencies.partNumber || '').trim().toUpperCase();
+  const query = { dealerCode: scope.dealerCode, auditId: scope.auditId };
+  if (partNumber) query.$or = [
+    { normalizedPartNumber: partNumber }, { partNumber }, { part: partNumber },
+    { normalizedPartNumber: partNumber.toLowerCase() }, { partNumber: partNumber.toLowerCase() }
+  ];
   const loadRows = dependencies.loadRows || (async filter => Inventory.find(
     require('../routes/inventory').applyTransactionScanFilter(filter)
   ).sort({ timestamp: -1, createdAt: -1 }).lean());
-  const rows = await loadRows({ dealerCode: scope.dealerCode, auditId: scope.auditId });
+  const rows = await loadRows(query);
   // This is the shared bin ledger.  A bin is active only when this combined
   // transactional stock view has a positive balance.  Local/manual parts
   // live in PostgreSQL, so they must be included here as well as in the
@@ -39,13 +45,18 @@ async function getAvailableQrStock(dealerCode, dependencies = {}) {
       binLocation: true
     }
   }));
-  const localRows = await loadLocalParts({
+  const localPartScope = {
     dealerCode: scope.dealerCode,
     referenceAuditId: scope.auditId,
     status: 'ACTIVE',
     deletedAt: null,
     binLocation: { not: '' }
-  });
+  };
+  if (partNumber) localPartScope.OR = [
+    { normalizedPartNumber: partNumber }, { partNumber },
+    { normalizedPartNumber: partNumber.toLowerCase() }, { partNumber: partNumber.toLowerCase() }
+  ];
+  const localRows = await loadLocalParts(localPartScope);
   for (const entry of localRows) {
     const qty = Number(entry.quantity || 0);
     const binLocation = String(entry.binLocation || '').trim().toUpperCase();

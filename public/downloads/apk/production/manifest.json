@@ -2,9 +2,9 @@
   "environment": "production",
   "applicationName": "Daksh Inventory",
   "packageId": "com.daksh.inventory.scanner",
-  "version": "1.2.49",
-  "buildNumber": 2055,
-  "buildDate": "2026-12-29T04:14:26.0141922Z",
+  "version": "1.2.50",
+  "buildNumber": 2056,
+  "buildDate": "2026-12-29T04:30:11.2771024Z",
   "abi": "arm64-v8a",
   "fileName": "Daksh_Inventory_Production.apk"
 }
