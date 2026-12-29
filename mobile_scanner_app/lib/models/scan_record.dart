@@ -259,7 +259,13 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
   final direct = _metadataMap(map['metadata']);
   metadata.addAll(direct);
   final serverRecordId =
-      _string(map['id']).isNotEmpty ? _string(map['id']) : _string(map['_id']);
+      _string(map['serverRecordId']).isNotEmpty
+          ? _string(map['serverRecordId'])
+          : _string(map['id']).isNotEmpty
+              ? _string(map['id'])
+              : _string(map['_id']).isNotEmpty
+                  ? _string(map['_id'])
+                  : _string(metadata['serverRecordId']);
   if (serverRecordId.isNotEmpty) {
     metadata['serverRecordId'] = serverRecordId;
   }
@@ -313,3 +319,4 @@ String _serverStatus(Map<String, dynamic> map) {
   if (map['synced'] == true || map['isSynced'] == true) return 'Synced';
   return 'Synced';
 }
+
