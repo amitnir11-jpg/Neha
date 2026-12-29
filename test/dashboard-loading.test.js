@@ -13,6 +13,7 @@ function dashboardHarness(stalledPath) {
   const context = {
     state: { token: 'test-user' }, dealerContextVersion: 0,
     activeDealerId: () => '11688', shouldAttachDealerScope: () => false,
+    dashboardScopeDealerCode: () => '11688',
     Map, FormData, AbortController, console,
     apiUrl: path => path, withActiveDealerQuery: path => path,
     withActiveDealerBody: body => body, logout: () => {},
@@ -70,44 +71,50 @@ test('a stalled dashboard summary times out, releases Refreshing and preserves e
   assert.equal(rendered.length, 0);
 });
 
-test('a stalled live-bin widget cannot hold a successful dashboard in Refreshing', async () => {
-  const { context, timers, rendered, bins, requests } = dashboardHarness('/api/scans/live');
+test('dashboard summary supplies bin data without a live scan history request', async () => {
+  const { context, rendered, requests } = dashboardHarness('/unused');
+  context.fetch = async path => {
+    requests.push(path);
+    return { ok: true, json: async () => ({ success: true, stats: { totalScannedQuantity: 7 }, recent: [{ qty: 7 }], topBins: [{ binLocation: 'A1', quantity: 7, percentage: 100 }] }) };
+  };
+  context.loadDashboardStageOneDetails = async (id, controller, options, data) => {
+    context.renderDashboardTopBins(data.topBins);
+    return true;
+  };
   const request = context.loadDashboard();
-  await new Promise(setImmediate);
-  assert.equal(rendered[0].totalScannedQuantity, 7);
   await request;
   assert.equal(context.refreshing, false);
   assert.equal(context.state.dashboardLoaded, true);
-  assert.deepEqual(bins, [[{ qty: 7 }]], 'recent scans should populate the widget while live bins are loading');
-  assert.equal(requests.length, 2);
-  assert.ok([...timers.values()].some(timer => timer.delay === 7000), 'the optional live-bin request must have a bounded timeout');
-  for (const { callback } of [...timers.values()]) callback();
-  await new Promise(setImmediate);
-  assert.equal(context.refreshing, false);
+  assert.equal(rendered[0].totalScannedQuantity, 7);
+  assert.equal(requests.filter(path => path.startsWith('/api/scans/live')).length, 0);
+  assert.equal(requests.filter(path => path.startsWith('/api/scans/dashboard?')).length, 1);
 });
 
-test('late live-bin data from a previous dealer cannot overwrite a newer dashboard', async () => {
+test('late summary data from a previous dealer cannot overwrite a newer dashboard', async () => {
   const { context } = dashboardHarness('/unused');
   let finishOldBins;
   const bins = [];
   context.renderDashboardTopBins = rows => bins.push(rows);
   context.fetch = async path => ({ ok: true, json: async () => {
-    if (path.includes('dealerCode=11688') && path.startsWith('/api/scans/live')) {
-      // A completed response body can resolve after cancellation has occurred.
+    if (path.includes('dealerCode=11688') && path.startsWith('/api/scans/dashboard')) {
       return new Promise(resolve => { finishOldBins = resolve; });
     }
-    return { success: true, stats: { totalScannedQuantity: 9 }, recent: [{ qty: 9 }] };
+    return { success: true, stats: { totalScannedQuantity: 9 }, recent: [{ qty: 9 }], topBins: [{ binLocation: 'B2', quantity: 9 }] };
   } });
+  context.loadDashboardStageOneDetails = async (id, controller, options, data) => {
+    context.renderDashboardTopBins(data.topBins || []);
+    return true;
+  };
   const old = context.loadDashboard();
   await new Promise(setImmediate);
   context.dashboardQueryString = () => 'dealerCode=22222&range=audit';
   await context.loadDashboard({ force: true });
   const loadedAt = context.state.dashboardLastLoadedAt;
-  assert.equal(bins.length, 2);
-  assert.equal(bins[1][0].qty, 9);
-  finishOldBins({ records: [{ qty: 999 }] });
+  assert.equal(bins.length, 1);
+  assert.equal(bins[0][0].quantity, 9);
+  finishOldBins({ success: true, stats: { totalScannedQuantity: 999 }, recent: [{ qty: 999 }], topBins: [{ binLocation: 'X', quantity: 999 }] });
   await old;
-  assert.equal(bins.length, 2);
+  assert.equal(bins.length, 1);
   assert.equal(context.state.dashboardLastLoadedAt, loadedAt);
   assert.equal(context.refreshing, false);
 });
@@ -122,10 +129,10 @@ test('failed or malformed summary responses do not render zero-valued cards', as
   }
 });
 
-test('overlapping ordinary refresh calls share one summary and live-bin request', async () => {
+test('overlapping ordinary refresh calls share one dashboard summary request', async () => {
   const { context, requests } = dashboardHarness('/unused');
   await Promise.all([context.loadDashboard(), context.loadDashboard()]);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1);
   assert.equal(requests.filter(path => path.startsWith('/api/scans/dashboard?')).length, 1);
   assert.equal(context.refreshing, false);
 });

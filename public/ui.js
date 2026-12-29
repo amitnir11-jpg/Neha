@@ -4603,6 +4603,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   function renderDashboardTopBins(scans = []) {
     const body = $('#topBinsRows');
     if (!body) return [];
+    if (Array.isArray(scans) && scans.length && scans[0]?.binLocation !== undefined && scans[0]?.quantity !== undefined) {
+      const rows = scans.slice(0, 5).map(row => ({ bin: row.binLocation, count: Number(row.quantity || 0), percentage: Number(row.percentage || 0) }));
+      if (!rows.length) { body.innerHTML = '<div class="dashboard-top-bins-empty">No bins yet</div>'; return rows; }
+      const max = Math.max(1, ...rows.map(row => row.count));
+      body.innerHTML = rows.map(row => {
+        const width = row.percentage || Math.max(1, Math.round(row.count / max * 100));
+        return `<div class="dashboard-top-bin-row"><strong class="dashboard-top-bin-label">${escapeHtml(row.bin)}</strong><div class="dashboard-top-bin-count">${wholeNumber(row.count)}</div><div class="dashboard-top-bin-copy"><div class="dashboard-top-bin-track"><span class="dashboard-top-bin-bar" style="width: ${width}%"></span></div></div><div class="dashboard-top-bin-percent">${row.percentage ? `${row.percentage}%` : `${width}%`}</div></div>`;
+      }).join('');
+      return rows;
+    }
     const records = Array.isArray(scans) ? scans : [];
     const counts = new Map();
     records.forEach((scan) => {
@@ -4982,6 +4992,39 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function renderDashboardReconciliation(data) {
+    if (data && data.categories) {
+      const status = $('#dashboardReconciliationStatus');
+      const categories = ['matched', 'shortage', 'excess', 'pending'].map(key => ({
+        key,
+        label: key[0].toUpperCase() + key.slice(1),
+        parts: Number(data[key] || 0),
+        qty: Number(data.quantities?.[key] || 0),
+        value: Number(data.values?.[key] || 0)
+      }));
+      if (!Number(data.totalParts || 0)) {
+        dashboardAnalysisCategories = null;
+        renderDashboardAnalysis();
+        if (status) status.textContent = 'No uploaded dealer stock for this dealer and audit.';
+        setDashboardKpiValue('dashOpenExceptions', '0');
+        ['auditMatched', 'auditShortage', 'auditExcess', 'auditPending'].forEach(id => setText(id, '0'));
+        setText('dashboardCompletionPercent', '0%');
+        const emptyRing = $('#dashboardCompletionRing');
+        if (emptyRing) { emptyRing.style.setProperty('--completion', '0%'); emptyRing.setAttribute('aria-valuenow', '0'); }
+        return;
+      }
+      dashboardAnalysisCategories = categories;
+      renderDashboardAnalysis();
+      const matched = categories.find(item => item.key === 'matched')?.parts || 0;
+      const total = Number(data.totalParts || 0);
+      const completion = total ? matched / total * 100 : 0;
+      const ring = $('#dashboardCompletionRing');
+      if (ring) { ring.style.setProperty('--completion', `${completion}%`); ring.setAttribute('aria-valuenow', String(Math.round(completion))); }
+      setText('dashboardCompletionPercent', `${Math.round(completion)}%`);
+      categories.forEach(item => setText(`audit${item.key[0].toUpperCase()}${item.key.slice(1)}`, wholeNumber(item.parts)));
+      setDashboardKpiValue('dashOpenExceptions', wholeNumber(categories[1].parts + categories[2].parts));
+      if (status) status.textContent = `${wholeNumber(total)} part lines compared with uploaded dealer stock. Select a category to open its records.`;
+      return;
+    }
     const rows = Array.isArray(data?.rows) ? data.rows : [];
     const status = $('#dashboardReconciliationStatus');
     if (!rows.length || Number(data?.summary?.totalPartsUploaded || 0) <= 0) {
@@ -5030,6 +5073,23 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const root = $('#dashboardEntrySourceDistribution');
     if (!root) return;
     root.replaceChildren();
+    if (data?.counts && typeof data.counts === 'object') {
+      const labels = { barcode: 'Barcode', manual: 'Manual', excel: 'Excel', ocr: 'OCR', other: 'Others' };
+      const total = Number(data.total || 0);
+      Object.entries(labels).forEach(([key, label]) => {
+        const count = Number(data.counts[key] || 0);
+        const percentage = Number(data.percentages?.[key] ?? (total ? Math.round(count / total * 100) : 0));
+        if (key === 'ocr' && count === 0) return;
+        const row = document.createElement('div');
+        const name = document.createElement('strong'); name.textContent = label;
+        const track = document.createElement('span'); track.className = 'dashboard-distribution-track';
+        const fill = document.createElement('i'); fill.style.width = `${percentage}%`; track.append(fill);
+        const value = document.createElement('em'); value.textContent = `${percentage}%`;
+        row.append(name, track, value); root.append(row);
+      });
+      if (!total) root.textContent = 'No scan entries in this audit.';
+      return;
+    }
     const rows = Array.isArray(data?.rows) ? data.rows : [];
     if (!rows.length || Number(data.totalRows || rows.length) > rows.length) {
       root.textContent = rows.length ? 'Source totals unavailable: scan register exceeds the requested page.' : 'No scan entries in this audit.';
@@ -5052,7 +5112,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     });
   }
 
-  async function loadDashboardStageOneDetails(requestId, controller, options = {}) {
+  async function loadDashboardStageOneDetails(requestId, controller, options = {}, data = {}) {
     const dealerCode = dashboardScopeDealerCode();
     if (!dealerCode || dealerCode === '__NO_DEALER_SELECTED__') {
       setText('dashboardReconciliationStatus', 'Select a dealer to see reconciliation.');
@@ -5060,25 +5120,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       setDashboardKpiValue('dashActiveBins', '—');
       return true;
     }
-    const query = dashboardQueryString();
-    const scope = new URLSearchParams(query);
-    scope.delete('range');
-    const scopedQuery = scope.toString();
-    const loadReconciliation = api(`/api/reconciliation/report?${scopedQuery}`, { signal: controller.signal, timeoutMs: 12000 });
-    const loadBins = api(`/api/bin-transfer/source-bins?${scopedQuery}`, { signal: controller.signal, timeoutMs: 9000 });
-    const loadSources = (async () => {
-      const first = await api(`/api/reports/scan-register?${scopedQuery}&scanStatus=Accepted&limit=500&page=1`, { signal: controller.signal, timeoutMs: 12000 });
-      const totalRows = Number(first.totalRows || first.rows?.length || 0);
-      const pages = Math.ceil(totalRows / 500);
-      if (pages > 20) return { rows: first.rows, totalRows };
-      const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, index) => api(`/api/reports/scan-register?${scopedQuery}&scanStatus=Accepted&limit=500&page=${index + 2}`, { signal: controller.signal, timeoutMs: 12000 })));
-      return { rows: [...(first.rows || []), ...rest.flatMap((page) => page.rows || [])], totalRows };
-    })();
-    const [recon, bins, sources] = await Promise.allSettled([loadReconciliation, loadBins, loadSources]);
-    if (controller.signal.aborted || state.dashboardLoadRequestId !== requestId) return;
+    if (controller.signal.aborted || state.dashboardLoadRequestId !== requestId) return false;
     let refreshFailed = false;
-    const responseDealer = cleanDealerCode(recon.status === 'fulfilled' ? recon.value?.scope?.dealerCode : '');
-    if (recon.status === 'fulfilled' && recon.value?.success !== false && responseDealer === cleanDealerCode(dealerCode)) renderDashboardReconciliation(recon.value);
+    if (data.reconciliationSummary && cleanDealerCode(data.dealerCode) === cleanDealerCode(dealerCode)) renderDashboardReconciliation(data.reconciliationSummary);
     else if (!options.preserveOnFailure) {
       refreshFailed = true;
       dashboardAnalysisCategories = null; renderDashboardAnalysis();
@@ -5087,25 +5131,23 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       ['auditMatched', 'auditShortage', 'auditExcess', 'auditPending'].forEach((id) => setText(id, '—'));
       setText('dashboardCompletionPercent', '—');
     } else refreshFailed = true;
-    if (bins.status === 'fulfilled' && bins.value?.success !== false) {
-      const binList = bins.value.fromBins || bins.value.bins || [];
-      setDashboardKpiValue('dashActiveBins', wholeNumber(Array.isArray(binList) ? binList.length : 0));
-    } else {
-      refreshFailed = true;
-      if (!options.preserveOnFailure) setDashboardKpiValue('dashActiveBins', '—');
-    }
-    if (sources.status === 'fulfilled' && sources.value?.success !== false && (sources.value.rows || []).every((row) => !row.dealerCode || cleanDealerCode(row.dealerCode) === cleanDealerCode(dealerCode))) renderDashboardEntrySources(sources.value);
+    if (Number.isFinite(Number(data.activeBinCount))) setDashboardKpiValue('dashActiveBins', wholeNumber(data.activeBinCount));
+    else if (!options.preserveOnFailure) setDashboardKpiValue('dashActiveBins', '—');
+    if (data.scanSourceCounts && cleanDealerCode(data.dealerCode) === cleanDealerCode(dealerCode)) renderDashboardEntrySources({
+      counts: data.scanSourceCounts, percentages: data.scanSourcePercentages, total: Object.values(data.scanSourceCounts).reduce((sum, count) => sum + Number(count || 0), 0)
+    });
     else {
       refreshFailed = true;
       if (!options.preserveOnFailure) setText('dashboardEntrySourceDistribution', 'Entry-source totals unavailable for this account or audit.');
     }
+    renderDashboardTopBins(Array.isArray(data.topBins) ? data.topBins : []);
     return !refreshFailed;
   }
 
   function resetDashboardStageOneLoading() {
     dashboardAnalysisCategories = null;
     renderDashboardAnalysis();
-    setText('dashboardReconciliationStatus', 'Loading reconciliation…');
+    setText('dashboardReconciliationStatus', 'Loading reconciliation summary…');
     setText('dashboardEntrySourceDistribution', 'Loading entry sources…');
     setDashboardKpiValue('dashActiveBins', '—');
   }
@@ -5129,7 +5171,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const scopeKey = dashboardViewScopeKey();
     const preserveOnFailure = state.dashboardLoaded && state.dashboardLoadedScopeKey === scopeKey;
     if (state.dashboardLoadPromise && !force && state.dashboardLoadScopeKey === scopeKey) return state.dashboardLoadPromise;
-    if (!force && preserveOnFailure && Date.now() - state.dashboardLastLoadedAt < 300000) return null;
+    if (!force && preserveOnFailure && Date.now() - state.dashboardLastLoadedAt < 60000) return null;
     clearTimeout(state.dashboardRefreshTimer);
     state.dashboardRefreshTimer = null;
     if (state.dashboardAbortController) state.dashboardAbortController.abort();
@@ -5168,17 +5210,6 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
             }
             return null;
           });
-        const topBinsPromise = api(`/api/scans/live?limit=200${query ? `&${query}` : ''}`, {
-          signal: topBinsController.signal,
-          timeoutMs: 7000
-        })
-          .catch((error) => {
-            if (state.dashboardLoadRequestId !== requestId || topBinsController.signal.aborted) return null;
-            if (error && error.name !== 'AbortError') {
-              console.warn('[DASHBOARD] top bins load failed', error.message);
-            }
-            return null;
-          });
         const data = await api(`/api/scans/dashboard${query ? `?${query}` : ''}`, { signal: controller.signal });
         if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
         const hasCoreStats = data.stats && ['totalUniqueScannedParts', 'totalScanRecords', 'totalScannedQuantity', 'systemStockValue', 'actualStockValueDLC']
@@ -5195,44 +5226,13 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         state.dashboardStats = stats;
         updateDashboardCards(stats);
         try {
-          let recent = data.recent || data.records || data.scans || [];
-          if ((!Array.isArray(recent) || !recent.length) && Number(stats.totalScanRecords || stats.totalScannedQuantity || stats.totalScannedValue || 0) > 0) {
-            try {
-              const fallback = await api(`/api/scans/live?limit=12${query ? `&${query}` : ''}`, { signal: controller.signal });
-              if (state.dashboardLoadRequestId !== requestId) return null;
-              recent = fallback.records || fallback.scans || recent;
-              if (!Array.isArray(recent) || !recent.length) {
-                const secondFallback = await api(`/api/scans/recent?limit=12${query ? `&${query}` : ''}`, { signal: controller.signal });
-                if (state.dashboardLoadRequestId !== requestId) return null;
-                recent = secondFallback.records || secondFallback.scans || recent;
-              }
-            } catch (fallbackError) {
-              if (fallbackError && fallbackError.name !== 'AbortError') {
-                console.warn('[DASHBOARD] fallback recent load failed', fallbackError.message);
-              }
-            }
-          }
+          const recent = Array.isArray(data.recent) ? data.recent : [];
           if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
           const hasFreshRecent = Array.isArray(recent) && (recent.length > 0 || !preserveOnFailure || Number(stats.totalScanRecords || 0) === 0);
           const rows = hasFreshRecent
             ? renderScanStream(recent, { skipActiveAuditFilter: true })
             : state.scanStreamRecords || [];
-          if (hasFreshRecent) renderDashboardTopBins(rows);
-          topBinsPromise.then((liveData) => {
-            if (state.dashboardLoadRequestId !== requestId || topBinsController.signal.aborted) return;
-            const liveRows = liveData && (liveData.records || liveData.scans);
-            if (Array.isArray(liveRows)) {
-              try {
-                renderDashboardTopBins(liveRows);
-              } catch (error) {
-                console.warn('[DASHBOARD] top bins render failed', error.message);
-              }
-            }
-          }).finally(() => {
-            if (state.dashboardTopBinsAbortController === topBinsController) {
-              state.dashboardTopBinsAbortController = null;
-            }
-          });
+          if (!hasFreshRecent && !preserveOnFailure) renderScanStream([]);
           if (!rows.length && Array.isArray(recent) && recent.length) {
             console.warn('[DASHBOARD] server returned recent scans but none rendered', {
               dealerCode: data.dealerCode || '',
@@ -5250,7 +5250,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
         let detailsSucceeded = true;
         if (typeof loadDashboardStageOneDetails === 'function') {
-          detailsSucceeded = await loadDashboardStageOneDetails(requestId, controller, { preserveOnFailure });
+          detailsSucceeded = await loadDashboardStageOneDetails(requestId, controller, { preserveOnFailure }, data);
         }
         if (state.dashboardLoadRequestId !== requestId || dashboardViewScopeBaseKey() !== scopeBaseKey) return null;
         state.dashboardLoaded = true;
@@ -7750,7 +7750,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!$('#dashboard')?.classList.contains('active')) {
         return;
       }
-      const remaining = 300000 - (Date.now() - state.dashboardLastLoadedAt);
+      const remaining = 60000 - (Date.now() - state.dashboardLastLoadedAt);
       if (state.dashboardLoaded && remaining > 0) {
         state.dashboardRefreshTimer = setTimeout(() => {
           state.dashboardRefreshTimer = null;
@@ -14141,7 +14141,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         if (document.hidden || !$('#dashboard')?.classList.contains('active')) return;
         const stale = !state.dashboardLoaded
           || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()
-          || Date.now() - state.dashboardLastLoadedAt >= 300000;
+          || Date.now() - state.dashboardLastLoadedAt >= 60000;
         if (stale) loadDashboard().catch((error) => console.warn('[DASHBOARD] visibility refresh failed', error.message));
       });
       state.dashboardVisibilityListenerAttached = true;
@@ -14150,10 +14150,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (!document.hidden && $('#dashboard')?.classList.contains('active')) {
         const stale = !state.dashboardLoaded
           || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()
-          || Date.now() - state.dashboardLastLoadedAt >= 300000;
+          || Date.now() - state.dashboardLastLoadedAt >= 60000;
         if (stale) loadDashboard().catch((error) => console.warn('[DASHBOARD] scheduled refresh failed', error));
       }
-    }, 300000);
+    }, 60000);
   }
 
   function expandCodeRange(startValue, endValue) {
