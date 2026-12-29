@@ -65,6 +65,7 @@ const {
   scanWithSavedAuditPrice
 } = require('../utils/partMasterPrice');
 const { summarizeAuditCounts, PRICE_POLICY } = require('../services/AuditCountService');
+const { buildDashboardSummary } = require('../services/DashboardSummaryService');
 
 const router = express.Router();
 const VALID_TYPES = ['AUDIT', 'INWARD', 'OUTWARD', 'VERIFICATION', 'FITTED', 'DAMAGE'];
@@ -1218,114 +1219,48 @@ async function dashboardDealerStockSummary(filter = {}, scanRows = [], stockRows
 }
 
 async function dashboardStats(filter) {
-  const dashboardNow = new Date();
-  const liveCutoff = new Date(dashboardNow.getTime() - 30 * 1000);
+  const liveCutoff = new Date(Date.now() - 30 * 1000);
   const duplicateFilter = {};
   if (filter && filter.dealerCode) duplicateFilter.dealerCode = filter.dealerCode;
   if (filter && filter.auditId) duplicateFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) duplicateFilter.timestamp = filter.timestamp;
-
   const deviceScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
-  const catalogueScope = filter && filter.dealerCode ? { dealerCode: filter.dealerCode } : {};
   const failedFilter = { ...deviceScope };
   if (filter && filter.auditId) failedFilter.auditId = filter.auditId;
   if (filter && filter.timestamp) failedFilter.timestamp = filter.timestamp;
-
-  const dealerCode = normalizeDealerCode(filter && filter.dealerCode);
-  const auditId = clean(filter && filter.auditId);
-  const dealerStockQuery = dealerCode && dealerCode !== 'ALL' && auditId
-    ? DealerStock.find({ dealerCode, auditId })
-      .select('dealerCode auditId partNumber normalizedPartNumber partNo part dmsStock systemQty mrp dlp dlc currentCatalogueMRP currentCatalogueDLC')
-      .lean()
-    : Promise.resolve([]);
-  const [dashboardRows, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount, dealerStockRows] = await Promise.all([
-    Inventory.find(applyTestScanMode({ ...(filter || {}) }, 'real'))
-      .select('id _id dealerCode auditId partNumber normalizedPartNumber part qty quantity bin binLocation scanType type source scanSource entryMode entryChannel scanMode userId timestamp scanTime createdAt scanStatus status isDeleted deletedAt syncStatus finalInventoryValue finalDlcValue dlcValue actualStockValue stockValue actualMrpValue')
-      .lean()
-      .then((rows) => ({ rows, summary: dashboardAggregateSummary(rows, dashboardNow) })),
+  const [summary, activeDevices, allDevices, duplicateCount, failedCount, cataloguePartCount] = await Promise.all([
+    buildDashboardSummary(filter),
     Device.countDocuments({ ...deviceScope, status: 'online', lastSeen: { $gte: liveCutoff } }),
     Device.countDocuments(deviceScope),
     DuplicateScanLog.countDocuments(duplicateFilter),
     Inventory.countDocuments({ ...failedFilter, syncStatus: 'failed', isDeleted: { $ne: true }, deletedAt: null }),
-    MasterCatalogue.countDocuments(catalogueScope),
-    dealerStockQuery
+    MasterCatalogue.countDocuments(deviceScope)
   ]);
-
-  const dealerStockSummary = await dashboardDealerStockSummary(filter, dashboardRows.rows, dealerStockRows);
-  const summary = dashboardSummaryForRows(dashboardRows.rows);
-  const dashboardSummary = dashboardRows.summary;
-  const lastScan = dashboardSummary.latestScan || {};
-  const multipleBinPartCount = dashboardSummary.multipleBinPartCount;
-  const todayCount = dashboardSummary.todayCount;
-  const activeUserCount = dashboardSummary.activeUserCount;
-  const distribution = Object.fromEntries(dashboardSummary.distribution);
-  const inwardCount = Number(distribution.INWARD || 0);
-  const outwardCount = Number(distribution.OUTWARD || 0);
-  const manualCount = Number(distribution.MANUAL || 0);
-  const damageCount = Number(distribution.DAMAGE || 0);
-  const fittedCount = Number(distribution.FITTED || 0);
-  const distributionTotal = inwardCount + outwardCount + manualCount + damageCount + fittedCount;
-  const totalMasterParts = Number(cataloguePartCount || summary.totalMasterParts || 0);
-  const uniqueParts = Number(summary.uniqueParts || 0);
-  const auditCompletionPercent = totalMasterParts > 0 ? Math.min(100, (uniqueParts / totalMasterParts) * 100) : 0;
-  const uploadedPartLineCount = Number(dealerStockSummary.partLineCount || summary.totalPartsUploaded || 0);
-  const uploadedStockValue = Number(dealerStockSummary.partLineCount ? dealerStockSummary.stockValue : 0);
-  const reportSystemStockValue = Number(summary.totalDmsStockValue || summary.totalDmsDlcValue || summary.dmsStockValueDLC || 0);
-  const systemStockValue = dealerStockSummary.valuationSummary
-    ? dealerStockSummary.valuationSummary.totalDmsDlcValue
-    : Number(dealerStockSummary.partLineCount ? uploadedStockValue : reportSystemStockValue);
-
+  const stats = summary.stats;
+  const sourceCounts = summary.sources?.counts || {};
+  const reconciliation = summary.reconciliation || {};
   return {
-    totalUniqueScannedParts: uniqueParts,
-    totalScanRecords: Number(summary.scanRows || summary.totalScans || 0),
-    totalScannedQuantity: Number(summary.totalQuantity || summary.partsScanned || 0),
-    physicalBinStockQty: Number(summary.totalPhysicalQty || 0),
-    fittedWorkshopQty: Number(summary.totalFittedWorkshopQty || 0),
-    totalDealerStockQty: Number(summary.totalDealerStockQty || 0),
+    ...stats,
     categoryWiseScannedCount: {},
     last10Scans: [],
-    totalScannedToday: todayCount,
-    totalInward: inwardCount,
-    totalOutward: outwardCount,
-    manualCount,
-    fittedCount,
-    auditCount: Number(summary.auditCount || 0),
-    damageCount,
+    totalScannedToday: stats.totalScannedToday || 0,
+    manualCount: Number(summary.sources?.quantities?.manual || 0),
     failedCount: Number(failedCount || 0),
     activeDevices,
     offlineDevices: Math.max(0, Number(allDevices || 0) - Number(activeDevices || 0)),
-    activeUsers: activeUserCount,
-    pendingSync: Number(summary.pendingSync || 0),
-    duplicateCount: Number(summary.duplicateCount || duplicateCount || 0),
-    mismatchCount: Number(summary.mismatchCount || 0),
-    multipleBinPartCount,
-    totalMasterParts,
-    auditCompletionPercent: Number(auditCompletionPercent.toFixed(1)),
+    duplicateCount: Number(duplicateCount || 0),
+    totalMasterParts: Number(cataloguePartCount || 0),
+    auditCompletionPercent: Number((Number(cataloguePartCount || 0) ? Math.min(100, stats.totalUniqueScannedParts / Number(cataloguePartCount) * 100) : 0).toFixed(1)),
     scanTypeDistribution: {
-      inward: inwardCount,
-      outward: outwardCount,
-      manual: manualCount,
-      damage: damageCount,
-      fitted: fittedCount,
-      total: distributionTotal
+      inward: stats.totalInward, outward: stats.totalOutward, manual: Number(summary.sources?.quantities?.manual || 0),
+      fitted: stats.fittedCount, damage: stats.damageCount,
+      total: stats.totalInward + stats.totalOutward + Number(summary.sources?.quantities?.manual || 0) + stats.fittedCount + stats.damageCount
     },
-    totalScannedValue: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
-    physicalDlcIncomplete: dealerStockSummary.valuationSummary ? dealerStockSummary.valuationSummary.totalPhysicalDlcValue == null : true,
-    actualStockValueDLC: Number(dealerStockSummary.valuationSummary ? (dealerStockSummary.valuationSummary.totalPhysicalDlcValue ?? dealerStockSummary.valuationSummary.totalPhysicalDlcValueKnownSubtotal ?? 0) : (summary.totalPhysicalDlcValue ?? summary.totalActualStockValue ?? 0)),
-    systemStockValue,
-    masterStockValue: systemStockValue,
-    totalSystemValue: systemStockValue,
-    uploadedPartLineCount,
-    dealerStockPartLines: uploadedPartLineCount,
-    dealerStockDmsQty: Number(dealerStockSummary.dmsStockQty || summary.totalDmsStockQty || 0),
-    dealerStockValue: Number(dealerStockSummary.stockValue || 0),
-    dealerStockMissingPriceLines: Number(dealerStockSummary.missingPriceLineCount || 0),
-    valuationSummary: dealerStockSummary.valuationSummary || null,
-    valuationComplete: dealerStockSummary.valuationSummary?.valuationComplete !== false,
-    actualStockValueMRP: Number(summary.totalActualMrpValue || summary.totalPhysicalMrpValue || 0),
-    valuationBasis: 'DLC',
-    lastScanTime: summary.lastScanTime || lastScan.time || null,
-    lastScannedPart: summary.lastScannedPart || lastScan.part || ''
+    reconciliationSummary: reconciliation,
+    scanSourceCounts: summary.sources?.counts || {},
+    scanSourcePercentages: summary.sources?.percentages || {},
+    activeBinCount: summary.activeBinCount,
+    topBins: summary.topBins
   };
 }
 
@@ -5591,7 +5526,7 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
     const resolved = await activeDashboardScope(req.query);
     return await sendCachedJson(res, 'dashboard', dashboardCacheQuery(req, 'dashboard', resolved), async () => {
       const { filter, range, activeAudit } = resolved;
-      const [stats, recent] = await Promise.all([
+    const [stats, recent] = await Promise.all([
       dashboardStats(filter),
       dashboardRecentRows(filter, 20)
     ]);
@@ -5605,7 +5540,12 @@ router.get('/dashboard', auth.requireAuth, async (req, res) => {
       dealerCode: filter.dealerCode || '',
       auditId: filter.auditId || '',
       stats,
-      reconciliation: null,
+      reconciliationSummary: stats.reconciliationSummary || null,
+      scanSourceCounts: stats.scanSourceCounts || {},
+      scanSourcePercentages: stats.scanSourcePercentages || {},
+      activeBinCount: stats.activeBinCount || 0,
+      topBins: stats.topBins || [],
+      summaryVersion: new Date().toISOString(),
       recent
     };
     }, { tags: [dashboardCacheUserTag(req)] });
