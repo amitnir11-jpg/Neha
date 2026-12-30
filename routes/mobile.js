@@ -601,8 +601,22 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       if (Number.isNaN(expectedUpdatedAt.getTime())) {
         return res.status(400).json({ success: false, message: 'Correction version is invalid. Refresh the scan and try again.' });
       }
-      if (Number.isNaN(currentUpdatedAt.getTime()) || currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      if (Number.isNaN(currentUpdatedAt.getTime())) {
         return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'This scan changed on the server. Refresh it before editing again.' });
+      }
+      if (currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        const editsBin = Object.prototype.hasOwnProperty.call(req.body, 'binLocation');
+        const editsQuantity = Object.prototype.hasOwnProperty.call(req.body, 'quantity');
+        const expectedBin = clean(req.body.expectedPreviousBinLocation).toUpperCase();
+        const expectedQuantity = Number(req.body.expectedPreviousQuantity);
+        const currentBin = clean(scan.binLocation || scan.bin).toUpperCase();
+        const currentQuantity = Number(scan.qty ?? scan.quantity ?? 0);
+        const editedFieldsUnchanged =
+          (!editsBin || (expectedBin && expectedBin === currentBin)) &&
+          (!editsQuantity || (Number.isSafeInteger(expectedQuantity) && expectedQuantity === currentQuantity));
+        if (!editedFieldsUnchanged) {
+          return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'The bin or quantity changed on the server. Refresh the scan before editing again.' });
+        }
       }
     }
     const update = { lastCorrectionId: correctionId };
