@@ -291,6 +291,11 @@ class SyncService {
               : int.tryParse('${pending['quantity']}'),
           binLocation: pending['binLocation']?.toString(),
           expectedUpdatedAt: (pending['expectedUpdatedAt'] ?? '').toString(),
+          expectedPreviousBinLocation:
+              (pending['previousBinLocation'] ?? '').toString(),
+          expectedPreviousQuantity: pending['previousQuantity'] == null
+              ? null
+              : int.tryParse('${pending['previousQuantity']}'),
         );
         correctionServerReached = true;
         if (response['success'] != true || response['scan'] is! Map) {
