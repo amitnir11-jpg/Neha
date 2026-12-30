@@ -550,11 +550,13 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
     // Older scanner builds did not persist the server row id in every sync
     // acknowledgment. Resolve those rows by any of the client identity fields
     // used by the legacy sync paths, while keeping the lookup dealer scoped.
-    const scanIdentity = { $or: [
-      { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId },
-      { syncKey: scanId }, { clientScanId: scanId }, { mobileScanId: scanId },
-      { localId: scanId }, { clientSyncKey: scanId }, { localSyncKey: scanId }
-    ] };
+    const scanIds = [...new Set([scanId, ...(Array.isArray(req.body?.scanIds) ? req.body.scanIds : [])]
+      .map(clean).filter(Boolean))];
+    const scanIdentity = { $or: scanIds.flatMap(id => [
+      { _id: id }, { id }, { uniqueScanId: id }, { scanId: id },
+      { syncKey: id }, { clientScanId: id }, { mobileScanId: id },
+      { localId: id }, { clientSyncKey: id }, { localSyncKey: id }
+    ]) };
     let scan = await Inventory.findOne({ dealerCode, ...scanIdentity }).lean();
     // Production data contains dealer codes written by both old and new
     // clients. A case-only difference must not strand an otherwise exact scan
