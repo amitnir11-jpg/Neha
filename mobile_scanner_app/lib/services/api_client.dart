@@ -644,6 +644,8 @@ class ApiClient {
     int? quantity,
     String? binLocation,
     String expectedUpdatedAt = '',
+    String expectedPreviousBinLocation = '',
+    int? expectedPreviousQuantity,
   }) async {
     final session = await settings.session;
     final serverUrl = await settings.serverUrl;
@@ -662,6 +664,10 @@ class ApiClient {
         if (binLocation != null) 'binLocation': binLocation,
         if (expectedUpdatedAt.isNotEmpty)
           'expectedUpdatedAt': expectedUpdatedAt,
+        if (expectedPreviousBinLocation.isNotEmpty)
+          'expectedPreviousBinLocation': expectedPreviousBinLocation,
+        if (expectedPreviousQuantity != null)
+          'expectedPreviousQuantity': expectedPreviousQuantity,
         'serverUrl': serverUrl,
       },
     );
