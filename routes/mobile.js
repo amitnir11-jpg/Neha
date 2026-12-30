@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 13369)
-Total output lines: 1119
-
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
