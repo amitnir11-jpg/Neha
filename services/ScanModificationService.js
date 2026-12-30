@@ -414,7 +414,11 @@ async function updateScan(scan, update, req, options = {}) {
   const actor = actorFromRequest(req);
   const modifiedAt = new Date();
   const nextUpdate = updateWithActor(update, actorFields(actor, modifiedAt));
-  const dealerCode = clean(req?.activeDealerId || scan?.dealerCode);
+  const requestedDealerCode = clean(req?.activeDealerId || scan?.dealerCode);
+  const scanDealerCode = clean(scan?.dealerCode);
+  const dealerCode = scanDealerCode && requestedDealerCode.toUpperCase() === scanDealerCode.toUpperCase()
+    ? scanDealerCode
+    : requestedDealerCode;
   if (!dealerCode || dealerCode.toUpperCase() === 'ALL') {
     const error = new Error('A single dealer context is required to modify a scan.');
     error.status = 400;
@@ -613,3 +617,4 @@ module.exports = {
   softDeleteScans,
   restoreScan
 };
+
