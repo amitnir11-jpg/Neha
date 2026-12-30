@@ -539,7 +539,92 @@ function refreshMobileCorrectionProjections(scan = {}, dealerCode = '') {
 router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
   try {
     const scanId = clean(req.params.scanId);
-    const correc…1369 tokens truncated…erCase() === part && clean(row.binLocation).toUpperCase() === binCode).reduce((sum, row) => sum + Number(row.qty || 0), 0);
+    const correctionId = clean(req.body?.correctionId);
+    const reason = clean(req.body?.reason);
+    const dealerCode = clean(req.activeDealerId || req.body?.dealerCode).toUpperCase();
+    if (!scanId || !correctionId || !dealerCode || dealerCode === 'ALL') {
+      return res.status(400).json({ success: false, message: 'Scan, dealer and correction identifiers are required.' });
+    }
+    if (!reason) return res.status(400).json({ success: false, message: 'Enter a correction reason.' });
+    const scanModification = require('../services/ScanModificationService');
+    // Older scanner builds did not persist the server row id in every sync
+    // acknowledgment. Resolve those rows by any of the client identity fields
+    // used by the legacy sync paths, while keeping the lookup dealer scoped.
+    const scanIdentity = { $or: [
+      { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId },
+      { syncKey: scanId }, { clientScanId: scanId }, { mobileScanId: scanId },
+      { localId: scanId }, { clientSyncKey: scanId }, { localSyncKey: scanId }
+    ] };
+    let scan = await Inventory.findOne({ dealerCode, ...scanIdentity }).lean();
+    // Production data contains dealer codes written by both old and new
+    // clients. A case-only difference must not strand an otherwise exact scan
+    // identity, but the scan's normalized dealer is still checked below.
+    if (!scan) {
+      scan = await Inventory.findOne({
+        ...scanIdentity,
+        dealerCode: {
+          $regex: '^' + dealerCode + '$',
+          $options: 'i'
+        }
+      }).lean();
+    }
+    if (!scan) return res.status(404).json({ success: false, message: 'Scan record not found for this dealer.' });
+    if (clean(scan.dealerCode).toUpperCase() !== dealerCode) {
+      return res.status(404).json({ success: false, message: 'Scan record not found for this dealer.' });
+    }
+    const mobileUser = String(req.user?.role || '').toLowerCase() === 'mobile_user';
+    const deviceId = clean(req.body?.deviceId);
+    if (mobileUser) {
+      if (!deviceId || clean(scan.deviceId) !== deviceId) {
+        return res.status(403).json({ success: false, message: 'This mobile device cannot correct the selected scan.' });
+      }
+      const device = await Device.findOne({ deviceId, dealerCode, approved: true, removedAt: null }).lean();
+      const userId = clean(req.user?.id || req.user?._id);
+      if (!device || (device.userId && userId && clean(device.userId) !== userId)) {
+        return res.status(403).json({ success: false, message: 'This approved device is not assigned to the current user and dealer.' });
+      }
+    }
+    if (scan.lastCorrectionId === correctionId) {
+      return res.json({ success: true, scan, alreadyApplied: true });
+    }
+    if (scan.auditId) {
+      const activeAudit = await getActiveAudit({ dealerCode });
+      if (!activeAudit || String(activeAudit.auditId || activeAudit._id || '') !== String(scan.auditId)) {
+        return res.status(409).json({ success: false, code: 'AUDIT_LOCKED', message: 'This scan belongs to a finalized or inactive audit and cannot be corrected.' });
+      }
+    }
+    if (req.body.expectedUpdatedAt) {
+      const expectedUpdatedAt = new Date(req.body.expectedUpdatedAt);
+      const currentUpdatedAt = new Date(scan.updatedAt || scan.timestamp || 0);
+      if (Number.isNaN(expectedUpdatedAt.getTime())) {
+        return res.status(400).json({ success: false, message: 'Correction version is invalid. Refresh the scan and try again.' });
+      }
+      if (Number.isNaN(currentUpdatedAt.getTime()) || currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'This scan changed on the server. Refresh it before editing again.' });
+      }
+    }
+    const update = { lastCorrectionId: correctionId };
+    const correctedPart = clean(scan.normalizedPartNumber || scan.partNumber || scan.part).toUpperCase();
+    let affectedPartLedger;
+    const loadAffectedPartLedger = async () => {
+      if (!affectedPartLedger) affectedPartLedger = await require('../services/QrAvailableStockService')
+        .getAvailableQrStock(dealerCode, { partNumber: correctedPart });
+      return affectedPartLedger;
+    };
+    if (Object.prototype.hasOwnProperty.call(req.body, 'quantity')) {
+      const quantity = Number(req.body.quantity);
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return res.status(400).json({ success: false, message: 'Quantity must be a positive whole number.' });
+      const moq = Number(scan.moq || scan.minimumOrderQuantity || 0);
+      if (moq > 0 && quantity < moq) return res.status(422).json({ success: false, code: 'MOQ_NOT_MET', message: `Quantity must be at least MOQ ${moq}.` });
+      const oldQuantity = Number(scan.qty ?? scan.quantity ?? 0);
+      const delta = quantity - oldQuantity;
+      const movement = String(scan.scanType || scan.type || scan.movementType || '').toUpperCase();
+      const sign = ['INWARD', 'AUDIT', 'FITTED_RETURN'].includes(movement) ? 1 : ['OUTWARD', 'FITTED', 'DAMAGE'].includes(movement) ? -1 : 0;
+      if (sign && delta * sign < 0) {
+        const ledger = await loadAffectedPartLedger();
+        const part = correctedPart;
+        const binCode = clean(scan.binLocation || scan.bin).toUpperCase();
+        const available = ledger.parts.filter(row => clean(row.partNumber).toUpperCase() === part && clean(row.binLocation).toUpperCase() === binCode).reduce((sum, row) => sum + Number(row.qty || 0), 0);
         if (available + delta * sign < -0.000001) return res.status(409).json({ success: false, code: 'INSUFFICIENT_AVAILABLE_STOCK', message: 'This correction would make available stock negative. Resolve later stock movements first.' });
       }
       update.qty = quantity;
