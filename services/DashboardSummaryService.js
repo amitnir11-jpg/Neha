@@ -163,6 +163,7 @@ function summarizeGroups(scanRows = [], stockRows = [], priceByPart = new Map(),
   const topBins = Array.from(binTotals, ([binLocation, quantity]) => ({ binLocation, quantity: Number(quantity.toFixed(3)) }))
     .filter(row => row.quantity > 0).sort((a, b) => b.quantity - a.quantity || a.binLocation.localeCompare(b.binLocation, undefined, { numeric: true }))
     .slice(0, 5).map(row => ({ ...row, percentage: positiveBinTotal ? Number((row.quantity / positiveBinTotal * 100).toFixed(1)) : 0 }));
+  const activeBinCount = Array.from(binTotals.values()).filter(quantity => quantity > 0).length;
   const uniqueParts = physicalByPart.size;
   const totalMasterParts = Number(stockRows.length ? stockRows.length : 0);
   return {
@@ -197,6 +198,7 @@ function summarizeGroups(scanRows = [], stockRows = [], priceByPart = new Map(),
       shortageQty: valuation.totalShortQty, excessQty: valuation.totalExcessQty,
       valuationComplete: valuation.valuationComplete },
     topBins,
+    activeBinCount,
     partCount: parts.size
   };
 }
@@ -209,10 +211,9 @@ async function buildDashboardSummary(filter = {}, client = getPrismaClient()) {
   const parts = Array.from(new Set([...scanRows.map(row => normalizePartNumber(row.partNumber)), ...stockRows.map(row => row.partNumber)].filter(Boolean)));
   const priceByPart = parts.length ? await getPricesFromPartMaster(parts, filter.dealerCode) : new Map();
   const result = summarizeGroups(scanRows, stockRows, priceByPart, filter);
-  const binRows = filter.dealerCode ? await client.$queryRaw(Prisma.sql`SELECT COUNT(*)::int AS count FROM bins WHERE "dealerCode" = ${String(filter.dealerCode)} AND COALESCE(lower(data->>'active'), lower(data->>'isActive'), 'true') <> 'false' AND COALESCE(lower(data->>'isArchived'), 'false') <> 'true'`) : [{ count: 0 }];
-  const activeBins = Number(binRows[0]?.count || 0);
   result.stats.activeUsers = Number(activeUserRows[0]?.count || 0);
-  return { ...result, sources, activeBinCount: activeBins, scanSourceCounts: sources.counts };
+  return { ...result, sources, scanSourceCounts: sources.counts };
 }
 
 module.exports = { ACTIVE, scopedWhere, inventoryCtes, scanPartBinSummary, scanSourceCounts, dealerStockSummary, summarizeGroups, buildDashboardSummary };
+
