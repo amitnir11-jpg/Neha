@@ -1003,6 +1003,7 @@
       <section id="master" class="view">
         <div class="master-tabs" role="tablist" aria-label="Master Data sections">
           <button class="master-tab active" type="button" role="tab" aria-selected="true" aria-controls="partMasterTab" data-master-tab="partMasterTab">Part Master</button>
+          <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="partMasterUploadHistoryTab" data-master-tab="partMasterUploadHistoryTab">Upload History &amp; Errors</button>
           <button class="master-tab" type="button" role="tab" aria-selected="false" aria-controls="dealerAuditTab" data-master-tab="dealerAuditTab">Dealer Master / Audit Setup</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="userApprovalTab" data-master-tab="userApprovalTab">User &amp; Session Control</button>
           <button class="master-tab admin-only" type="button" role="tab" aria-selected="false" aria-controls="adminDeleteMasterTab" data-master-tab="adminDeleteMasterTab">Admin Delete Manager</button>
@@ -1030,6 +1031,7 @@
                         <span id="partMasterExportStatus" class="muted" role="status" hidden></span>
                         <span id="partMasterRecordCount" class="muted" hidden>Part master records: 0</span>
                         <span id="uploadStats" class="muted"></span>
+                        <button id="uploadHistoryQuickLink" class="btn light" type="button" hidden>View upload results</button>
                       </div>
                       <form id="partUploadForm" class="inline-form catalogue-upload-form">
                         <input name="file" type="file" accept=".xlsx,.xls,.csv" required>
@@ -1100,6 +1102,29 @@
                 </form>
               </section>
             </div>
+          </section>
+          <section id="partMasterUploadHistoryTab" class="master-tab-panel" role="tabpanel" hidden>
+            <section class="card master-upload-history-card">
+              <header class="part-master-header"><div><h2>Part Master Upload History &amp; Error Log</h2><p>Review every completed catalogue upload and inspect the source row, uploaded values, existing values and result.</p></div><button id="refreshMasterUploadHistoryBtn" class="btn light" type="button">Refresh History</button></header>
+              <form id="masterUploadHistorySearchForm" class="master-upload-search master-upload-filter-form"><label>Search uploads<input id="masterUploadHistorySearch" placeholder="File name, upload ID or user"></label><label>From<input id="masterUploadHistoryFrom" type="date"></label><label>To<input id="masterUploadHistoryTo" type="date"></label><label>Status<select id="masterUploadHistoryStatus"><option value="">All statuses</option><option value="COMPLETED">Completed</option><option value="FAILED">Failed</option><option value="BLOCKED">Blocked</option></select></label><button class="btn primary" type="submit">Filter</button></form>
+              <div id="masterUploadHistoryList" class="master-upload-history-list" aria-live="polite"><div class="muted">Loading upload history...</div></div>
+              <div class="part-list-footer"><span id="masterUploadHistoryPageInfo" class="muted"></span><div><button id="masterUploadHistoryPrevBtn" class="btn light" type="button">Previous</button><button id="masterUploadHistoryNextBtn" class="btn light" type="button">Next</button></div></div>
+            </section>
+            <section id="masterUploadDetailCard" class="card master-upload-detail-card" hidden>
+              <header class="part-master-header"><div><h3 id="masterUploadDetailTitle">Upload rows</h3><p id="masterUploadDetailSummary" class="muted"></p></div><div class="master-upload-export-actions"><button id="downloadMasterUploadCompleteBtn" class="btn light" type="button">Download Complete Upload Report (Excel)</button><button id="downloadMasterUploadCompleteCsvBtn" class="btn light" type="button">Complete Report (CSV)</button><button id="downloadMasterUploadStatusBtn" class="btn light" type="button">Download Skipped Parts (Excel)</button><button id="downloadMasterUploadStatusCsvBtn" class="btn light" type="button">Current List (CSV)</button><button id="downloadMasterUploadTemplateBtn" class="btn light" type="button">Skipped Parts as Upload Template</button></div></header>
+              <div class="master-upload-status-tabs" role="tablist" aria-label="Upload row results">
+                <button class="active" type="button" data-upload-row-status="">All</button><button type="button" data-upload-row-status="INSERTED">Successfully Inserted</button><button type="button" data-upload-row-status="UPDATED">Updated Existing</button><button type="button" data-upload-row-status="SKIPPED">Skipped Parts</button><button type="button" data-upload-row-status="FAILED">Failed / Error Records</button><button type="button" data-upload-row-status="DUPLICATE">Duplicate Records</button>
+              </div>
+              <form id="masterUploadRowSearchForm" class="master-upload-search"><label>Search part, description or reason<input id="masterUploadRowSearch" placeholder="Search this upload"></label><button class="btn primary" type="submit">Search</button></form>
+              <div class="table-wrap"><table class="master-upload-rows-table"><thead><tr><th>Excel Row</th><th>Part Number</th><th>Description</th><th>Uploaded MRP / DLC / MOQ</th><th>Existing MRP / DLC / MOQ</th><th>Status</th><th>Reason</th></tr></thead><tbody id="masterUploadRows"><tr><td colspan="7" class="muted">Select an upload to view its rows.</td></tr></tbody></table></div>
+              <div class="part-list-footer"><span id="masterUploadRowPageInfo" class="muted"></span><div><button id="masterUploadRowsPrevBtn" class="btn light" type="button">Previous</button><button id="masterUploadRowsNextBtn" class="btn light" type="button">Next</button></div></div>
+            </section>
+            <section class="card master-price-history-card">
+              <header class="part-master-header"><div><h3>Part Master Price Change History</h3><p class="muted">MRP and DLC changes from authorized catalogue updates, with the source upload and user.</p></div><div class="master-upload-export-actions"><button id="downloadMasterPriceHistoryXlsxBtn" class="btn light" type="button">Download Excel</button><button id="downloadMasterPriceHistoryCsvBtn" class="btn light" type="button">Download CSV</button></div></header>
+              <form id="masterPriceHistorySearchForm" class="master-upload-search master-upload-filter-form"><label>Search part, file or user<input id="masterPriceHistorySearch" placeholder="Part number, source file or user"></label><label>From<input id="masterPriceHistoryFrom" type="date"></label><label>To<input id="masterPriceHistoryTo" type="date"></label><button class="btn primary" type="submit">Filter</button></form>
+              <div class="table-wrap"><table class="master-upload-rows-table"><thead><tr><th>Part Number</th><th>Old MRP</th><th>New MRP</th><th>Old DLC</th><th>New DLC</th><th>Changed By</th><th>Changed At</th><th>Upload / Source</th></tr></thead><tbody id="masterPriceHistoryRows"><tr><td colspan="8" class="muted">Loading price change history...</td></tr></tbody></table></div>
+              <div class="part-list-footer"><span id="masterPriceHistoryPageInfo" class="muted"></span><div><button id="masterPriceHistoryPrevBtn" class="btn light" type="button">Previous</button><button id="masterPriceHistoryNextBtn" class="btn light" type="button">Next</button></div></div>
+            </section>
           </section>
           <section id="dealerAuditTab" class="master-tab-panel" role="tabpanel" hidden>
             <section class="card dealer-master-page">

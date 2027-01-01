@@ -249,9 +249,30 @@ async function update(id, dealerCode, input = {}) {
     if (!valid(code)) throw fail('Enter a valid bin code.', 'INVALID_BIN', 400);
     if (input.dealerCode && normalize(input.dealerCode) !== dealer) throw fail('A bin cannot be moved to another dealer.', 'BIN_DEALER_MISMATCH');
     if (code !== normalize(bin.binCode)) {
+      // A BIN with historical scans cannot have its identity rewritten. If it
+      // is empty and has no pending references, retain that identity as an
+      // archived historical row and create a fresh active row for the
+      // corrected location. This lets administrators fix typos without
+      // rewriting audit history or moving inventory implicitly.
       await assertSafe(db, bin);
       const [ref] = await db.$queryRawUnsafe('SELECT daksh_bin_has_history($1,$2) AS history', dealer, bin.binCode);
-      if (ref.history) throw fail('This bin has history. Create the new code and transfer stock instead of renaming historical records.', 'BIN_HAS_HISTORY');
+      await lockBinIdentity(db, dealer, code);
+      const duplicate = await Bin.findOne({ dealerCode: dealer, binCode: code, _id: { $ne: id } }).lean();
+      if (duplicate) throw fail(`Bin ${code} already exists for dealer ${dealer}.`, 'BIN_EXISTS');
+      if (ref.history) {
+        await Bin.updateOne({ _id: id, dealerCode: dealer }, { $set: {
+          active: false, isArchived: true, archivedAt: new Date(),
+          archiveReason: `Location corrected to ${code}; historical references retained.`
+        } });
+        const replacement = await Bin.create({ dealerCode: dealer, binCode: code,
+          binName: String(input.binName || code).trim(), category: input.category === undefined ? bin.category : String(input.category),
+          active: input.active !== false, creationSource: 'BIN_LOCATION_CORRECTION' });
+        await ScanAuditLog.create({ action: 'CORRECT_BIN_LOCATION', dealerCode: dealer,
+          binLocation: code, oldData: bin, newData: { binId: String(replacement._id), binCode: code },
+          reason: `Empty bin location corrected from ${normalize(bin.binCode)} to ${code}; historical references remain attached to the archived original.` });
+        changed(dealer);
+        return replacement;
+      }
     }
     if (input.active === false) await assertSafe(db, bin);
     const updated = await Bin.findOneAndUpdate({ _id: id, dealerCode: dealer }, { $set: {

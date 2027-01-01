@@ -41,9 +41,18 @@ MasterCatalogue.deleteMany = async () => {
 };
 
 PartPriceHistory.bulkWrite = async (operations) => {
-  operations.forEach(({ updateOne }) => prices.set(updateOne.filter.normalizedPartNumber, updateOne.update.$set));
+  operations.forEach(({ updateOne }) => {
+    const key = updateOne.filter.normalizedPartNumber || updateOne.filter._id;
+    prices.set(key, { ...(prices.get(key) || {}), ...updateOne.update.$set });
+  });
 };
 PartPriceHistory.updateOne = async (filter, update) => prices.set(filter.normalizedPartNumber, update.$set);
+PartPriceHistory.find = (filter = {}) => {
+  const requested = new Set(filter.normalizedPartNumber && filter.normalizedPartNumber.$in || []);
+  return queryResult([...prices.entries()]
+    .filter(([part, row]) => requested.has(part) && row.isCurrentPrice)
+    .map(([part, row]) => ({ ...row, _id: part, normalizedPartNumber: part, partNumber: part })));
+};
 PartPriceHistory.deleteMany = async () => {
   const deletedCount = prices.size;
   prices.clear();
@@ -185,14 +194,18 @@ async function run() {
       finalCount: result.finalMasterRecordCount,
       mismatch: result.rowCountMismatch
     },
-    { fileRows: 5007, total: 5007, imported: 5001, saved: 5001, failed: 5, duplicates: 1, blankRows: 1, missingMandatory: 3, accountingGap: 0, inserted: 5000, updated: 1, current: 5001, finalCount: 5001, mismatch: true }
+    { fileRows: 5007, total: 5007, imported: 5001, saved: 5001, failed: 4, duplicates: 1, blankRows: 1, missingMandatory: 2, accountingGap: 0, inserted: 5000, updated: 1, current: 5001, finalCount: 5001, mismatch: false }
   );
   assert.deepEqual(result.failureReasons, {
     'Missing Part Number': 1,
-    'Blank mandatory fields': 2,
-    'Invalid MRP/DLC': 2,
-    'Duplicate conflict': 1
+    'Blank mandatory fields': 1,
+    'Invalid MRP/DLC': 2
   });
+  assert.deepEqual(result.skippedReasons, { 'Blank mandatory fields': 1 });
+  assert.equal(result.uploadRowResults.length, 5007);
+  assert.equal(result.uploadRowResults.filter((row) => row.status === 'FAILED').length, 4);
+  assert.equal(result.uploadRowResults.filter((row) => row.status === 'SKIPPED').length, 1);
+  assert.equal(result.uploadRowResults.filter((row) => row.status === 'DUPLICATE').length, 1);
   assert.equal(normalizePartNumber('  part\u200b-00001  '), 'PART00001');
 
   const failedWorkbookPath = failureFilePath(result.failureDownloadId);
