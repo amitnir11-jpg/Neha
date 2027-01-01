@@ -464,8 +464,22 @@ function savedAuditPrice(record = null, master = null) {
 }
 
 function auditPartPrice(scans = [], stock = null, master = null) {
+  // Audit reports are valued against the current part master so a master-price
+  // update is reflected the next time the report is generated. Keep the saved
+  // scan/stock snapshot as a fallback when no current master match exists.
+  const currentMasterPrice = master ? priceFromPartMasterRecord(master) : null;
   const stockRecord = stock && (stock.normalizedPartNumber || stock.partNumber || stock.partNo || stock.part) ? stock : null;
   const record = stockRecord || scans[0] || null;
+  if (currentMasterPrice && (numberValue(currentMasterPrice.mrp, 0) > 0 || numberValue(currentMasterPrice.dlc, 0) > 0)) {
+    const savedPrice = record ? savedAuditPrice(record, null) : null;
+    return priceFromPartMasterRecord({
+      ...master,
+      partNumber: record?.normalizedPartNumber || record?.partNumber || record?.partNo || record?.part || master.partNumber,
+      dealerCode: record?.dealerCode || master.dealerCode,
+      mrp: numberValue(currentMasterPrice.mrp, 0) > 0 ? currentMasterPrice.mrp : numberValue(savedPrice?.mrp, 0),
+      dlc: numberValue(currentMasterPrice.dlc, 0) > 0 ? currentMasterPrice.dlc : numberValue(savedPrice?.dlc, 0)
+    });
+  }
   return record ? savedAuditPrice(record, master) : master;
 }
 

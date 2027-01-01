@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { summarizeAuditValuation, priceValue } = require('../utils/auditValuation');
 const { calculateStockValuation } = require('../utils/stockValuation');
-const { savedAuditPrice, getPricesFromPartMaster, mergePriceRecordCandidates } = require('../utils/partMasterPrice');
+const { savedAuditPrice, auditPartPrice, getPricesFromPartMaster, mergePriceRecordCandidates } = require('../utils/partMasterPrice');
 const { matchesFilter } = require('../models/prismaModel');
 
 test('DMS-only shortages, physical-only excesses and missing prices retain every quantity', () => {
@@ -71,6 +71,22 @@ test('saved audit prices survive newer master prices without a record update', (
   assert.equal(fallback.mrpPriceDate, '2026-09-28');
   assert.equal(fallback.dlcPriceDate, '2026-09-28');
   assert.equal(fallback.valuationDate, null, 'a current master fallback must not be silently presented as a historical audit price');
+});
+
+test('audit report pricing uses the latest matched master rates and keeps snapshots as fallback', () => {
+  const saved = { partNumber: 'PART1', mrp: 100, currentCatalogueMRP: 100, dlc: 75, currentCatalogueDLC: 75 };
+  const latestMaster = { partNumber: 'PART1', mrp: 120, dlc: 90, updatedAt: '2027-01-01T00:00:00.000Z' };
+  const reportPrice = auditPartPrice([saved], null, latestMaster);
+  assert.equal(reportPrice.mrp, 120);
+  assert.equal(reportPrice.dlc, 90);
+
+  const savedFallback = auditPartPrice([saved], null, null);
+  assert.equal(savedFallback.mrp, 100);
+  assert.equal(savedFallback.dlc, 75);
+
+  const partialMaster = auditPartPrice([saved], null, { partNumber: 'PART1', mrp: 120, dlc: 0 });
+  assert.equal(partialMaster.mrp, 120);
+  assert.equal(partialMaster.dlc, 75, 'a missing current field keeps its saved fallback');
 });
 
 test('full master batch lookup normalizes legacy identifiers without crossing dealer scope', async t => {

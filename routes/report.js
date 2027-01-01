@@ -3492,7 +3492,7 @@ async function buildCategoryWiseVarianceSummary(query = {}, providedPartwise = n
     if (hasProductCategoryFilter && category !== productCategoryFilter) return;
 
     const qty = numberValue(scan.qty !== undefined ? scan.qty : scan.quantity, 0);
-    const priceSnapshot = savedAuditPrice(scan, master);
+    const priceSnapshot = auditPartPrice([scan], null, master);
     const mrp = numberValue(priceSnapshot && priceSnapshot.mrp, 0);
     const dlc = numberValue(priceSnapshot && priceSnapshot.dlc, 0);
     if (actionFilter === 'Inventory Matched') {
