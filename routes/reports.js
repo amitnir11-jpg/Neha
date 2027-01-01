@@ -2482,18 +2482,21 @@ function buildUserWiseSummaryRows(reportData = {}) {
 
 function buildCategoryVarianceRows(data = {}, context = null) {
   const rows = Array.isArray(data.rows) ? data.rows.slice() : [];
-  const totals = context && context.totals ? context.totals : {};
+  const totals = data.snapshotId && data.grandTotal ? data.grandTotal :
+    (context && context.totals ? context.totals : (data.grandTotal || {}));
+  const totalValue = (snapshotKey, legacyKey) => Object.hasOwn(totals, snapshotKey)
+    ? totals[snapshotKey] : (Object.hasOwn(totals, legacyKey) ? totals[legacyKey] : 0);
   return rows.concat([{
     productCategory: 'Grand Total',
     action: '',
-    totalScannedParts: Number(totals.totalParts || data.grandTotal?.totalScannedParts || 0),
-    totalScannedQuantity: Number(totals.totalQuantity || data.grandTotal?.totalScannedQuantity || 0),
-    sumPhysicalValueOnMRP: Number(totals.totalPhysicalMrpValue || data.grandTotal?.sumPhysicalValueOnMRP || 0),
-    sumPhysicalValueOnDLC: Number(totals.totalPhysicalDlcValue || data.grandTotal?.sumPhysicalValueOnDLC || 0),
-    sumDmsValueOnMRP: Number(totals.totalDmsMrpValue || data.grandTotal?.sumDmsValueOnMRP || 0),
-    sumDmsValueOnDLC: Number(totals.totalDmsDlcValue || data.grandTotal?.sumDmsValueOnDLC || 0),
-    sumVarianceOnMRP: Number(totals.totalVarianceMrpValue || data.grandTotal?.sumVarianceOnMRP || 0),
-    sumVarianceOnDLC: Number(totals.totalVarianceDlcValue || data.grandTotal?.sumVarianceOnDLC || 0),
+    totalScannedParts: totalValue('totalParts', 'totalScannedParts'),
+    totalScannedQuantity: totalValue('totalQuantity', 'totalScannedQuantity'),
+    sumPhysicalValueOnMRP: totalValue('totalPhysicalMrpValue', 'sumPhysicalValueOnMRP'),
+    sumPhysicalValueOnDLC: totalValue('totalPhysicalDlcValue', 'sumPhysicalValueOnDLC'),
+    sumDmsValueOnMRP: totalValue('totalDmsMrpValue', 'sumDmsValueOnMRP'),
+    sumDmsValueOnDLC: totalValue('totalDmsDlcValue', 'sumDmsValueOnDLC'),
+    sumVarianceOnMRP: totalValue('totalVarianceMrpValue', 'sumVarianceOnMRP'),
+    sumVarianceOnDLC: totalValue('totalVarianceDlcValue', 'sumVarianceOnDLC'),
     rowType: 'grandTotal'
   }]);
 }
@@ -2565,7 +2568,7 @@ function buildReconciliationSummaryRows(report = {}, context = null) {
     ['Total Fast Moving Parts', totals.fastMovingCount || summary.totalFastMovingParts || 0],
     ['Total Slow Moving Parts', totals.slowMovingCount || summary.totalSlowMovingParts || 0],
     ['Total Dead Stock Parts', totals.deadStockCount || summary.totalDeadStockParts || 0],
-    ['Total Inventory Value', amount('totalPhysicalDlcValue', 'actualStockValueDLC')],
+    ['Total Inventory Value', amount('totalDmsDlcValue', 'dmsStockValueDLC')],
     ['Actual Stock Value (DLC)', amount('totalPhysicalDlcValue', 'actualStockValueDLC')],
     ['DMS Stock Value (DLC)', amount('totalDmsDlcValue', 'dmsStockValueDLC')],
     ['Total Shortage Value', amount('totalShortValue', 'totalShortageValue')],
@@ -3996,6 +3999,7 @@ router.post('/device-wise/email', auth.requireAuth, auth.requireAdmin, (req, res
 
 module.exports = router;
 module.exports.handleReport = handleReport;
+module.exports.selectRows = selectRows;
 module.exports.emailReport = emailReport;
 module.exports.applyCurrentUserDetails = applyCurrentUserDetails;
 module.exports.refreshUserDealerWiseIdentity = refreshUserDealerWiseIdentity;

@@ -252,6 +252,8 @@
     auditPriceRefreshInFlight: false,
     auditPriceScopeLoading: false,
     catalogueUploadProgress: { stage: '', percent: 0, message: '', processedRows: 0, totalRows: 0, savedRowsCount: 0, failedRowsCount: 0, duplicateRowsCount: 0 },
+    masterUploadHistory: { uploadId: '', status: '', page: 1, limit: 50, search: '', batchSearch: '', batchesPage: 1, from: '', to: '', batchStatus: '' },
+    masterPriceHistory: { page: 1, limit: 50, search: '', from: '', to: '' },
     masterCatalogueCount: 0,
     partMasterExportInFlight: false,
     masterSearch: { q: '', page: 1, limit: 10, total: 0, sort: 'partNumber', direction: 'asc' },
@@ -9418,6 +9420,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function setReconciliationSummary(summary = {}, stats = state.reconDashboardStats, rowCount = state.reconRows.length) {
+    const valuation = summary.valuationSummary || {};
     const dmsQty = reconciliationNumber(summary.totalDmsStockQty ?? summary.dmsStock, 0);
     const actualQty = reconciliationNumber(summary.totalActualScannedQty ?? summary.physicalStock ?? summary.actualStock, 0);
     const netVariance = reconciliationNumber(summary.netDifference, actualQty - dmsQty);
@@ -9425,14 +9428,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const partLineCount = dealerStockSummaryCount({
       partLineCount: summary.totalPartsUploaded ?? stats?.dealerStockPartLines ?? stats?.uploadedPartLineCount
     });
-    const stockValue = reconciliationNumber(
-      stats?.systemStockValue ?? stats?.dealerStockValue ?? stats?.masterStockValue ?? stats?.totalSystemValue ?? summary.totalInventoryValue,
-      0
-    );
-    const scanValue = reconciliationNumber(
-      stats?.actualStockValueDLC ?? stats?.totalScannedValue ?? summary.actualStockValueDLC ?? summary.actualStockValueMRP,
-      0
-    );
+    const hasDmsValue = Object.hasOwn(valuation, 'totalDmsDlcValue');
+    const hasPhysicalValue = Object.hasOwn(valuation, 'totalPhysicalDlcValue');
+    const stockValue = hasDmsValue ? valuation.totalDmsDlcValue :
+      (summary.totalInventoryValue ?? stats?.systemStockValue ?? stats?.dealerStockValue ?? stats?.masterStockValue ?? stats?.totalSystemValue);
+    const scanValue = hasPhysicalValue ? valuation.totalPhysicalDlcValue :
+      (summary.actualStockValueDLC ?? stats?.actualStockValueDLC ?? stats?.totalScannedValue);
+    const displayValuation = (value, subtotal) => value !== null && value !== undefined
+      ? money2(value) : (subtotal !== null && subtotal !== undefined ? `${money2(subtotal)} (subtotal)` : 'Pending');
     const totalRows = Math.max(0, Math.trunc(reconciliationNumber(rowCount, 0)));
 
     setText('dealerStockUploadedLineCount', wholeNumber(partLineCount));
@@ -9457,15 +9460,20 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('reconSummaryFast', wholeNumber(summary.totalFastMovingParts || 0));
     setText('reconSummarySlow', wholeNumber(summary.totalSlowMovingParts || 0));
     setText('reconSummaryDead', wholeNumber(summary.totalDeadStockParts || 0));
-    setText('reconSummaryInventoryValue', money2(summary.totalInventoryValue || 0));
-    setText('reconSummaryShortageValue', money2(summary.totalShortageValue || 0));
-    setText('reconSummaryExcessValue', money2(summary.totalExcessValue || 0));
+    setText('reconSummaryInventoryValue', displayValuation(hasDmsValue ? valuation.totalDmsDlcValue : summary.totalInventoryValue,
+      valuation.totalDmsDlcValueKnownSubtotal));
+    setText('reconSummaryShortageValue', displayValuation(valuation.totalShortValue ?? summary.totalShortageValue,
+      valuation.totalShortValueKnownSubtotal));
+    setText('reconSummaryExcessValue', displayValuation(valuation.totalExcessValue ?? summary.totalExcessValue,
+      valuation.totalExcessValueKnownSubtotal));
     setText('reconSummaryNotInDms', wholeNumber(summary.totalScannedButNotInDms || 0));
     setText('reconSummaryExcess', wholeNumber(summary.excess || 0));
     setText('reconSummaryShort', wholeNumber(summary.short || 0));
     setText('reconSummaryNet', wholeNumber(summary.netDifference || 0));
-    setText('reconSummaryMrp', money2(summary.varianceMrp || 0));
-    setText('reconSummaryDlc', money2(summary.varianceDlc || 0));
+    setText('reconSummaryMrp', displayValuation(valuation.totalVarianceMrpValue ?? summary.varianceMrp,
+      valuation.totalVarianceMrpValueKnownSubtotal));
+    setText('reconSummaryDlc', displayValuation(valuation.totalVarianceDlcValue ?? summary.varianceDlc,
+      valuation.totalVarianceDlcValueKnownSubtotal));
   }
 
   function dealerStockSummaryCount(summary = {}) {
@@ -9855,8 +9863,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     if (body) {
       body.innerHTML = visibleRows.map((row) => {
         const status = row.dashboardCategory === 'pending' ? 'Pending' : (row.status || '');
-        const dmsValue = reconciliationValue(row.stockValue, row.dmsStockValue, row.dmsMrpValue);
-        const scannedValue = reconciliationValue(row.actualStockValue, row.actualMrpValue, row.finalInventoryValue);
+        const dmsValue = row.dmsDlcValue ?? row.dmsStockValue ?? row.stockValueDlc ?? row.stockValue;
+        const scannedValue = row.actualDlcValue ?? row.actualStockValue ?? row.finalInventoryValue;
+        const dlcValue = row.dlc ?? row.dlp;
+        const displayAmount = value => value === null || value === undefined ? 'Pending' : money2(value);
         return `
           <tr>
             <td>${partLink(row.partNumber || row.partNo)}</td>
@@ -9867,9 +9877,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
             <td>${escapeHtml(wholeNumber(row.variance ?? row.netDifference ?? 0))}</td>
             <td><span class="recon-status ${reconciliationStatusClass(status)}">${escapeHtml(status)}</span></td>
             <td>${escapeHtml(money2(row.mrp || 0))}</td>
-            <td>${escapeHtml(money2(row.dlp || row.dlc || 0))}</td>
-            <td>${escapeHtml(money2(dmsValue))}</td>
-            <td>${escapeHtml(money2(scannedValue))}</td>
+            <td>${escapeHtml(displayAmount(dlcValue))}</td>
+            <td>${escapeHtml(displayAmount(dmsValue))}</td>
+            <td>${escapeHtml(displayAmount(scannedValue))}</td>
             <td>${escapeHtml(row.binLocation || row.bin || '')}</td>
             <td>${escapeHtml(row.movementType || '')}</td>
             <td>${escapeHtml(row.movementStatus || row.fastSlowDeadStatus || '')}</td>
@@ -9939,6 +9949,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       api(`/api/scans/dashboard?${dashboardParams.toString()}`).catch(() => null)
     ]);
     const summary = data.summary || {};
+    state.reconAuditId = summary.auditId || params.get('auditId') || '';
+    state.reconSnapshotId = data.snapshotId || summary.snapshotId || summary.valuationSummary?.snapshotId || '';
     const allRows = Array.isArray(data.rows) ? data.rows : [];
     state.reconRows = requestedDrilldown
       ? allRows.filter((row) => dashboardReconciliationCategory(row) === requestedDrilldown)
@@ -9961,6 +9973,10 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
 
   function reconciliationExportQuery(format, full = false) {
     const params = new URLSearchParams(queryFromForm($('#reconFilters')));
+    const dealerCode = activeReconDealer();
+    if (dealerCode) params.set('dealerCode', dealerCode);
+    if (state.reconAuditId) params.set('auditId', state.reconAuditId);
+    if (state.reconSnapshotId) params.set('snapshotId', state.reconSnapshotId);
     params.set('dealerStockOnly', '1');
     params.set('format', format);
     if (full) params.set('full', '1');
@@ -10244,10 +10260,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const skippedMissingRowsCount = Number(progress.skippedMissingRowsCount ?? 0);
     const deletedOldRowsCount = Number(progress.deletedOldRowsCount ?? 0);
     const deletedPriceHistoryRowsCount = Number(progress.deletedPriceHistoryRowsCount ?? 0);
+    const closedPriceHistoryRowsCount = Number(progress.closedPriceHistoryRowsCount ?? 0);
     const currentCount = Number(progress.currentMasterRecordCount ?? progress.finalMasterRecordCount ?? progress.masterCatalogueCount ?? 0);
 
     if (deletedOldRowsCount) parts.push(`Old catalogue deleted: ${wholeNumber(deletedOldRowsCount)} rows`);
     if (deletedPriceHistoryRowsCount) parts.push(`Price history deleted: ${wholeNumber(deletedPriceHistoryRowsCount)} rows`);
+    if (closedPriceHistoryRowsCount) parts.push(`Price history preserved: ${wholeNumber(closedPriceHistoryRowsCount)} prior periods`);
     if (fileRows) parts.push(`File rows: ${wholeNumber(fileRows)}`);
     if (processedRows && !stage.includes('complete') && !stage.includes('error')) parts.push(`Processed: ${wholeNumber(processedRows)}`);
     if (acceptedRowsCount && !stage.includes('complete') && !stage.includes('error')) parts.push(`Valid rows: ${wholeNumber(acceptedRowsCount)}`);
@@ -10344,11 +10362,15 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       ['Invalid MRP/DLC', Number(reasons['Invalid MRP/DLC'] || data.invalidMrpDlcCount || 0)],
       ['Invalid MOQ', Number(reasons['Invalid MOQ'] || data.invalidMoqCount || 0)],
       ['Duplicate conflict', Number(reasons['Duplicate conflict'] || data.duplicateConflictCount || data.duplicateRowsCount || 0)],
-      ['Database insert error', Number(reasons['Database insert error'] || data.databaseInsertErrorCount || 0)],
-      ['Already exists in part master', Number(reasons['Already exists in part master'] || data.skippedExistingRowsCount || 0)],
-      ['Part not found in master catalogue', Number(reasons['Part not found in master catalogue'] || data.skippedMissingRowsCount || 0)]
+      ['Database insert error', Number(reasons['Database insert error'] || data.databaseInsertErrorCount || 0)]
     ].filter(([, count]) => count > 0);
     return entries.length ? `Failure reasons: ${entries.map(([label, count]) => `${label}: ${wholeNumber(count)}`).join(' | ')}` : '';
+  }
+
+  function catalogueUploadSkippedBreakdown(data = {}) {
+    const reasons = data.skippedReasons || {};
+    const entries = Object.entries(reasons).filter(([, count]) => Number(count) > 0);
+    return entries.length ? `Skipped reasons: ${entries.map(([label, count]) => `${label}: ${wholeNumber(count)}`).join(' | ')}` : '';
   }
 
   function updateCatalogueUploadStats(data = {}, options = {}) {
@@ -10368,19 +10390,22 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const currentCount = Number(data.currentMasterRecordCount ?? data.finalMasterRecordCount ?? data.masterCatalogueCount ?? savedRowsCount ?? 0);
     const deletedOldRowsCount = Number(data.deletedOldRowsCount ?? 0);
     const deletedPriceHistoryRowsCount = Number(data.deletedPriceHistoryRowsCount ?? 0);
+    const closedPriceHistoryRowsCount = Number(data.closedPriceHistoryRowsCount ?? 0);
     const accountingGapCount = Number(data.accountingGapCount ?? 0);
     const selectedModeUpload = action === 'missing-upload' || action === 'price-update' || action === 'moq-update';
-    const accountedClientRows = savedRowsCount + duplicateRowsCount + failedRowsCount + modeSkippedRowsCount;
+    const accountedClientRows = savedRowsCount + duplicateRowsCount + failedRowsCount + Number(data.skippedRowsCount ?? modeSkippedRowsCount);
     const mismatch = selectedModeUpload
       ? Boolean(accountingGapCount) || (fileRowsCount > 0 && accountedClientRows !== fileRowsCount)
       : Boolean(data.rowCountMismatch) || (action !== 'delete' && fileRowsCount > 0 && savedRowsCount !== fileRowsCount);
     const failureBreakdown = catalogueUploadFailureBreakdown(data);
+    const skippedBreakdown = catalogueUploadSkippedBreakdown(data);
     setPartMasterRecordCount(currentCount);
 
     const summarySegments = [];
     if (action === 'delete' || action === 'delete-reupload') {
       summarySegments.push(`Old catalogue deleted: ${wholeNumber(deletedOldRowsCount)} rows`);
       if (deletedPriceHistoryRowsCount) summarySegments.push(`Price history deleted: ${wholeNumber(deletedPriceHistoryRowsCount)} rows`);
+      if (closedPriceHistoryRowsCount) summarySegments.push(`Price history preserved: ${wholeNumber(closedPriceHistoryRowsCount)} prior periods`);
     }
     if (action === 'delete-reupload') summarySegments.push(`New catalogue uploaded: ${wholeNumber(savedRowsCount)} rows`);
     if (action !== 'delete') {
@@ -10390,6 +10415,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       summarySegments.push(`Duplicates merged: ${wholeNumber(duplicateRowsCount)}`);
       if (skippedExistingRowsCount) summarySegments.push(`Existing skipped: ${wholeNumber(skippedExistingRowsCount)}`);
       if (skippedMissingRowsCount) summarySegments.push(`Missing skipped: ${wholeNumber(skippedMissingRowsCount)}`);
+      if (Number(data.skippedRowsCount || 0) > skippedExistingRowsCount + skippedMissingRowsCount) summarySegments.push(`Other skipped: ${wholeNumber(Number(data.skippedRowsCount) - skippedExistingRowsCount - skippedMissingRowsCount)}`);
       summarySegments.push(`Failed rows: ${wholeNumber(failedRowsCount)}`);
       summarySegments.push(`Final Part Master Records: ${wholeNumber(currentCount)}`);
     } else {
@@ -10397,6 +10423,16 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     }
     const summary = summarySegments.filter(Boolean).join(' | ');
     $('#uploadStats').textContent = summary;
+    const historyQuickLink = $('#uploadHistoryQuickLink');
+    if (historyQuickLink && data.uploadId) {
+      state.masterUploadHistory.uploadId = String(data.uploadId);
+      const skippedCount = Number(data.skippedExistingRowsCount || data.skippedMissingRowsCount || 0);
+      historyQuickLink.textContent = skippedCount
+        ? `View ${wholeNumber(skippedCount)} existing skipped part${skippedCount === 1 ? '' : 's'}`
+        : `View upload rows (${wholeNumber(fileRowsCount)})`;
+      historyQuickLink.hidden = false;
+      historyQuickLink.dataset.uploadId = String(data.uploadId);
+    }
 
     if (action === 'delete' || action === 'delete-reupload' || fileRowsCount || savedRowsCount || failedRowsCount || duplicateRowsCount || currentCount || deletedOldRowsCount) {
       const variant = action === 'delete' ? 'warning' : (mismatch || accountingGapCount ? 'warning' : 'success');
@@ -10404,6 +10440,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       if (action === 'delete') {
         lines.push(`Old catalogue deleted: ${wholeNumber(deletedOldRowsCount)} rows`);
         lines.push(`Price history deleted: ${wholeNumber(deletedPriceHistoryRowsCount)} rows`);
+        if (closedPriceHistoryRowsCount) lines.push(`Price history preserved: ${wholeNumber(closedPriceHistoryRowsCount)} prior periods`);
         lines.push(`Final Part Master Records: ${wholeNumber(currentCount)}`);
       } else {
         lines.push('Upload Completed');
@@ -10417,9 +10454,11 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         lines.push(`Duplicates merged: ${wholeNumber(duplicateRowsCount)}`);
         if (skippedExistingRowsCount) lines.push(`Existing skipped: ${wholeNumber(skippedExistingRowsCount)}`);
         if (skippedMissingRowsCount) lines.push(`Missing skipped: ${wholeNumber(skippedMissingRowsCount)}`);
+        if (Number(data.skippedRowsCount || 0) > skippedExistingRowsCount + skippedMissingRowsCount) lines.push(`Other skipped: ${wholeNumber(Number(data.skippedRowsCount) - skippedExistingRowsCount - skippedMissingRowsCount)}`);
         lines.push(`Failed rows: ${wholeNumber(failedRowsCount)}`);
         lines.push(`Final Part Master Records: ${wholeNumber(currentCount)}`);
         if (failureBreakdown) lines.push(failureBreakdown);
+        if (skippedBreakdown) lines.push(skippedBreakdown);
         if (accountingGapCount) lines.push(`Warning: ${wholeNumber(Math.abs(accountingGapCount))} rows were not accounted for.`);
         if (mismatch) lines.push('Upload completed with mismatch. Download failed rows to check missing parts.');
       }
@@ -10437,6 +10476,87 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       `/api/master-catalogue/upload-failures/${encodeURIComponent(state.catalogueFailureDownloadId)}`,
       'Master_Catalogue_Failed_Rows.xlsx'
     );
+  }
+
+  async function loadMasterUploadHistory(page = 1) {
+    state.masterUploadHistory.batchesPage = Math.max(1, Number(page) || 1);
+    const query = new URLSearchParams({ page: String(state.masterUploadHistory.batchesPage), limit: '20', search: state.masterUploadHistory.batchSearch,
+      from: state.masterUploadHistory.from, to: state.masterUploadHistory.to, status: state.masterUploadHistory.batchStatus });
+    const list = $('#masterUploadHistoryList');
+    list.innerHTML = '<div class="muted">Loading upload history...</div>';
+    const data = await api(`/api/master-catalogue/upload-history?${query}`);
+    if (!data.items?.length) {
+      list.innerHTML = '<div class="muted">No Part Master uploads have been recorded yet.</div>';
+      return;
+    }
+    list.innerHTML = data.items.map((item) => `<article class="master-upload-history-item">
+      <div class="master-upload-history-item-main"><strong>${escapeHtml(item.fileName || 'Part Master upload')}</strong><span>${escapeHtml(new Date(item.createdAt).toLocaleString())} · ${escapeHtml(item.uploadedBy || 'Unknown user')} · ${escapeHtml(item.mode || '')}</span><code>${escapeHtml(item.uploadId)}</code></div>
+      <div class="master-upload-history-counts"><span>Uploaded <b>${wholeNumber(item.totalRows)}</b></span><span>Inserted <b>${wholeNumber(item.insertedRows)}</b></span><span>Updated <b>${wholeNumber(item.updatedRows)}</b></span><button type="button" class="master-upload-count-link" data-upload-id="${escapeHtml(item.uploadId)}" data-upload-status="SKIPPED">Skipped <b>${wholeNumber(item.skippedRows)}</b></button><button type="button" class="master-upload-count-link" data-upload-id="${escapeHtml(item.uploadId)}" data-upload-status="FAILED">Failed <b>${wholeNumber(item.failedRows)}</b></button><button type="button" class="master-upload-count-link" data-upload-id="${escapeHtml(item.uploadId)}" data-upload-status="DUPLICATE">Duplicates <b>${wholeNumber(item.duplicateRows)}</b></button></div>
+      <button type="button" class="btn light master-upload-open" data-upload-id="${escapeHtml(item.uploadId)}" data-upload-status="">Open rows</button>
+    </article>`).join('');
+    $('#masterUploadHistoryPageInfo').textContent = `Page ${data.page} · ${wholeNumber(data.total)} upload(s)`;
+    $('#masterUploadHistoryPrevBtn').disabled = data.page <= 1;
+    $('#masterUploadHistoryNextBtn').disabled = data.page * data.limit >= data.total;
+  }
+
+  async function openMasterUploadRows(uploadId, status = '', page = 1) {
+    const history = state.masterUploadHistory;
+    history.uploadId = String(uploadId || '');
+    history.status = String(status || '').toUpperCase();
+    history.page = Math.max(1, Number(page) || 1);
+    const card = $('#masterUploadDetailCard');
+    card.hidden = false;
+    const query = new URLSearchParams({ page: String(history.page), limit: String(history.limit), status: history.status, search: history.search });
+    const data = await api(`/api/master-catalogue/upload-history/${encodeURIComponent(history.uploadId)}/rows?${query}`);
+    const batch = data.batch || {};
+    $('#masterUploadDetailTitle').textContent = `${batch.fileName || 'Part Master upload'} · ${batch.mode || ''}`;
+    $('#masterUploadDetailSummary').textContent = `${wholeNumber(batch.totalRows)} uploaded · ${wholeNumber(batch.insertedRows)} inserted · ${wholeNumber(batch.updatedRows)} updated · ${wholeNumber(batch.skippedRows)} skipped · ${wholeNumber(batch.failedRows)} failed · ${wholeNumber(batch.duplicateRows)} duplicates`;
+    $$('.master-upload-status-tabs [data-upload-row-status]').forEach((button) => button.classList.toggle('active', button.dataset.uploadRowStatus === history.status));
+    const amount = (value) => value === null || value === undefined || value === '' ? '—' : Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    $('#masterUploadRows').innerHTML = data.rows.length ? data.rows.map((row) => {
+      const uploaded = row.uploadedValues || {}; const existing = row.existingValues || {};
+      const valueText = value => `${amount(value.mrp)} / ${amount(value.dlc)} / ${amount(value.moq)}`;
+      return `<tr><td>${wholeNumber(row.excelRowNumber)}</td><td>${escapeHtml(row.partNumber || '—')}</td><td>${escapeHtml(row.description || '—')}</td><td>${valueText(uploaded)}</td><td>${valueText(existing)}</td><td><span class="master-upload-status ${escapeHtml(String(row.status || '').toLowerCase())}">${escapeHtml(row.status || '')}</span></td><td>${escapeHtml(row.reason || '')}</td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="muted">No rows match this status or search.</td></tr>';
+    $('#masterUploadRowPageInfo').textContent = `Page ${data.page} of ${Math.max(data.totalPages, 1)} · ${wholeNumber(data.total)} row(s)`;
+    $('#masterUploadRowsPrevBtn').disabled = data.page <= 1;
+    $('#masterUploadRowsNextBtn').disabled = data.page >= data.totalPages;
+    $('#downloadMasterUploadStatusBtn').textContent = history.status === 'SKIPPED' ? 'Download Skipped Parts' : history.status === 'FAILED' ? 'Download Failed Records' : history.status === 'UPDATED' ? 'Download Updated Parts' : history.status === 'DUPLICATE' ? 'Download Duplicate Records' : 'Download Current Filter';
+  }
+
+  function downloadMasterUploadRows(status = '', template = false, format = 'xlsx') {
+    const uploadId = state.masterUploadHistory.uploadId;
+    if (!uploadId) return toast('Select an upload first', 'error');
+    const suffix = status ? status.toLowerCase() : 'complete';
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    if (template) params.set('template', '1');
+    if (format === 'csv') params.set('format', 'csv');
+    if (state.masterUploadHistory.search) params.set('search', state.masterUploadHistory.search);
+    if (state.masterUploadHistory.from) params.set('from', state.masterUploadHistory.from);
+    if (state.masterUploadHistory.to) params.set('to', state.masterUploadHistory.to);
+    const query = params.toString() ? `?${params}` : '';
+    return downloadGet(`/api/master-catalogue/upload-history/${encodeURIComponent(uploadId)}/download${query}`, `Part_Master_Upload_${template ? 'skipped_template' : suffix}.${format === 'csv' ? 'csv' : 'xlsx'}`);
+  }
+
+  async function loadMasterPriceHistory(page = 1) {
+    const history = state.masterPriceHistory;
+    history.page = Math.max(1, Number(page) || 1);
+    const query = new URLSearchParams({ page: String(history.page), limit: String(history.limit), search: history.search, from: history.from, to: history.to });
+    const body = $('#masterPriceHistoryRows');
+    body.innerHTML = '<tr><td colspan="8" class="muted">Loading price change history...</td></tr>';
+    const data = await api(`/api/master-catalogue/price-history?${query}`);
+    const amount = value => value === null || value === undefined ? '—' : money2(value);
+    body.innerHTML = data.rows?.length ? data.rows.map((row) => `<tr><td>${escapeHtml(row.partNumber || '')}</td><td>${escapeHtml(amount(row.oldMrp))}</td><td>${escapeHtml(amount(row.newMrp))}</td><td>${escapeHtml(amount(row.oldDlc))}</td><td>${escapeHtml(amount(row.newDlc))}</td><td>${escapeHtml(row.changedBy || '')}</td><td>${row.changedAt ? escapeHtml(new Date(row.changedAt).toLocaleString()) : '—'}</td><td>${escapeHtml(row.sourceFileName || '')}<small class="muted">${escapeHtml(row.uploadId || '')}</small></td></tr>`).join('') : '<tr><td colspan="8" class="muted">No price changes match these filters.</td></tr>';
+    $('#masterPriceHistoryPageInfo').textContent = `Page ${data.page} of ${Math.max(data.totalPages, 1)} · ${wholeNumber(data.total)} change(s)`;
+    $('#masterPriceHistoryPrevBtn').disabled = data.page <= 1;
+    $('#masterPriceHistoryNextBtn').disabled = data.page >= data.totalPages;
+  }
+
+  function downloadMasterPriceHistory(format) {
+    const history = state.masterPriceHistory;
+    const query = new URLSearchParams({ format, search: history.search, from: history.from, to: history.to });
+    return downloadGet(`/api/master-catalogue/price-history/download?${query}`, `Part_Master_Price_Change_History.${format === 'csv' ? 'csv' : 'xlsx'}`, { timeoutMs: 300000 });
   }
 
   function normalizeAuditWorkflowStatus(value) {
@@ -15567,6 +15687,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     visibility('#refreshPartPricesTopBtn, #auditPriceRefreshCard', allowed('function:part-master-price', 'price'));
     const canManageCatalogue = superAdmin || allowed('function:part-master-import', 'import') || allowed('function:part-master', 'delete');
     visibility('.part-master-more, #downloadCatalogueTemplateBtn', canManageCatalogue);
+    visibility('.master-tab[data-master-tab="partMasterUploadHistoryTab"]', canManageCatalogue);
     visibility('#uploadMissingCatalogueBtn', allowed('function:part-master-import', 'import'));
     visibility('#deleteCatalogueBtn, #deleteReuploadCatalogueBtn', partMasterActionAllowed('delete'));
     document.body.classList.toggle('part-master-readonly', !partCreateAllowed && !partEditAllowed && !partMasterActionAllowed('delete'));
@@ -17630,6 +17751,7 @@ if (expectedBin && expectedDealer &&
         setCatalogueUploadBusy(false);
         const action = mode === 'price-only' ? 'price-update' : (mode === 'moq-only' ? 'moq-update' : 'missing-upload');
         updateCatalogueUploadStats(data, { action });
+        loadMasterUploadHistory(1).catch(() => {});
         const fileRowsCount = Number(data.fileRowsCount || 0);
         const savedRowsCount = Number(data.savedRowsCount ?? data.importedRowsCount ?? 0);
         const duplicateRowsCount = Number(data.duplicateRowsCount ?? 0);
@@ -17640,16 +17762,19 @@ if (expectedBin && expectedDealer &&
         const completedMessage = mode === 'price-only' ? 'MRP/DLC update completed' : (mode === 'moq-only' ? 'MOQ update completed' : 'Missing part upload completed');
         setCatalogueUploadProgress({
           ...data,
-          stage: 'completed',
-          message: uploadMismatch ? `${completedMessage} with mismatch` : completedMessage
+          stage: data.priceSyncWarning ? 'price-sync-warning' : 'completed',
+          percent: data.priceSyncWarning ? 99 : 100,
+          message: data.priceSyncWarning ? `${completedMessage}; active audit price refresh needs attention` : (uploadMismatch ? `${completedMessage} with mismatch` : completedMessage)
         }, {
           visible: true,
-          variant: uploadMismatch ? 'warning' : 'success',
+          variant: data.priceSyncWarning || uploadMismatch ? 'warning' : 'success',
           text: catalogueUploadProgressText(data)
         });
-        toast(uploadMismatch
-          ? `${completedMessage} with mismatch. Download failed rows to check details.`
-          : completedMessage, uploadMismatch ? 'warning' : 'success');
+        toast(data.priceSyncWarning
+          ? `${completedMessage}. ${data.priceSyncWarning}`
+          : uploadMismatch
+            ? `${completedMessage} with mismatch. Download failed rows to check details.`
+            : completedMessage, data.priceSyncWarning || uploadMismatch ? 'warning' : 'success');
         if (hasPartSearchFilter() || !$('#partMasterResultsCard')?.hidden) await loadParts(state.masterSearch.page || 1);
       } catch (error) {
         setCatalogueUploadBusy(false);
@@ -17667,7 +17792,65 @@ if (expectedBin && expectedDealer &&
         toast(error.message, 'error');
       }
     });
+    $('#uploadHistoryQuickLink')?.addEventListener('click', async (event) => {
+      const uploadId = event.currentTarget.dataset.uploadId || state.masterUploadHistory.uploadId;
+      const button = $('.master-tab[data-master-tab="partMasterUploadHistoryTab"]');
+      button?.click();
+      try {
+        await loadMasterUploadHistory(1);
+        const status = Number(state.catalogueUploadProgress.skippedExistingRowsCount || state.catalogueUploadProgress.skippedRowsCount || 0) ? 'SKIPPED' : '';
+        await openMasterUploadRows(uploadId, status, 1);
+      } catch (error) { toast(error.message || 'Could not load upload history', 'error'); }
+    });
+    $('#refreshMasterUploadHistoryBtn')?.addEventListener('click', () => loadMasterUploadHistory(1).catch((error) => toast(error.message, 'error')));
+    $('#masterUploadHistorySearchForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      state.masterUploadHistory.batchSearch = $('#masterUploadHistorySearch').value.trim();
+      state.masterUploadHistory.from = $('#masterUploadHistoryFrom').value;
+      state.masterUploadHistory.to = $('#masterUploadHistoryTo').value;
+      state.masterUploadHistory.batchStatus = $('#masterUploadHistoryStatus').value;
+      loadMasterUploadHistory(1).catch((error) => toast(error.message, 'error'));
+    });
+    $('#masterUploadHistoryList')?.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-upload-id]');
+      if (!button) return;
+      try { await openMasterUploadRows(button.dataset.uploadId, button.dataset.uploadStatus || '', 1); }
+      catch (error) { toast(error.message || 'Could not load upload rows', 'error'); }
+    });
+    $('.master-upload-status-tabs')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-upload-row-status]');
+      if (button) openMasterUploadRows(state.masterUploadHistory.uploadId, button.dataset.uploadRowStatus || '', 1).catch((error) => toast(error.message, 'error'));
+    });
+    $('#masterUploadRowSearchForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      state.masterUploadHistory.search = $('#masterUploadRowSearch').value.trim();
+      openMasterUploadRows(state.masterUploadHistory.uploadId, state.masterUploadHistory.status, 1).catch((error) => toast(error.message, 'error'));
+    });
+    $('#masterUploadRowsPrevBtn')?.addEventListener('click', () => openMasterUploadRows(state.masterUploadHistory.uploadId, state.masterUploadHistory.status, state.masterUploadHistory.page - 1).catch((error) => toast(error.message, 'error')));
+    $('#masterUploadRowsNextBtn')?.addEventListener('click', () => openMasterUploadRows(state.masterUploadHistory.uploadId, state.masterUploadHistory.status, state.masterUploadHistory.page + 1).catch((error) => toast(error.message, 'error')));
+    $('#masterUploadHistoryPrevBtn')?.addEventListener('click', () => loadMasterUploadHistory(state.masterUploadHistory.batchesPage - 1).catch((error) => toast(error.message, 'error')));
+    $('#masterUploadHistoryNextBtn')?.addEventListener('click', () => loadMasterUploadHistory(state.masterUploadHistory.batchesPage + 1).catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterUploadCompleteBtn')?.addEventListener('click', () => downloadMasterUploadRows('').catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterUploadStatusBtn')?.addEventListener('click', () => downloadMasterUploadRows(state.masterUploadHistory.status).catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterUploadCompleteCsvBtn')?.addEventListener('click', () => downloadMasterUploadRows('', false, 'csv').catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterUploadStatusCsvBtn')?.addEventListener('click', () => downloadMasterUploadRows(state.masterUploadHistory.status, false, 'csv').catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterUploadTemplateBtn')?.addEventListener('click', () => downloadMasterUploadRows('SKIPPED', true).catch((error) => toast(error.message, 'error')));
+    $('#masterPriceHistorySearchForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      state.masterPriceHistory.search = $('#masterPriceHistorySearch').value.trim();
+      state.masterPriceHistory.from = $('#masterPriceHistoryFrom').value;
+      state.masterPriceHistory.to = $('#masterPriceHistoryTo').value;
+      loadMasterPriceHistory(1).catch((error) => toast(error.message, 'error'));
+    });
+    $('#masterPriceHistoryPrevBtn')?.addEventListener('click', () => loadMasterPriceHistory(state.masterPriceHistory.page - 1).catch((error) => toast(error.message, 'error')));
+    $('#masterPriceHistoryNextBtn')?.addEventListener('click', () => loadMasterPriceHistory(state.masterPriceHistory.page + 1).catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterPriceHistoryXlsxBtn')?.addEventListener('click', () => downloadMasterPriceHistory('xlsx').catch((error) => toast(error.message, 'error')));
+    $('#downloadMasterPriceHistoryCsvBtn')?.addEventListener('click', () => downloadMasterPriceHistory('csv').catch((error) => toast(error.message, 'error')));
     $('#downloadCatalogueTemplateBtn')?.addEventListener('click', () => downloadGet('/api/master-catalogue/template', 'Part_Master_Catalogue_Template.xlsx').catch((error) => toast(error.message, 'error')));
+    $('.master-tab[data-master-tab="partMasterUploadHistoryTab"]')?.addEventListener('click', () => {
+      loadMasterUploadHistory(1).catch((error) => toast(error.message, 'error'));
+      loadMasterPriceHistory(1).catch((error) => toast(error.message, 'error'));
+    });
     $('#downloadCompletePartMasterBtn')?.addEventListener('click', downloadCompletePartMaster);
     $('#deleteCatalogueBtn')?.addEventListener('click', async () => {
       if (!window.confirm('This will permanently delete the current Part Master catalogue. Scan and audit data will not be deleted. Continue?')) return;
@@ -17691,6 +17874,7 @@ if (expectedBin && expectedDealer &&
           updatedRowsCount: 0,
           missingMandatoryFieldsCount: 0,
           deletedPriceHistoryRowsCount: data.deletedPriceHistoryRowsCount || 0,
+          closedPriceHistoryRowsCount: data.closedPriceHistoryRowsCount || 0,
           currentMasterRecordCount: data.currentMasterRecordCount || 0,
           finalMasterRecordCount: data.currentMasterRecordCount || 0,
           masterCatalogueCount: data.currentMasterRecordCount || 0,
@@ -17702,12 +17886,13 @@ if (expectedBin && expectedDealer &&
           percent: 100,
           deletedOldRowsCount: data.deletedOldRowsCount || 0,
           deletedPriceHistoryRowsCount: data.deletedPriceHistoryRowsCount || 0,
+          closedPriceHistoryRowsCount: data.closedPriceHistoryRowsCount || 0,
           currentMasterRecordCount: data.currentMasterRecordCount || 0,
           message: 'Old catalogue deleted'
         }, {
           visible: true,
           variant: 'warning',
-          text: `Old catalogue deleted: ${wholeNumber(data.deletedOldRowsCount || 0)} rows | Price history deleted: ${wholeNumber(data.deletedPriceHistoryRowsCount || 0)} rows | Final Part Master Records: ${wholeNumber(data.currentMasterRecordCount || 0)}`
+          text: `Old catalogue removed: ${wholeNumber(data.deletedOldRowsCount || 0)} rows | Price history preserved: ${wholeNumber(data.closedPriceHistoryRowsCount || 0)} prior periods | Final Part Master Records: ${wholeNumber(data.currentMasterRecordCount || 0)}`
         });
         state.catalogueFailureDownloadId = '';
         if ($('#downloadCatalogueFailedRowsBtn')) $('#downloadCatalogueFailedRowsBtn').hidden = true;
@@ -17749,6 +17934,7 @@ if (expectedBin && expectedDealer &&
         const data = await api('/api/master-catalogue/delete-and-reupload', { method: 'POST', body: formData });
         setCatalogueUploadBusy(false);
         updateCatalogueUploadStats(data, { action: 'delete-reupload' });
+        loadMasterUploadHistory(1).catch(() => {});
         const uploadMismatch = Boolean(data.rowCountMismatch) || (Number(data.fileRowsCount || 0) > 0 && Number(data.savedRowsCount ?? data.importedRowsCount ?? 0) !== Number(data.fileRowsCount || 0));
         setCatalogueUploadProgress({
           ...data,

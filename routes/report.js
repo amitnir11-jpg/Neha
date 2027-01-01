@@ -1808,6 +1808,14 @@ function enrichScan(scan = {}, master = {}, system = {}) {
   master = master || {};
   system = system || {};
   scan = scanWithSavedAuditPrice(decorateScanValue(scan), master && master.partNumber ? master : null);
+  // Report projections use the same current Part Master price resolution as
+  // Partwise Inventory Audit. Keep the stored scan snapshot intact; only the
+  // in-memory report row receives current rates for live valuation.
+  const currentReportPrice = auditPartPrice([scan], system, master && master.partNumber ? master : null);
+  const currentMasterMrp = numberValue(currentReportPrice && currentReportPrice.mrp, 0);
+  const currentMasterDlc = numberValue(currentReportPrice && currentReportPrice.dlc, 0);
+  const reportMrp = currentMasterMrp > 0 ? currentMasterMrp : Number(scan.currentCatalogueMRP || scan.valuationMRP || 0);
+  const reportDlc = currentMasterDlc > 0 ? currentMasterDlc : Number(scan.currentCatalogueDLC || scan.dlc || 0);
   const partNo = normalizePartNumber(scan.normalizedPartNumber || scan.partNumber || scan.part);
   const hasMaster = Boolean(master && (master.partNo || master.partNumber || master.normalizedPartNumber));
   const hasSystem = Boolean(system && (system.partNo || system.partNumber || system.normalizedPartNumber || system.dmsStock !== undefined || system.systemQty !== undefined));
@@ -1834,15 +1842,15 @@ function enrichScan(scan = {}, master = {}, system = {}) {
     productCategory: category,
     bin: binLocation,
     binLocation,
-    mrp: Number(scan.currentCatalogueMRP || scan.valuationMRP || 0),
+    mrp: reportMrp,
     scanMRP: Number(scan.scanMRP || 0),
     manualMRP: Number(scan.manualMRP || 0),
-    valuationMRP: Number(scan.currentCatalogueMRP || scan.valuationMRP || 0),
+    valuationMRP: reportMrp,
     valuationSource: scan.valuationSource || '',
     finalInventoryValue: Number(scan.finalInventoryValue || 0),
-    currentCatalogueMRP: Number(scan.currentCatalogueMRP || scan.valuationMRP || 0),
-    currentCatalogueDLC: Number(scan.currentCatalogueDLC || scan.dlc || 0),
-    dlc: Number(scan.currentCatalogueDLC || scan.dlc || 0),
+    currentCatalogueMRP: reportMrp,
+    currentCatalogueDLC: reportDlc,
+    dlc: reportDlc,
     productGroup: hasMaster ? master.productGroup || master.partGroup || '' : 'UNKNOWN',
     partSubGroup: hasMaster ? master.partSubGroup || master.productSubGroup || '' : 'UNKNOWN',
     qty,
@@ -2549,12 +2557,22 @@ function partwiseInventoryAuditColumns() {
     ['Part Number', 'partNumber'], ['Part Description', 'partDescription'], ['Bin Location', 'binLocations'],
     ['System Stock Qty', 'systemStockDisplay'], ['Total Inward Scanned Qty', 'actualInwardScannedQty'],
     ['Outward Qty', 'outwardDeductionQty'], ['Fitted Qty', 'fittedQty'], ['Damage Qty', 'damageDeductionQty'],
-    ['Current Physical Qty', 'physicalQty'], ['DLC', 'dlc'],
+    ['Current Physical Qty', 'physicalQty'], ['DLC', 'dlc'], ['DMS Stock Value (DLC)', 'dmsStockValue'],
     ['Current Physical Value (DLC)', 'currentPhysicalStockValueDlc'], ['Variance Qty', 'varianceDisplay'],
+    ['Variance Value (DLC)', 'varianceStockValue'],
     ['Reconciliation Status', 'reconciliationStatus'], ['Last Scan (IST)', 'lastScanTime'],
     ['Source', 'compactScanSources'], ['User', 'compactUsers'], ['History', 'transactionHistory']
   ].map(([header, key]) => ({ header, key, width: /Description|Tracking/.test(header) ? 40 : 24,
     ...(/Qty|^DLC$|Value/.test(header) ? { numFmt: '#,##0.00' } : {}) }));
+}
+
+function partwiseAuditPartNumbers(scannedParts = [], dealerStockRows = [], systemParts = [], includeFullMaster = false) {
+  const parts = new Set([...scannedParts, ...dealerStockRows.map(masterPartNumber).filter(Boolean)]);
+  if (includeFullMaster) systemParts.forEach((row) => {
+    const partNumber = masterPartNumber(row);
+    if (partNumber) parts.add(partNumber);
+  });
+  return [...parts].filter(Boolean);
 }
 
 
@@ -2972,9 +2990,9 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
     if (new Date(scan.timestamp) > new Date(group.lastScanTime || 0)) group.lastScanTime = scan.timestamp;
     groups.set(key, group);
   });
-  // Partwise is a scan-ledger report: it must contain exactly the distinct
-  // scanned parts. Audit count metadata may enrich a scanned row, but must
-  // never create a new row by itself.
+  // Include the complete DMS upload plus every physically scanned part that
+  // was absent from it. Audit count metadata may enrich scanned rows but
+  // never creates a SKU by itself.
   auditCountsByPart.forEach((auditCount, partNo) => {
     const key = [partNo, String(query.dealerCode).trim().toUpperCase()].join('::');
     const group = groups.get(key);
@@ -3049,19 +3067,7 @@ async function buildPartwiseInventoryAuditReport(query = {}) {
   ]);
   validationLog.totalMasterParts = Math.max(validationLog.totalMasterParts, dealerStockRows.length || systemParts.length);
   const scannedPartSet = new Set(scannedParts);
-  const partSet = new Set(scannedParts);
-  if (includeFullMaster) {
-    systemParts.forEach((part) => {
-      const partNo = masterPartNumber(part);
-      if (partNo) partSet.add(partNo);
-    });
-    dealerStockRows.forEach((part) => {
-      const partNo = masterPartNumber(part);
-      if (partNo) partSet.add(partNo);
-    });
-  }
-
-  const allParts = Array.from(partSet).filter(Boolean);
+  const allParts = partwiseAuditPartNumbers(scannedParts, dealerStockRows, systemParts, includeFullMaster);
   const priceByPart = allParts.length
     ? await getPricesFromPartMaster(allParts, query.dealerCode)
     : new Map();
@@ -3185,6 +3191,19 @@ async function addPartwiseInventoryAuditSheet(workbook, data, name = 'Part Inven
     if (column.key === 'actualInwardScannedDlcValue') return historicalInwardTotals.actualInwardScannedDlcValue;
     return '';
   }));
+  const currentPhysicalTotal = summarizeAuditValuation(data.rows, {
+    stockUploadPresent: data.valuationSummary?.reconciliationComplete
+  });
+  const physicalTotalRow = sheet.addRow(columns.map((column, index) => {
+    if (index === 0) return 'TOTAL RECONCILIATION';
+    if (column.key === 'systemStockDisplay') return currentPhysicalTotal.totalSystemQty;
+    if (column.key === 'physicalQty') return currentPhysicalTotal.totalPhysicalQty;
+    if (column.key === 'dmsStockValue') return currentPhysicalTotal.totalDmsDlcValue;
+    if (column.key === 'currentPhysicalStockValueDlc') return currentPhysicalTotal.totalPhysicalDlcValue;
+    if (column.key === 'varianceDisplay') return currentPhysicalTotal.totalVarianceQty;
+    if (column.key === 'varianceStockValue') return currentPhysicalTotal.totalVarianceDlcValue;
+    return '';
+  }));
   columns.forEach((column, index) => {
     if (column.numFmt) sheet.getColumn(index + 1).numFmt = column.numFmt;
   });
@@ -3219,7 +3238,7 @@ async function addPartwiseInventoryAuditSheet(workbook, data, name = 'Part Inven
       cell.protection = { locked: true };
     });
   });
-  totalRow.eachCell({ includeEmpty: true }, (cell) => {
+  [totalRow, physicalTotalRow].forEach((summaryRow) => summaryRow.eachCell({ includeEmpty: true }, (cell) => {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6E0B4' } };
     cell.font = { ...(cell.font || {}), bold: true, color: { argb: 'FF375623' } };
     cell.protection = { locked: true };
@@ -3229,7 +3248,7 @@ async function addPartwiseInventoryAuditSheet(workbook, data, name = 'Part Inven
       bottom: { style: 'medium', color: { argb: 'FF70AD47' } },
       right: { style: 'thin', color: { argb: 'FF70AD47' } }
     };
-  });
+  }));
   await sheet.protect('daksh-audit-ledger', { spinCount: 1000, selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, deleteColumns: false, deleteRows: false, sort: true, autoFilter: true });
   if (!workbook.getWorksheet('Transaction Tracking')) {
     const trail = workbook.addWorksheet('Transaction Tracking');
@@ -3492,7 +3511,7 @@ async function buildCategoryWiseVarianceSummary(query = {}, providedPartwise = n
     if (hasProductCategoryFilter && category !== productCategoryFilter) return;
 
     const qty = numberValue(scan.qty !== undefined ? scan.qty : scan.quantity, 0);
-    const priceSnapshot = savedAuditPrice(scan, master);
+    const priceSnapshot = auditPartPrice([scan], null, master);
     const mrp = numberValue(priceSnapshot && priceSnapshot.mrp, 0);
     const dlc = numberValue(priceSnapshot && priceSnapshot.dlc, 0);
     if (actionFilter === 'Inventory Matched') {
@@ -4050,7 +4069,9 @@ async function validateValuationReports(query = {}, provided = {}) {
     provided.category ? Promise.resolve(provided.category) : buildCategoryWiseVarianceSummary(reportQuery, partwise)
   ]);
   const partwiseTotal = stockValuationTotals(partwise.rows).actualDlcTotal;
-  const dashboardTotal = stockValuationTotals(partwise.rows).actualDlcTotal;
+  const { buildDashboardSummary } = require('../services/DashboardSummaryService');
+  const dashboardData = await buildDashboardSummary(reportQuery);
+  const dashboardTotal = Number(dashboardData.stats?.actualStockValueDLC ?? NaN);
   // A reconciliation mismatch is useful report metadata, but it must not
   // prevent users from opening or downloading the underlying report.
   const reconciliation = reconcileDlcTotals({
@@ -4986,6 +5007,7 @@ router.post('/email', auth.requireAuth, auth.requireAdmin, async (req, res) => {
 
 module.exports = router;
 module.exports.buildReportData = cachedBuildReportData;
+module.exports.enrichScan = enrichScan;
 module.exports.createWorkbook = createWorkbook;
 module.exports.buildCategoryWiseVarianceSummary = cachedBuildCategoryWiseVarianceSummary;
 module.exports.buildStockSummaryReport = cachedBuildStockSummaryReport;
@@ -4996,3 +5018,4 @@ module.exports.buildPartsInventoryRefreshRows = cachedBuildPartsInventoryRefresh
 module.exports.addStockSummarySheet = addStockSummarySheet;
 module.exports.validateValuationReports = validateValuationReports;
 module.exports.getDakshReportLogoId = getDakshReportLogoId;
+module.exports.partwiseAuditPartNumbers = partwiseAuditPartNumbers;

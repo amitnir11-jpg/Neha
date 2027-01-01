@@ -108,4 +108,33 @@ async function refreshOngoingAuditPrices(input = {}, user = {}) {
   }, { timeout: 120000 });
 }
 
-module.exports = { refreshOngoingAuditPrices };
+async function refreshActiveAuditPricesForParts(partNumbers = [], user = {}) {
+  const normalizedParts = [...new Set((Array.isArray(partNumbers) ? partNumbers : [])
+    .map(normalizePartNumber).filter(Boolean))];
+  if (!normalizedParts.length) return { activeAuditCount: 0, updatedScanCount: 0, updatedStockCount: 0, failures: [] };
+  const audits = await database.prisma.$queryRaw(database.Prisma.sql`
+    SELECT "dealerCode" AS "dealerCode",
+      COALESCE(NULLIF(data->>'auditId', ''), NULLIF("auditId", ''), id) AS "auditId"
+    FROM "audits"
+    WHERE UPPER(COALESCE(NULLIF(data->>'auditStatus', ''), NULLIF(data->>'status', ''), status, ''))
+      IN ('ACTIVE', 'OPEN', 'IN_PROGRESS')
+      AND COALESCE(data->>'auditClosedDate', '') = ''
+  `);
+  const result = { activeAuditCount: audits.length, updatedScanCount: 0, updatedStockCount: 0, failures: [] };
+  for (const audit of audits) {
+    const dealerCode = String(audit.dealerCode || '').trim().toUpperCase();
+    const auditId = String(audit.auditId || '').trim();
+    if (!dealerCode || !auditId) continue;
+    try {
+      const refreshed = await refreshOngoingAuditPrices({ dealerCode, auditId, partNumbers: normalizedParts }, user);
+      result.updatedScanCount += refreshed.updatedScanCount;
+      result.updatedStockCount += refreshed.updatedStockCount;
+    } catch (error) {
+      if (error.statusCode === 409 || error.statusCode === 404) continue;
+      result.failures.push({ dealerCode, auditId, message: String(error.message || error).slice(0, 300) });
+    }
+  }
+  return result;
+}
+
+module.exports = { refreshActiveAuditPricesForParts, refreshOngoingAuditPrices };
