@@ -18,6 +18,34 @@ function numberValue(value, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function classifyMovement(stock = {}, actualStock = 0) {
+  const dmsStock = numberValue(stock.dmsStock ?? stock.systemQty, 0);
+  const averageDemand = numberValue(stock.averageDemand, 0);
+  const forecast = numberValue(stock.forecast, 0);
+  const safetyStock = numberValue(stock.safetyStock, 0);
+  const rop = numberValue(stock.rop, 0);
+  const codeA = upper(stock.movementCodeA);
+  const codeB = upper(stock.movementCodeB);
+  const fast = codeA.split(/[\s,;]+/).includes('A') || codeB.split(/[\s,;]+/).includes('6') || averageDemand >= 10 || forecast >= 10 || (dmsStock > 0 && averageDemand >= dmsStock * 0.25);
+  const dead = dmsStock > 0 && averageDemand === 0 && forecast === 0;
+  const slow = ['B', 'C'].some(code => codeA.split(/[\s,;]+/).includes(code)) || (averageDemand <= 2 && dmsStock > 0);
+  const criticalShortage = rop > 0 && (dmsStock < rop || numberValue(actualStock, 0) < rop);
+  const excessStock = dmsStock > forecast + safetyStock;
+  const movementStatus = dead ? 'Dead Stock' : fast ? 'Fast Moving' : slow ? 'Slow Moving' : 'Normal';
+  const movementType = criticalShortage ? 'Critical Shortage' : dead ? 'Dead Stock' : excessStock ? 'Excess Stock' : movementStatus;
+  return {
+    movementType,
+    movementStatus,
+    priorityMovementStatus: movementType,
+    fastMoving: fast,
+    slowMoving: slow,
+    deadStock: dead,
+    criticalShortage,
+    excessStock,
+    movementLabels: [fast && 'Fast Moving', slow && 'Slow Moving', dead && 'Dead Stock', criticalShortage && 'Critical Shortage', excessStock && 'Excess Stock'].filter(Boolean)
+  };
+}
+
 function scanType(scan = {}) {
   return movementTypeValue(scan);
 }
@@ -166,6 +194,7 @@ function applyMovementCountRules(scans = [], options = {}) {
 
 module.exports = {
   applyMovementCountRules,
+  classifyMovement,
   reportTotals,
   scanPartNumber,
   scanQuantity,
