@@ -3,6 +3,24 @@ const Dealer = require('../models/Dealer');
 const Audit = require('../models/Audit');
 const { normalizePartNumber } = require('../utils/normalize');
 
+const STOCK_SUMMARY_COLUMNS = [
+  ['Category', 'category'], ['DMS Value (DLC)', 'dmsValue'], ['Part Lines', 'dmsPartLines'],
+  ['Quantity', 'dmsQuantity'], ['Actual Value (DLC)', 'physicalValue'], ['Part Lines', 'physicalPartLines'],
+  ['Quantity', 'physicalQuantity'], ['Excess Value (DLC)', 'excessValue'], ['Part Lines', 'excessPartLines'],
+  ['Short Value (DLC)', 'shortValue'], ['Part Lines', 'shortPartLines'], ['Net Difference (DLC)', 'netDifference']
+].map(([header, key]) => ({ header, key, width: 18 }));
+
+const PARTWISE_COLUMNS = [
+  ['Part Number', 'partNumber'], ['Part Description', 'partDescription'], ['Bin Location', 'binLocations'],
+  ['System Stock Qty', 'systemStockDisplay'], ['Total Inward Scanned Qty', 'actualInwardScannedQty'],
+  ['Outward Qty', 'outwardDeductionQty'], ['Fitted Qty', 'fittedQty'], ['Damage Qty', 'damageDeductionQty'],
+  ['Current Physical Qty', 'physicalQty'], ['DLC', 'dlc'], ['DMS Stock Value (DLC)', 'dmsStockValue'],
+  ['Current Physical Value (DLC)', 'currentPhysicalStockValueDlc'], ['Variance Qty', 'varianceDisplay'],
+  ['Variance Value (DLC)', 'varianceStockValue'], ['Reconciliation Status', 'reconciliationStatus'],
+  ['Last Scan (IST)', 'lastScanTime'], ['Source', 'compactScanSources'], ['User', 'compactUsers'],
+  ['History', 'transactionHistory']
+].map(([header, key]) => ({ header, key, width: /Description|Tracking/.test(header) ? 40 : 24 }));
+
 function matches(row,q) {
   const includes=(value,filter)=>!filter||/^all$/i.test(filter)||String(value||'').toUpperCase().includes(String(filter).toUpperCase());
   if (!includes(row.partNumber,normalizePartNumber(q.partNumber||''))) return false;
@@ -55,17 +73,28 @@ async function project(query,kind='raw') {
     validationLog:{totalVarianceQuantity:v.totalVarianceQty,totalVarianceOnDLC:v.totalVarianceDlcValue,totalVarianceOnMRP:v.totalVarianceMrpValue,
       actualStockValueDLC:v.totalPhysicalDlcValue,dmsStockValueDLC:v.totalDmsDlcValue,
       actualStockValueMRP:v.totalPhysicalMrpValue,dmsStockValueMRP:v.totalDmsMrpValue}};
-  const partwiseRows=rows.map(r=>({...r,
-    // Keep the public fields consumed by the existing screens and exports in
-    // sync with the snapshot's quantity/value columns.
-    physicalQty:r.actualQuantity,actualStock:r.actualQuantity,actualQty:r.actualQuantity,
-    physicalBinQty:r.physicalBinQty,binPhysicalQty:r.physicalBinQty,
-    actualStockValue:r.actualDlcValue,physicalValueOnDlc:r.actualDlcValue,
-    actualMrpValue:r.actualMrpValue,physicalValueOnMrp:r.actualMrpValue,
-    systemQty:r.dmsQuantity,dmsQty:r.dmsQuantity,
-    status:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched',
-    action:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched',scanTypeAction:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched'}));
-  if(kind==='partwise')return {...shared,rows:partwiseRows};
+  const partwiseRows=rows.map(r=>{
+    const status=r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched';
+    return {...r,
+      // Keep the public fields consumed by the existing screens and exports in
+      // sync with the snapshot's quantity/value columns.
+      physicalQty:r.actualQuantity,actualStock:r.actualQuantity,actualQty:r.actualQuantity,
+      physicalBinQty:r.physicalBinQty,binPhysicalQty:r.physicalBinQty,
+      actualStockValue:r.actualDlcValue,physicalValueOnDlc:r.actualDlcValue,
+      actualMrpValue:r.actualMrpValue,physicalValueOnMrp:r.actualMrpValue,
+      systemQty:r.dmsQuantity,dmsQty:r.dmsQuantity,
+      binLocations:(r.bins||[]).join(', '),systemStockDisplay:r.dmsQuantity,
+      actualInwardScannedQty:r.inwardQty,outwardDeductionQty:r.outwardQty,
+      fittedQty:r.fittedWorkshopQty,damageDeductionQty:r.damageQty,
+      dmsStockValue:r.dmsDlcValue,currentPhysicalStockValueDlc:r.actualDlcValue,
+      varianceDisplay:r.varianceQty,varianceStockValue:r.dlcDifference,
+      reconciliationStatus:status,lastScanTime:r.lastScanTime||r.stock?.lastScanTime||'',
+      compactScanSources:r.compactScanSources||r.scanSources||r.scanType||'',
+      compactUsers:r.compactUsers||r.userName||r.scannedBy||'',
+      transactionHistory:r.transactionHistory||'',
+      status,action:status,scanTypeAction:status};
+  });
+  if(kind==='partwise')return {...shared,rows:partwiseRows,columns:PARTWISE_COLUMNS};
   const categories=[];
   for(const category of [...new Set(rows.map(r=>r.category))]) {
     const partRows=rows.filter(r=>r.category===category);
@@ -97,7 +126,7 @@ async function project(query,kind='raw') {
       {label:'Calculation',value:snapshot.calculationVersion},{label:'Valuation Status',value:v.finalStatus},
       {label:'Quantity Price Coverage',value:`${v.quantityPriceCoverage}%`},
       {label:'DMS DLC Known Subtotal',value:amount(v.totalDmsDlcValueKnownSubtotal)},{label:'DMS MRP Known Subtotal',value:amount(v.totalDmsMrpValueKnownSubtotal)}];
-    return {...shared,rows:matrixRows.concat([grandTotal]),detailRows:rows,sections:{title:'Stock Summary',metadata,rows:matrixRows,grandTotal,footer:{},reconciliationSummary},
+    return {...shared,rows:matrixRows.concat([grandTotal]),columns:STOCK_SUMMARY_COLUMNS,detailRows:rows,sections:{title:'Stock Summary',metadata,rows:matrixRows,grandTotal,footer:{},reconciliationSummary},
       summary:{...summary,status:v.finalStatus,metadata,footer:{},reconciliationSummary}};
   }
   if(kind==='category'){
