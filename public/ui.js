@@ -5016,9 +5016,13 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       }
       dashboardAnalysisCategories = categories;
       renderDashboardAnalysis();
-      const matched = categories.find(item => item.key === 'matched')?.parts || 0;
+      const pending = categories.find(item => item.key === 'pending')?.parts || 0;
       const total = Number(data.totalParts || 0);
-      const completion = total ? matched / total * 100 : 0;
+      // A part is complete once it has a physical count, even when its count
+      // differs from the uploaded system quantity. Matched-only is a status,
+      // not audit completion.
+      const completed = Math.max(0, total - pending);
+      const completion = total ? completed / total * 100 : 0;
       const ring = $('#dashboardCompletionRing');
       if (ring) { ring.style.setProperty('--completion', `${completion}%`); ring.setAttribute('aria-valuenow', String(Math.round(completion))); }
       setText('dashboardCompletionPercent', `${Math.round(completion)}%`);
