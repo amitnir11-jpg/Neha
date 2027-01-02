@@ -50,6 +50,9 @@ void main() {
       expect(body['deviceId'], 'device-1');
       expect(body['reason'], 'Physical count correction');
       expect(body['expectedUpdatedAt'], '2026-12-29T04:00:00.000Z');
+      expect(body['expectedPreviousBinLocation'], 'A100');
+      expect(body['expectedPreviousQuantity'], 1);
+      expect(body['scanIds'], ['scan-1', 'client-scan-1']);
       return http.Response(
           '{"success":true,"scan":{"qty":4,"binLocation":"E4"}}', 200);
     });
@@ -61,9 +64,12 @@ void main() {
       deviceId: 'device-1',
       correctionId: 'correction-1',
       reason: 'Physical count correction',
+      scanIds: ['scan-1', 'client-scan-1'],
       quantity: 4,
       binLocation: 'E4',
       expectedUpdatedAt: '2026-12-29T04:00:00.000Z',
+      expectedPreviousBinLocation: 'A100',
+      expectedPreviousQuantity: 1,
     );
     expect(requests, 1);
     expect(response['success'], isTrue);
