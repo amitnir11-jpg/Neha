@@ -1218,6 +1218,46 @@ async function dashboardDealerStockSummary(filter = {}, scanRows = [], stockRows
   };
 }
 
+function centralDashboardReconciliation(projection = {}) {
+  const rows = Array.isArray(projection.rows) ? projection.rows : [];
+  const summary = projection.summary || {};
+  const counts = { matched: 0, shortage: 0, excess: 0, pending: 0 };
+  const quantities = { matched: 0, shortage: 0, excess: 0, pending: 0 };
+  const values = { matched: 0, shortage: 0, excess: 0, pending: 0 };
+  rows.forEach((row = {}) => {
+    const system = Number(row.dmsQuantity ?? row.dmsStock ?? 0) || 0;
+    const physical = Number(row.actualQuantity ?? row.actualStock ?? 0) || 0;
+    if (system <= 0 && physical <= 0) return;
+    const key = system > 0 && physical <= 0 ? 'pending'
+      : physical > system ? 'excess'
+        : system > physical ? 'shortage'
+          : system > 0 ? 'matched' : '';
+    if (!key) return;
+    counts[key] += 1;
+    quantities[key] += key === 'matched' ? physical
+      : key === 'excess' ? physical - system : system - physical;
+    const difference = row.dlcDifference;
+    const physicalValue = row.actualDlcValue ?? row.actualStockValue;
+    const amount = key === 'matched'
+      ? Number(physicalValue || 0)
+      : key === 'excess' ? Math.max(Number(difference || 0), 0)
+        : Math.max(-Number(difference || 0), 0);
+    values[key] += amount;
+  });
+  return {
+    categories: true,
+    ...counts,
+    totalParts: Object.values(counts).reduce((total, count) => total + count, 0),
+    quantities,
+    values,
+    totalDmsStockQty: Number(summary.totalDmsStockQty ?? summary.totalSystemQty ?? 0),
+    totalPhysicalQty: Number(summary.totalPhysicalQty ?? 0),
+    systemStockDlcValue: Number(summary.dmsStockValueDLC ?? summary.totalDmsDlcValue ?? 0),
+    physicalStockDlcValue: Number(summary.actualStockValueDLC ?? summary.totalPhysicalDlcValue ?? 0),
+    valuationComplete: summary.valuationComplete !== false
+  };
+}
+
 async function dashboardStats(filter) {
   const liveCutoff = new Date(Date.now() - 30 * 1000);
   const duplicateFilter = {};
@@ -1238,8 +1278,11 @@ async function dashboardStats(filter) {
   ]);
   const stats = summary.stats;
   let centralValuation = null;
+  let centralReconciliation = null;
   if (require('../services/CentralValuationService').enabled() && filter?.dealerCode && filter?.auditId) {
-    centralValuation = (await require('../services/ValuationReportProjection').project(filter, 'reconciliation')).summary;
+    const projection = await require('../services/ValuationReportProjection').project(filter, 'reconciliation');
+    centralValuation = projection.summary;
+    centralReconciliation = centralDashboardReconciliation(projection);
   }
   const sourceCounts = summary.sources?.counts || {};
   const reconciliation = summary.reconciliation || {};
@@ -1273,7 +1316,7 @@ async function dashboardStats(filter) {
       fitted: stats.fittedCount, damage: stats.damageCount,
       total: stats.totalInward + stats.totalOutward + Number(summary.sources?.quantities?.manual || 0) + stats.fittedCount + stats.damageCount
     },
-    reconciliationSummary: centralValuation ? centralValuation.valuationSummary : reconciliation,
+    reconciliationSummary: centralValuation ? centralReconciliation : reconciliation,
     scanSourceCounts: summary.sources?.counts || {},
     scanSourcePercentages: summary.sources?.percentages || {},
     activeBinCount: summary.activeBinCount,
