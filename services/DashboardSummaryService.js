@@ -219,3 +219,4 @@ async function buildDashboardSummary(filter = {}, client = getPrismaClient()) {
 }
 
 module.exports = { ACTIVE, scopedWhere, inventoryCtes, scanPartBinSummary, scanSourceCounts, dealerStockSummary, summarizeGroups, buildDashboardSummary };
+

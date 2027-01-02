@@ -636,6 +636,7 @@ class ApiClient {
 
   Future<Map<String, dynamic>> correctScan({
     required String scanId,
+    List<String> scanIds = const [],
     required String dealerCode,
     required String deviceId,
     required String correctionId,
@@ -643,6 +644,8 @@ class ApiClient {
     int? quantity,
     String? binLocation,
     String expectedUpdatedAt = '',
+    String expectedPreviousBinLocation = '',
+    int? expectedPreviousQuantity,
   }) async {
     final session = await settings.session;
     final serverUrl = await settings.serverUrl;
@@ -652,6 +655,7 @@ class ApiClient {
       timeout: const Duration(seconds: 8),
       body: {
         ...session,
+        'scanIds': scanIds,
         'dealerCode': dealerCode,
         'deviceId': deviceId,
         'correctionId': correctionId,
@@ -660,6 +664,10 @@ class ApiClient {
         if (binLocation != null) 'binLocation': binLocation,
         if (expectedUpdatedAt.isNotEmpty)
           'expectedUpdatedAt': expectedUpdatedAt,
+        if (expectedPreviousBinLocation.isNotEmpty)
+          'expectedPreviousBinLocation': expectedPreviousBinLocation,
+        if (expectedPreviousQuantity != null)
+          'expectedPreviousQuantity': expectedPreviousQuantity,
         'serverUrl': serverUrl,
       },
     );
@@ -696,3 +704,4 @@ class ApiClient {
         .toList();
   }
 }
+

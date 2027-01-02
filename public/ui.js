@@ -5258,6 +5258,14 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
         state.dashboardLoaded = true;
         state.dashboardLoadedScopeKey = dashboardViewScopeKey();
         state.dashboardLastLoadedAt = Date.now();
+        // Keep the reconciliation overview on the identical whole-audit valuation when refreshed here.
+        const reconSummary = state.reconValuationSummary;
+        if (reconSummary && data.range === 'audit' && cleanDealerCode(data.dealerCode) === cleanDealerCode(activeReconDealer())
+          && cleanDealerCode(reconSummary.dealerCode) === cleanDealerCode(data.dealerCode)
+          && clean(reconSummary.auditId) === clean(data.auditId)) {
+          state.reconDashboardStats = stats;
+          setReconciliationSummary(reconSummary, stats, state.reconRows.length);
+        }
         dashboardSucceeded = true;
         updateDashboardRefreshMeta(detailsSucceeded ? '' : (preserveOnFailure ? 'Some details did not refresh; showing saved values.' : 'Some dashboard details could not be refreshed.'));
         return data;
@@ -9419,11 +9427,42 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     return Number.isFinite(number) ? number : fallback;
   }
 
+  // Both screens must use the same whole-audit dashboard valuation snapshot.
+  function reconciliationDashboardSnapshot(data, summary, requestedDealer, startedAt) {
+    const dealer = cleanDealerCode(requestedDealer);
+    const auditId = clean(summary.auditId || '');
+    const incoming = data?.stats;
+    if (!incoming || data.success !== true || cleanDealerCode(data.dealerCode) !== dealer
+      || clean(data.auditId || '') !== auditId || !auditId || data.range !== 'audit') return null;
+    const sameDashboard = selectedDashboardRange() === 'audit'
+      && cleanDealerCode(dashboardScopeDealerCode()) === dealer
+      && clean(activeAuditIdForDealer(dealer)) === auditId;
+    if (!sameDashboard || !state.dashboardLoaded || state.dashboardLoadedScopeKey !== dashboardViewScopeKey()) return incoming;
+    // A dashboard refresh completed while reconciliation was loading. Do not replace it
+    // with a potentially older response. The cards and reconciliation use that newer snapshot.
+    if (state.dashboardLastLoadedAt >= startedAt && state.dashboardStats) return state.dashboardStats;
+    if (state.dashboardLoadPromise) return incoming;
+    state.dashboardStats = incoming;
+    updateDashboardCards(incoming);
+    // The newer API already includes these detail aggregates; do not make more requests.
+    if (data.reconciliationSummary) renderDashboardReconciliation(data.reconciliationSummary);
+    if (data.scanSourceCounts) renderDashboardEntrySources({
+      counts: data.scanSourceCounts, percentages: data.scanSourcePercentages,
+      total: Object.values(data.scanSourceCounts).reduce((sum, count) => sum + Number(count || 0), 0)
+    });
+    if (Number.isFinite(Number(data.activeBinCount))) setDashboardKpiValue('dashActiveBins', wholeNumber(data.activeBinCount));
+    if (Array.isArray(data.topBins)) renderDashboardTopBins(data.topBins);
+    updateDashboardRefreshMeta('Stock valuation updated from reconciliation; refresh for the full dashboard.');
+    return incoming;
+  }
+
   function setReconciliationSummary(summary = {}, stats = state.reconDashboardStats, rowCount = state.reconRows.length) {
     const valuation = summary.valuationSummary || {};
-    const dmsQty = reconciliationNumber(summary.totalDmsStockQty ?? summary.dmsStock, 0);
-    const actualQty = reconciliationNumber(summary.totalActualScannedQty ?? summary.physicalStock ?? summary.actualStock, 0);
-    const netVariance = reconciliationNumber(summary.netDifference, actualQty - dmsQty);
+    const reportDmsQty = reconciliationNumber(summary.totalDmsStockQty ?? summary.dmsStock, 0);
+    const reportActualQty = reconciliationNumber(summary.totalActualScannedQty ?? summary.physicalStock ?? summary.actualStock, 0);
+    const dmsQty = reconciliationNumber(stats?.dealerStockDmsQty ?? reportDmsQty, reportDmsQty);
+    const actualQty = reconciliationNumber(stats?.physicalBinStockQty ?? reportActualQty, reportActualQty);
+    const netVariance = actualQty - dmsQty;
     const coverage = dmsQty > 0 ? (actualQty / dmsQty) * 100 : 0;
     const partLineCount = dealerStockSummaryCount({
       partLineCount: summary.totalPartsUploaded ?? stats?.dealerStockPartLines ?? stats?.uploadedPartLineCount
@@ -9431,9 +9470,9 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     const hasDmsValue = Object.hasOwn(valuation, 'totalDmsDlcValue');
     const hasPhysicalValue = Object.hasOwn(valuation, 'totalPhysicalDlcValue');
     const stockValue = hasDmsValue ? valuation.totalDmsDlcValue :
-      (summary.totalInventoryValue ?? stats?.systemStockValue ?? stats?.dealerStockValue ?? stats?.masterStockValue ?? stats?.totalSystemValue);
+      (stats?.systemStockValue ?? stats?.dealerStockValue ?? stats?.masterStockValue ?? stats?.totalSystemValue ?? summary.totalInventoryValue);
     const scanValue = hasPhysicalValue ? valuation.totalPhysicalDlcValue :
-      (summary.actualStockValueDLC ?? stats?.actualStockValueDLC ?? stats?.totalScannedValue);
+      (stats?.actualStockValueDLC ?? stats?.totalScannedValue ?? summary.actualStockValueDLC);
     const displayValuation = (value, subtotal) => value !== null && value !== undefined
       ? money2(value) : (subtotal !== null && subtotal !== undefined ? `${money2(subtotal)} (subtotal)` : 'Pending');
     const totalRows = Math.max(0, Math.trunc(reconciliationNumber(rowCount, 0)));
@@ -9441,7 +9480,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('dealerStockUploadedLineCount', wholeNumber(partLineCount));
     setText('dealerStockUploadedDmsQty', wholeNumber(dmsQty));
     setText('dealerStockUploadedSystemValue', `₹ ${money2(stockValue)}`);
-    setText('reconScanValue', `₹ ${money2(scanValue)}`);
+    const scanValueAvailable = stats?.actualStockValueDLC != null || stats?.totalScannedValue != null;
+    setText('reconScanValue', scanValueAvailable ? `₹ ${money2(scanValue)}${stats?.physicalDlcIncomplete ? ' (Partial)' : ''}` : '—');
     setText('reconPhysical', wholeNumber(actualQty));
     setText('reconNet', wholeNumber(netVariance));
     setText('reconQuantityCoverage', `${coverage.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`);
@@ -9452,8 +9492,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     setText('reconSummaryLastUpdated', state.reconLastUpdatedAt ? compactDateTime(state.reconLastUpdatedAt) : '-');
 
     setText('reconSummaryPartsUploaded', wholeNumber(summary.totalPartsUploaded || 0));
-    setText('reconSummaryDms', wholeNumber(dmsQty));
-    setText('reconSummaryPhysical', wholeNumber(actualQty));
+    setText('reconSummaryDms', wholeNumber(reportDmsQty));
+    setText('reconSummaryPhysical', wholeNumber(reportActualQty));
     setText('reconSummaryMatched', wholeNumber(summary.totalMatchedParts || 0));
     setText('reconSummaryShortageParts', wholeNumber(summary.totalShortageParts || 0));
     setText('reconSummaryExcessParts', wholeNumber(summary.totalExcessParts || 0));
@@ -9644,6 +9684,7 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
   }
 
   function clearReconciliationScope(message = 'Select a dealer with an active audit to load reconciliation stock.') {
+    state.reconValuationSummary = null;
     state.reconRows = [];
     state.reconDashboardStats = null;
     state.reconLastUpdatedAt = null;
@@ -9944,10 +9985,12 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
     dashboardParams.set('dealerCode', dealerCode);
     if (params.get('auditId')) dashboardParams.set('auditId', params.get('auditId'));
     dashboardParams.set('range', 'audit');
+    const snapshotStartedAt = Date.now();
     const [data, dashboardData] = await Promise.all([
       api(`/api/reconciliation/report?${query}`),
       api(`/api/scans/dashboard?${dashboardParams.toString()}`).catch(() => null)
     ]);
+    if (cleanDealerCode(activeReconDealer()) !== cleanDealerCode(dealerCode)) return;
     const summary = data.summary || {};
     state.reconAuditId = summary.auditId || params.get('auditId') || '';
     state.reconSnapshotId = data.snapshotId || summary.snapshotId || summary.valuationSummary?.snapshotId || '';
@@ -9956,7 +9999,8 @@ if (dlcNote) dlcNote.textContent = stats.physicalDlcIncomplete ? 'Known DLC only
       ? allRows.filter((row) => dashboardReconciliationCategory(row) === requestedDrilldown)
         .map((row) => ({ ...row, dashboardCategory: requestedDrilldown }))
       : allRows;
-    state.reconDashboardStats = dashboardData && dashboardData.stats ? dashboardData.stats : null;
+    state.reconValuationSummary = summary;
+    state.reconDashboardStats = reconciliationDashboardSnapshot(dashboardData, summary, dealerCode, snapshotStartedAt);
     state.reconLastUpdatedAt = new Date();
     state.reconPage = 1;
     renderReconciliationRows();

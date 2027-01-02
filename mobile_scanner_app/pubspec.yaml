@@ -18,7 +18,7 @@ publish_to: 'none'
 # of the product and file versions while build-number is used as the build suffix.
 # Keep the Android build number strictly higher than every distributed APK.
 # Android refuses an update with a lower number as a generic install failure.
-version: 1.2.52+2059
+version: 1.2.55+2062
 
 environment:
   sdk: '>=3.3.4 <4.0.0'
@@ -102,3 +102,4 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/custom-fonts/#from-packages
+

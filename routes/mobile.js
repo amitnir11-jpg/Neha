@@ -547,10 +547,33 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
     }
     if (!reason) return res.status(400).json({ success: false, message: 'Enter a correction reason.' });
     const scanModification = require('../services/ScanModificationService');
-    const scan = await Inventory.findOne({ dealerCode, $or: [
-      { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId }, { syncKey: scanId }, { clientScanId: scanId }
-    ] }).lean();
+    // Older scanner builds did not persist the server row id in every sync
+    // acknowledgment. Resolve those rows by any of the client identity fields
+    // used by the legacy sync paths, while keeping the lookup dealer scoped.
+    const scanIds = [...new Set([scanId, ...(Array.isArray(req.body?.scanIds) ? req.body.scanIds : [])]
+      .map(clean).filter(Boolean))];
+    const scanIdentity = { $or: scanIds.flatMap(id => [
+      { _id: id }, { id }, { uniqueScanId: id }, { scanId: id },
+      { syncKey: id }, { clientScanId: id }, { mobileScanId: id },
+      { localId: id }, { clientSyncKey: id }, { localSyncKey: id }
+    ]) };
+    let scan = await Inventory.findOne({ dealerCode, ...scanIdentity }).lean();
+    // Production data contains dealer codes written by both old and new
+    // clients. A case-only difference must not strand an otherwise exact scan
+    // identity, but the scan's normalized dealer is still checked below.
+    if (!scan) {
+      scan = await Inventory.findOne({
+        ...scanIdentity,
+        dealerCode: {
+          $regex: '^' + dealerCode + '$',
+          $options: 'i'
+        }
+      }).lean();
+    }
     if (!scan) return res.status(404).json({ success: false, message: 'Scan record not found for this dealer.' });
+    if (clean(scan.dealerCode).toUpperCase() !== dealerCode) {
+      return res.status(404).json({ success: false, message: 'Scan record not found for this dealer.' });
+    }
     const mobileUser = String(req.user?.role || '').toLowerCase() === 'mobile_user';
     const deviceId = clean(req.body?.deviceId);
     if (mobileUser) {
@@ -578,8 +601,22 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       if (Number.isNaN(expectedUpdatedAt.getTime())) {
         return res.status(400).json({ success: false, message: 'Correction version is invalid. Refresh the scan and try again.' });
       }
-      if (Number.isNaN(currentUpdatedAt.getTime()) || currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      if (Number.isNaN(currentUpdatedAt.getTime())) {
         return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'This scan changed on the server. Refresh it before editing again.' });
+      }
+      if (currentUpdatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        const editsBin = Object.prototype.hasOwnProperty.call(req.body, 'binLocation');
+        const editsQuantity = Object.prototype.hasOwnProperty.call(req.body, 'quantity');
+        const expectedBin = clean(req.body.expectedPreviousBinLocation).toUpperCase();
+        const expectedQuantity = Number(req.body.expectedPreviousQuantity);
+        const currentBin = clean(scan.binLocation || scan.bin).toUpperCase();
+        const currentQuantity = Number(scan.qty ?? scan.quantity ?? 0);
+        const editedFieldsUnchanged =
+          (!editsBin || (expectedBin && expectedBin === currentBin)) &&
+          (!editsQuantity || (Number.isSafeInteger(expectedQuantity) && expectedQuantity === currentQuantity));
+        if (!editedFieldsUnchanged) {
+          return res.status(409).json({ success: false, code: 'SCAN_CHANGED', message: 'The bin or quantity changed on the server. Refresh the scan before editing again.' });
+        }
       }
     }
     const update = { lastCorrectionId: correctionId };
@@ -681,9 +718,7 @@ router.patch('/scan/:scanId/correction', auth.requireAuth, async (req, res) => {
       });
     } catch (error) {
       if (error.status !== 404) throw error;
-      const current = await Inventory.findOne({ dealerCode, $or: [
-        { _id: scanId }, { id: scanId }, { uniqueScanId: scanId }, { scanId }, { syncKey: scanId }, { clientScanId: scanId }
-      ] }).lean();
+      const current = await Inventory.findOne({ dealerCode, ...scanIdentity }).lean();
       if (current?.lastCorrectionId === correctionId) {
         return res.json({ success: true, scan: current, alreadyApplied: true });
       }
@@ -1097,3 +1132,4 @@ router.get('/reports/bin-wise', auth.requireAuth, async (req, res) => {
 });
 
 module.exports = router;
+

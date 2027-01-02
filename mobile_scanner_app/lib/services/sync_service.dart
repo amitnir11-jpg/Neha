@@ -264,6 +264,24 @@ class SyncService {
       try {
         final response = await ApiClient(settings).correctScan(
           scanId: record.serverRecordId,
+          scanIds: {
+            record.serverRecordId,
+            record.localId,
+            ...record.metadata.entries
+                .where((entry) => const {
+                      'serverRecordId',
+                      'id',
+                      '_id',
+                      'uniqueScanId',
+                      'scanId',
+                      'syncKey',
+                      'clientScanId',
+                      'clientSyncKey',
+                      'localSyncKey',
+                      'mobileScanId',
+                    }.contains(entry.key))
+                .map((entry) => entry.value.toString()),
+          }.map((id) => id.trim()).where((id) => id.isNotEmpty).toList(),
           dealerCode: record.dealerCode,
           deviceId: record.deviceId,
           correctionId: (pending['correctionId'] ?? '').toString(),
@@ -273,6 +291,11 @@ class SyncService {
               : int.tryParse('${pending['quantity']}'),
           binLocation: pending['binLocation']?.toString(),
           expectedUpdatedAt: (pending['expectedUpdatedAt'] ?? '').toString(),
+          expectedPreviousBinLocation:
+              (pending['previousBinLocation'] ?? '').toString(),
+          expectedPreviousQuantity: pending['previousQuantity'] == null
+              ? null
+              : int.tryParse('${pending['previousQuantity']}'),
         );
         correctionServerReached = true;
         if (response['success'] != true || response['scan'] is! Map) {
@@ -622,3 +645,4 @@ class SyncResult {
   final bool hasClockSkew;
   final List<ScanRecord> duplicateRecords;
 }
+
