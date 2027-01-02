@@ -771,6 +771,7 @@ function partwiseStatus({ mrp = 0, physicalQty = 0, fittedQty = 0, systemQty = 0
 
 function partwiseAction(varianceQty, hasSystemStock, physicalQty, status = '') {
   if (status === 'MRP Pending') return 'Update MRP';
+  if (status === 'Short' || status === 'Excess' || status === 'Inventory Matched') return status;
   if (varianceQty > 0) return 'Excess';
   if (varianceQty < 0) return 'Short';
   return 'Inventory Matched';
@@ -3383,7 +3384,7 @@ async function buildCategoryWiseVarianceSummary(query = {}, providedPartwise = n
   const groupMap = new Map();
   partwise.rows.forEach((row) => {
     const category = displayCategory(row.productCategory);
-    const action = row.scanTypeAction || row.action || partwiseAction(Number(row.varianceQty || 0), Number(row.systemQty || 0) > 0, Number(row.physicalQty || 0));
+    const action = row.scanTypeAction || row.action || partwiseAction(Number(row.differenceQty ?? row.varianceQty ?? 0), Number(row.systemQty || 0) > 0, Number(row.physicalQty || 0), row.status);
     const key = `${category}::${action}`;
     const group = groupMap.get(key) || {
       productCategory: category,
@@ -3485,8 +3486,13 @@ async function buildCategoryWiseVarianceSummary(query = {}, providedPartwise = n
       sumVarianceOnMRP: valuation.totalVarianceMrpValue, sumVarianceOnDLC: valuation.totalVarianceDlcValue,
       valuationComplete: valuation.valuationComplete });
   };
-  rows.forEach(row => applyCategoryValues(row, partwise.rows.filter(part => displayCategory(part.productCategory) === row.productCategory
-    && (row.rowType === 'subtotal' || (part.scanTypeAction || part.action || partwiseAction(Number(part.varianceQty || 0), Number(part.systemQty || 0) > 0, Number(part.physicalQty || 0))) === row.action))));
+  rows.forEach(row => {
+    const category = row.rowType === 'subtotal'
+      ? row.productCategory.replace(/\s+TOTAL$/, '')
+      : row.productCategory;
+    applyCategoryValues(row, partwise.rows.filter(part => displayCategory(part.productCategory) === category
+      && (row.rowType === 'subtotal' || (part.scanTypeAction || part.action || partwiseAction(Number(part.differenceQty ?? part.varianceQty ?? 0), Number(part.systemQty || 0) > 0, Number(part.physicalQty || 0), part.status)) === row.action)));
+  });
   applyCategoryValues(grandTotal, partwise.rows);
   return { rows, grandTotal, validationLog, summary: partwise.summary, selectedDealer: partwise.selectedDealer, selectedAudit: partwise.selectedAudit, valuationSummary, priceExceptions: valuationSummary.priceExceptions };
   }

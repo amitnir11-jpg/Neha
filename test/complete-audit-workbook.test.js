@@ -63,12 +63,14 @@ test('complete audit route produces a readable multi-sheet workbook with scoped 
   assert.match(headers['Content-Disposition'], /AUDIT_PACK_11688_FIXTURE_DEALER.*\.xlsx/);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(body);
-  assert.equal(workbook.worksheets.length, 3);
+  assert.equal(workbook.worksheets.length, 6);
   assert.ok(workbook.getWorksheet('Audit Summary'));
   assert.ok(workbook.getWorksheet('Stock Summary Report'));
+  assert.ok(workbook.getWorksheet('Part Inventory Audit Report'));
+  assert.ok(workbook.getWorksheet('SHORT REPORT'));
+  assert.ok(workbook.getWorksheet('EXCESS REPORT'));
   assert.ok(workbook.getWorksheet('RAW UPI REPORT'));
   assert.equal(workbook.getWorksheet('Bin Wise Stock Report'), undefined);
-  assert.equal(workbook.getWorksheet('Partwise Inventory Report'), undefined);
   const contents = workbook.worksheets.map(sheet => JSON.stringify(sheet.getSheetValues())).join('\n');
   assert.match(contents, /PART1/);
   assert.match(contents, /UPI1\/PART1/);
