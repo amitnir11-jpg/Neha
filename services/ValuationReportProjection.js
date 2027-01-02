@@ -19,7 +19,8 @@ const PARTWISE_COLUMNS = [
   ['Variance Value (DLC)', 'varianceStockValue'], ['Reconciliation Status', 'reconciliationStatus'],
   ['Last Scan (IST)', 'lastScanTime'], ['Source', 'compactScanSources'], ['User', 'compactUsers'],
   ['History', 'transactionHistory']
-].map(([header, key]) => ({ header, key, width: /Description|Tracking/.test(header) ? 40 : 24 }));
+].map(([header, key]) => ({ header, key, width: /Description|Tracking/.test(header) ? 40 : 24,
+  ...(/Qty|^DLC$|Value/.test(header) ? { numFmt: '#,##0.00' } : {}) }));
 
 function matches(row,q) {
   const includes=(value,filter)=>!filter||/^all$/i.test(filter)||String(value||'').toUpperCase().includes(String(filter).toUpperCase());
