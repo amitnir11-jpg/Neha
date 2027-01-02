@@ -3860,6 +3860,11 @@ async function handleCompleteAuditPack(req, res) {
       if (!normalized.reports.length) return res.status(400).json({ success: false, message: 'Select at least one permitted report.' });
       normalized.includeSummary = false;
       COMPLETE_AUDIT_PACK_EXTRA_OPTIONS.forEach((item) => { normalized[item.key] = false; });
+    } else {
+      // A complete admin pack always carries the four core inventory reports.
+      // Keep the selected list for every other role subject to its export grants.
+      const requiredReports = ['stock-summary', 'partwise-inventory-audit', 'short', 'excess'];
+      normalized.reports = Array.from(new Set([...normalized.reports, ...requiredReports]));
     }
 
     const resolvedScope = typeof reportModule.resolveReportAuditQuery === 'function'
