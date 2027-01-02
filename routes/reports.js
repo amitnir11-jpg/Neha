@@ -2602,6 +2602,10 @@ function buildReconciliationSummaryRows(report = {}, context = null) {
 
 async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
   const normalized = normalizeAuditPackSelection(payload);
+  if (String(user?.role || '').toLowerCase() === 'super_admin') {
+    const requiredReports = ['stock-summary', 'partwise-inventory-audit', 'short', 'excess'];
+    normalized.reports = Array.from(new Set([...normalized.reports, ...requiredReports]));
+  }
   if (!normalized.dealerCode) {
     const error = new Error('Select dealer code first to generate complete audit pack');
     error.statusCode = 400;
