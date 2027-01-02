@@ -1075,6 +1075,13 @@ async function refreshUserDealerWiseIdentity(rows = []) {
 
 function selectRows(data, type) {
   if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
+    if (data.calculationVersion && Array.isArray(data.binRows)) return data.binRows.map((row) => ({
+      ...row,
+      qty: Number(row.qty ?? row.availableQty ?? row.physicalBinQty ?? 0),
+      finalInventoryValue: Number(row.finalInventoryValue ?? row.totalDlcValue ?? 0),
+      totalDlcValue: Number(row.totalDlcValue ?? row.finalInventoryValue ?? 0),
+      totalMrpValue: Number(row.totalMrpValue ?? row.mrpValueReference ?? 0)
+    }));
     // Bin Transfer and this report must use the same movement/bin attribution
     // and the same net-stock ledger. In particular, OUTWARD/FITTED/DAMAGE rows
     // deduct from stockDeductedFromBin/sourceBin, not necessarily binLocation.

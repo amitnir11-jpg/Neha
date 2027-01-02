@@ -186,7 +186,11 @@ async function cachedBuildReportData(query = {}) {
 }
 
 async function cachedBuildPartwiseInventoryAuditReport(query = {}) {
-  return cachedReport('partwise-inventory-audit', await resolveReportAuditQuery(query), buildPartwiseInventoryAuditReport);
+  const resolved = await resolveReportAuditQuery(query);
+  if (require('../services/CentralValuationService').enabled()) {
+    return require('../services/ValuationReportProjection').project(resolved, 'partwise');
+  }
+  return cachedReport('partwise-inventory-audit', resolved, buildPartwiseInventoryAuditReport);
 }
 
 async function cachedBuildCategoryWiseVarianceSummary(query = {}) {
@@ -195,7 +199,11 @@ async function cachedBuildCategoryWiseVarianceSummary(query = {}) {
 
 
 async function cachedBuildStockSummaryReport(query = {}) {
-  return cachedReport('stock-summary', await resolveReportAuditQuery(query), buildStockSummaryReport);
+  const resolved = await resolveReportAuditQuery(query);
+  if (require('../services/CentralValuationService').enabled()) {
+    return require('../services/ValuationReportProjection').project(resolved, 'stock');
+  }
+  return cachedReport('stock-summary', resolved, buildStockSummaryReport);
 }
 
 function cachedBuildPartsInventoryRefreshRows(query = {}) {
@@ -2355,6 +2363,9 @@ async function enrichScanUsers(scans = []) {
 
 async function buildReportData(query = {}) {
   query = normalizeReportQuery(query);
+  if (require('../services/CentralValuationService').enabled() && query.dealerCode && query.auditId) {
+    return require('../services/ValuationReportProjection').project(query, 'raw');
+  }
   if (isAggregationReport(query.reportType)) {
     const error = new Error(`Report type "${query.reportType}" must use its dedicated aggregation builder.`);
     error.statusCode = 400;

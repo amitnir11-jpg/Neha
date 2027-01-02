@@ -43,6 +43,9 @@ run('one database snapshot survives price exceptions, concurrent readers, correc
   const recon=await require('../routes/reconciliation').buildReconciliationReport({...a,snapshotId:fixed.snapshotId});
   const partwise=await require('../routes/report').buildPartwiseInventoryAuditReport({...a,snapshotId:fixed.snapshotId});
   assert.equal(raw.valuationSummary.totalDmsDlcValue,recon.valuationSummary.totalDmsDlcValue);
+  assert.equal(partwise.summary.actualStockValueDLC,fixed.summary.totalPhysicalDlcValue);
+  assert.equal(partwise.rows[0].physicalQty,partwise.rows[0].actualQuantity);
+  assert.equal(partwise.rows[0].actualStockValue,partwise.rows[0].actualDlcValue);
   assert.equal(partwise.valuationSummary.totalPhysicalQty,raw.valuationSummary.totalPhysicalQty);
   const stockReport=await require('../routes/report').buildStockSummaryReport({...a,snapshotId:fixed.snapshotId});
   const categoryReport=await require('../routes/report').buildCategoryWiseVarianceSummary({...a,snapshotId:fixed.snapshotId});
@@ -62,6 +65,7 @@ run('one database snapshot survives price exceptions, concurrent readers, correc
   const parameters=new URLSearchParams({...a,snapshotId:fixed.snapshotId});
   const dashboardResponse=await request('/api/scans/dashboard?'+parameters);assert.equal(dashboardResponse.status,200);
   const dashboard=await dashboardResponse.json();assert.equal(dashboard.stats.systemStockValue,fixed.summary.totalDmsDlcValue);assert.equal(dashboard.stats.totalDealerStockQty,7);
+  assert.equal(dashboard.stats.actualStockValueDLC,fixed.summary.totalPhysicalDlcValue);
   const packResponse=await request('/api/reports/download-complete-audit-pack',{...a,snapshotId:fixed.snapshotId,reports:['audit-summary','partwise-inventory-audit','stock-summary','category-wise-variance-summary','reconciliation-summary','short','excess']});
   assert.equal(packResponse.status,200);const pack=new ExcelJS.Workbook();await pack.xlsx.load(Buffer.from(await packResponse.arrayBuffer()));
   assert.ok(pack.worksheets.length>=5);const contents=JSON.stringify(pack.worksheets.map(s=>s.getSheetValues()));
