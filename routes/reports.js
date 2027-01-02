@@ -2602,7 +2602,7 @@ function buildReconciliationSummaryRows(report = {}, context = null) {
 
 async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
   const normalized = normalizeAuditPackSelection(payload);
-  if (String(user?.role || '').toLowerCase() === 'super_admin') {
+  if (String(user?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'super_admin') {
     const requiredReports = ['stock-summary', 'partwise-inventory-audit', 'short', 'excess'];
     normalized.reports = Array.from(new Set([...normalized.reports, ...requiredReports]));
   }
@@ -3854,7 +3854,7 @@ async function handleCompleteAuditPack(req, res) {
   try {
     const normalized = normalizeAuditPackSelection(req.body || {});
     if (!normalized.dealerCode) return requireDealerSelection(res);
-    if (String(req.user?.role || '').toLowerCase() !== 'super_admin') {
+    if (String(req.user?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_') !== 'super_admin') {
       const policy = await accessControl.loadPolicy();
       const denied = normalized.reports.filter((key) => {
         const permissions = accessControl.effectivePermissions(policy, req.user, `report:${key}`);
