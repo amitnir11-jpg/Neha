@@ -55,7 +55,15 @@ async function project(query,kind='raw') {
     validationLog:{totalVarianceQuantity:v.totalVarianceQty,totalVarianceOnDLC:v.totalVarianceDlcValue,totalVarianceOnMRP:v.totalVarianceMrpValue,
       actualStockValueDLC:v.totalPhysicalDlcValue,dmsStockValueDLC:v.totalDmsDlcValue,
       actualStockValueMRP:v.totalPhysicalMrpValue,dmsStockValueMRP:v.totalDmsMrpValue}};
-  const partwiseRows=rows.map(r=>({...r,status:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched',
+  const partwiseRows=rows.map(r=>({...r,
+    // Keep the public fields consumed by the existing screens and exports in
+    // sync with the snapshot's quantity/value columns.
+    physicalQty:r.actualQuantity,actualStock:r.actualQuantity,actualQty:r.actualQuantity,
+    physicalBinQty:r.physicalBinQty,binPhysicalQty:r.physicalBinQty,
+    actualStockValue:r.actualDlcValue,physicalValueOnDlc:r.actualDlcValue,
+    actualMrpValue:r.actualMrpValue,physicalValueOnMrp:r.actualMrpValue,
+    systemQty:r.dmsQuantity,dmsQty:r.dmsQuantity,
+    status:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched',
     action:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched',scanTypeAction:r.varianceQty<0?'Short':r.varianceQty>0?'Excess':'Inventory Matched'}));
   if(kind==='partwise')return {...shared,rows:partwiseRows};
   const categories=[];

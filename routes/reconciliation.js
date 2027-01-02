@@ -1131,6 +1131,13 @@ async function buildReconciliationReport(query = {}) {
   if (!scope.auditId) {
     return { scope, summary: {}, rows: [], stockCount: 0, message: 'Active Audit ID is required for reconciliation report' };
   }
+  if (require('../services/CentralValuationService').enabled()) {
+    const projection = await require('../services/ValuationReportProjection').project(
+      { ...query, ...scope }, 'reconciliation'
+    );
+    return { ...projection, scope, stockCount: projection.rows.length,
+      summary: { ...projection.summary, totalRows: projection.rows.length } };
+  }
   const cacheQuery = { ...compactParams(query), dealerCode: scope.dealerCode, auditId: scope.auditId };
   const cached = await getCachedResponse('reconciliation-report', cacheQuery, async (normalizedQuery) => {
     const filters = compactParams(normalizedQuery);
