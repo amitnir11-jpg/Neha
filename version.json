@@ -1,6 +1,6 @@
 {
-  "product": "Daksh Inventory Solution",
-  "version": "2.0.210",
-  "build": 210,
-  "databaseSchema": 28
+    "product":  "Daksh Inventory Solution",
+    "version": "2.0.220",
+    "build": 220,
+    "databaseSchema":  30
 }

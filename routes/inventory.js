@@ -1237,10 +1237,27 @@ async function dashboardStats(filter) {
     MasterCatalogue.countDocuments(deviceScope)
   ]);
   const stats = summary.stats;
+  let centralValuation = null;
+  if (require('../services/CentralValuationService').enabled() && filter?.dealerCode && filter?.auditId) {
+    centralValuation = (await require('../services/ValuationReportProjection').project(filter, 'reconciliation')).summary;
+  }
   const sourceCounts = summary.sources?.counts || {};
   const reconciliation = summary.reconciliation || {};
   return {
     ...stats,
+    ...(centralValuation ? {
+      totalUniqueScannedParts: centralValuation.physicalParts,
+      totalScannedValue: centralValuation.actualStockValueDLC,
+      actualStockValueDLC: centralValuation.actualStockValueDLC,
+      actualStockValueMRP: centralValuation.actualStockValueMRP,
+      systemStockValue: centralValuation.dmsStockValueDLC,
+      masterStockValue: centralValuation.dmsStockValueDLC,
+      totalSystemValue: centralValuation.dmsStockValueDLC,
+      dealerStockDmsQty: centralValuation.totalDmsStockQty,
+      dealerStockValue: centralValuation.dmsStockValueDLC,
+      valuationSummary: centralValuation.valuationSummary,
+      valuationComplete: centralValuation.valuationComplete
+    } : {}),
     categoryWiseScannedCount: {},
     last10Scans: [],
     totalScannedToday: stats.totalScannedToday || 0,
@@ -1256,7 +1273,7 @@ async function dashboardStats(filter) {
       fitted: stats.fittedCount, damage: stats.damageCount,
       total: stats.totalInward + stats.totalOutward + Number(summary.sources?.quantities?.manual || 0) + stats.fittedCount + stats.damageCount
     },
-    reconciliationSummary: reconciliation,
+    reconciliationSummary: centralValuation ? centralValuation.valuationSummary : reconciliation,
     scanSourceCounts: summary.sources?.counts || {},
     scanSourcePercentages: summary.sources?.percentages || {},
     activeBinCount: summary.activeBinCount,

@@ -1213,6 +1213,30 @@ a:focus-visible,
   display: grid;
 }
 
+.master-upload-history-list { display: grid; gap: 10px; }
+.master-upload-history-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 14px; border: 1px solid var(--border, #dbe2ea); border-radius: 12px; background: #fff; }
+.master-upload-history-item-main { display: grid; gap: 4px; min-width: 210px; }
+.master-upload-history-item-main span, .master-upload-history-item-main code { color: #64748b; font-size: 12px; }
+.master-upload-history-counts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.master-upload-history-counts > span, .master-upload-count-link { border: 1px solid #dbe2ea; border-radius: 9px; background: #f8fafc; padding: 7px 9px; color: #334155; font-size: 12px; }
+.master-upload-count-link { cursor: pointer; }
+.master-upload-count-link:hover { border-color: var(--primary, #1d70d6); color: var(--primary, #1d70d6); }
+.master-upload-export-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.master-upload-status-tabs { display: flex; gap: 7px; overflow-x: auto; padding: 6px 0; }
+.master-upload-status-tabs button { flex: 0 0 auto; border: 1px solid #dbe2ea; border-radius: 999px; background: #fff; padding: 8px 12px; cursor: pointer; }
+.master-upload-status-tabs button.active { border-color: var(--primary, #1d70d6); background: var(--primary, #1d70d6); color: #fff; }
+.master-upload-search { display: flex; align-items: end; gap: 10px; margin: 8px 0; }
+.master-upload-search label { flex: 1; max-width: 520px; }
+.master-upload-filter-form label { min-width: 125px; }
+.master-upload-rows-table { min-width: 1050px; }
+.master-price-history-card { margin-top: 14px; }
+.master-upload-rows-table td small { display: block; margin-top: 3px; }
+.master-upload-status { display: inline-block; border-radius: 999px; padding: 4px 8px; font-size: 11px; font-weight: 700; background: #edf2f7; }
+.master-upload-status.inserted, .master-upload-status.updated { background: #e7f8ee; color: #087443; }
+.master-upload-status.skipped { background: #fff4dd; color: #9a5a00; }
+.master-upload-status.failed, .master-upload-status.duplicate { background: #fdecec; color: #b42318; }
+.master-upload-detail-card[hidden] { display: none; }
+
 .master-form {
   align-items: end;
 }

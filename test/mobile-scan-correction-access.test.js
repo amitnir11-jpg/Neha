@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
+const vm = require('node:vm');
 const { assertScanModificationAccess } = require('../utils/scanModificationAccess');
 const { getAvailableQrStock } = require('../services/QrAvailableStockService');
 
@@ -44,6 +45,9 @@ test('mobile correction route targets the existing scan through the audited modi
   const route = source.slice(start, end);
   assert.match(route, /Inventory\.findOne\(/);
   assert.match(route, /scanModification\.updateScan\(scan/);
+  assert.match(route, /lastCorrectionId: \{ \$ne: correctionId \}/);
+  assert.match(route, /alreadyApplied: true/);
+  assert.match(route, /code: 'SCAN_CHANGED'/);
   assert.match(route, /mobileCorrection: mobileUser/);
   assert.match(route, /BIN_CORRECTION_BREAKS_LEDGER/);
   assert.match(route, /getAvailableQrStock\(dealerCode, \{ partNumber: correctedPart \}\)/);
@@ -52,6 +56,42 @@ test('mobile correction route targets the existing scan through the audited modi
   assert.doesNotMatch(route, /await refreshMobileCorrectionProjections/);
   assert.doesNotMatch(source.slice(0, start), /recoverStockBins\(dealerCode\)/);
   assert.doesNotMatch(route, /Inventory\.create\(|Inventory\.insertMany\(/);
+});
+
+test('mobile sync acknowledgment returns the stable row ID and concurrency version', () => {
+  const source = fs.readFileSync('routes/sync.js', 'utf8');
+  const start = source.indexOf('function scanPublicDebug(');
+  const end = source.indexOf('\nfunction incomingScansFromBody', start);
+  assert.ok(start >= 0 && end > start);
+  const response = source.slice(start, end);
+  assert.match(response, /id: scan\._id/);
+  assert.match(response, /updatedAt: scan\.updatedAt/);
+});
+
+test('manual duplicate sync acknowledgment maps the client key to the updated server row', () => {
+  const source = fs.readFileSync('routes/sync.js', 'utf8');
+  const start = source.indexOf('function syncLogFromAck(');
+  const end = source.indexOf('\nfunction mobileTimestamp', start);
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    clean: value => String(value ?? '').trim(),
+    numericValue: (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  const log = vm.runInContext(`syncLogFromAck(
+    { _id: 'postgres-row-12', uniqueScanId: 'original-key', qty: 3, binLocation: 'B-02', updatedAt: '2026-02-01T10:00:00.000Z' },
+    { scanId: 'MANUAL:PART1:A-01:time', clientScanId: 'MANUAL:PART1:A-01:time', clientSyncKey: 'MANUAL:PART1:A-01:time' },
+    'synced'
+  )`, context);
+  assert.equal(log.clientScanId, 'MANUAL:PART1:A-01:time');
+  assert.equal(log.serverRecordId, 'postgres-row-12');
+  assert.equal(log.quantity, 3);
+  assert.equal(log.binLocation, 'B-02');
+
+  const manualBranch = source.slice(source.indexOf('const manualPartBinDuplicate ='),
+    source.indexOf('if (scan.uniqueScanId) duplicateScanIds.add(scan.uniqueScanId);', source.indexOf('const manualPartBinDuplicate =')));
+  assert.match(manualBranch, /syncLogFromAck\(confirmedUpdate\.scan \|\| scan/);
 });
 
 test('correction stock validation loads only the affected part records', async () => {

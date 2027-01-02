@@ -16,7 +16,7 @@ class LocalDatabase {
     final path = p.join(await getDatabasesPath(), 'daksh_mobile_scanner.db');
     _database = await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE scans (
@@ -36,7 +36,8 @@ class LocalDatabase {
             source TEXT NOT NULL DEFAULT 'mobile',
             serverSyncId TEXT DEFAULT '',
             errorMessage TEXT DEFAULT '',
-            metadata TEXT NOT NULL DEFAULT '{}'
+            metadata TEXT NOT NULL DEFAULT '{}',
+            hasPendingCorrection INTEGER NOT NULL DEFAULT 0
           )
         ''');
         await db.execute(
@@ -45,6 +46,8 @@ class LocalDatabase {
             'CREATE INDEX idx_scans_duplicate ON scans(rawValue, scanType, dealerCode, userId, createdAt)');
         await db.execute(
             'CREATE INDEX idx_scans_duplicate_audit ON scans(rawValue, scanType, dealerCode, auditId, userId, status, createdAt)');
+        await db.execute(
+            'CREATE INDEX idx_scans_correction_queue ON scans(hasPendingCorrection, status, createdAt)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -62,6 +65,28 @@ class LocalDatabase {
         if (oldVersion < 5) {
           await db.execute(
               'CREATE INDEX idx_scans_duplicate_audit ON scans(rawValue, scanType, dealerCode, auditId, userId, status, createdAt)');
+        }
+        if (oldVersion < 6) {
+          await db.execute(
+              'ALTER TABLE scans ADD COLUMN hasPendingCorrection INTEGER NOT NULL DEFAULT 0');
+          await db.execute(
+              'CREATE INDEX idx_scans_correction_queue ON scans(hasPendingCorrection, status, createdAt)');
+          final rows = await db.query(
+            'scans',
+            columns: ['localId', 'metadata'],
+            where: 'status IN (?, ?)',
+            whereArgs: ['Correction Pending', 'Failed'],
+          );
+          for (final row in rows) {
+            if (ScanRecord.fromMap(row).metadata['pendingCorrection'] is Map) {
+              await db.update(
+                'scans',
+                {'hasPendingCorrection': 1},
+                where: 'localId = ?',
+                whereArgs: [row['localId']],
+              );
+            }
+          }
         }
       },
     );
@@ -95,6 +120,25 @@ class LocalDatabase {
         where: 'localId = ?', whereArgs: [record.localId]);
   }
 
+  /// A recent server record need not already exist in this phone's database.
+  /// Persist the pending edit atomically before attempting any network call.
+  Future<void> saveCorrection(ScanRecord record) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert('scans', record.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+      await txn.update('scans', record.toMap(),
+          where: 'localId = ?', whereArgs: [record.localId]);
+    });
+  }
+
+  Future<ScanRecord?> scanById(String localId) async {
+    final db = await database;
+    final rows = await db.query('scans',
+        where: 'localId = ?', whereArgs: [localId], limit: 1);
+    return rows.isEmpty ? null : ScanRecord.fromMap(rows.first);
+  }
+
   Future<void> updateResolvedScans(List<ScanRecord> records) async {
     if (records.isEmpty) return;
     final db = await database;
@@ -112,7 +156,7 @@ class LocalDatabase {
     final rows = await db.query(
       'scans',
       where: includeFailed
-          ? 'status IN (?, ?) AND scanType != ?'
+          ? "(status = ? OR (status = ? AND COALESCE(serverSyncId, '') = '')) AND scanType != ?"
           : 'status = ? AND scanType != ?',
       whereArgs: includeFailed
           ? ['Pending', 'Failed', 'VERIFICATION']
@@ -133,14 +177,25 @@ class LocalDatabase {
     return rows.map(ScanRecord.fromMap).toList();
   }
 
-  Future<List<ScanRecord>> pendingCorrections({int limit = 200}) async {
+  Future<List<ScanRecord>> pendingCorrections({
+    int limit = 5,
+    bool includeFailed = false,
+  }) async {
     final db = await database;
-    final rows =
-        await db.query('scans', orderBy: 'createdAt DESC', limit: limit);
-    return rows
-        .map(ScanRecord.fromMap)
-        .where((record) => record.metadata['pendingCorrection'] is Map)
-        .toList();
+    final rows = await db.query(
+      'scans',
+      where: includeFailed
+          ? 'hasPendingCorrection = 1 AND status IN (?, ?)'
+          : 'hasPendingCorrection = 1 AND status = ?',
+      whereArgs: includeFailed
+          ? ['Correction Pending', 'Failed']
+          : ['Correction Pending'],
+      orderBy: includeFailed
+          ? "CASE WHEN status = 'Failed' THEN 0 ELSE 1 END, createdAt ASC"
+          : 'createdAt ASC',
+      limit: limit,
+    );
+    return rows.map(ScanRecord.fromMap).toList();
   }
 
   Future<int> countByStatus(String status) async {

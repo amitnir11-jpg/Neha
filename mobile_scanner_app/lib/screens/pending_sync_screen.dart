@@ -24,8 +24,11 @@ class _PendingSyncScreenState extends State<PendingSyncScreen> {
   }
 
   Future<void> _load() async {
-    final records = await LocalDatabase.instance
-        .pendingScans(limit: 500, includeFailed: true);
+    final database = LocalDatabase.instance;
+    final records = [
+      ...await database.pendingCorrections(limit: 500),
+      ...await database.pendingScans(limit: 500, includeFailed: true),
+    ];
     if (!mounted) return;
     setState(() => _records = records);
   }

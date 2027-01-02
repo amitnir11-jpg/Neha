@@ -2,6 +2,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 
 import '../models/scan_record.dart';
 import 'api_client.dart';
+import 'correction_retry_policy.dart';
 import 'local_database.dart';
 import 'settings_store.dart';
 
@@ -44,6 +45,23 @@ class SyncService {
 
   bool _intersects(Set<String> left, Set<String> right) =>
       left.any(right.contains);
+
+  Map<String, dynamic>? _successfulServerAck(
+      Iterable<dynamic> logs, Set<String> recordKeys) {
+    for (final item in logs) {
+      if (item is! Map) continue;
+      final log = Map<String, dynamic>.from(item);
+      final status = (log['status'] ?? '').toString().toLowerCase();
+      final serverId =
+          (log['serverRecordId'] ?? log['id'] ?? log['_id']).toString().trim();
+      if ((status == 'synced' || status == 'inserted') &&
+          serverId.isNotEmpty &&
+          _intersects(recordKeys, _logKeys(log))) {
+        return log;
+      }
+    }
+    return null;
+  }
 
   Future<void> _markFailuresFromResponse(List<ScanRecord> pending,
       Map<String, dynamic> data, String fallbackMessage) async {
@@ -137,11 +155,8 @@ class SyncService {
     try {
       final data = await ApiClient(settings).syncBulk([confirmed]);
       final logs = data['logs'] as List? ?? const [];
-      final successLog = logs.whereType<Map>().any((item) {
-        final status = (item['status'] ?? '').toString().toLowerCase();
-        return status == 'synced' || status == 'inserted';
-      });
-      if (data['success'] != true || !successLog) {
+      final successLog = _successfulServerAck(logs, _recordKeys(record));
+      if (data['success'] != true || successLog == null) {
         final failed = logs.whereType<Map>().firstWhere(
               (item) =>
                   (item['status'] ?? '').toString().toLowerCase() == 'failed',
@@ -159,9 +174,8 @@ class SyncService {
       }).firstWhere((value) => value.isNotEmpty,
           orElse: () =>
               'Added ${record.quantity} more to ${record.binLocation}.');
-      await database.updateStatus(record.localId, 'Synced',
-          serverSyncId: (data['completedAt'] ?? '').toString(),
-          errorMessage: '');
+      await database.updateResolvedScan(record.withServerAcknowledgement(
+          successLog, (data['completedAt'] ?? '').toString()));
       return SyncResult(true, message, synced: 1, serverReached: true);
     } on ApiException catch (error) {
       return SyncResult(false, error.message,
@@ -172,6 +186,40 @@ class SyncService {
     }
   }
 
+  Future<bool> _saveCorrectionFailure(
+    ScanRecord record,
+    Map<String, dynamic> pending,
+    String message, {
+    required bool retryable,
+  }) async {
+    final attempt = (int.tryParse('${pending['retryCount'] ?? 0}') ?? 0) + 1;
+    final shouldRetry =
+        CorrectionRetryPolicy.canRetry(retryable: retryable, attempt: attempt);
+    final updatedPending = Map<String, dynamic>.from(pending)
+      ..['retryCount'] = attempt
+      ..['nextAttemptAt'] = shouldRetry
+          ? DateTime.now()
+              .add(CorrectionRetryPolicy.delayForAttempt(attempt))
+              .toUtc()
+              .toIso8601String()
+          : '';
+    final metadata = Map<String, dynamic>.from(record.metadata)
+      ..['pendingCorrection'] = updatedPending;
+    await database.updateResolvedScan(record.copyWith(
+      status: shouldRetry ? 'Correction Pending' : 'Failed',
+      quantity: shouldRetry
+          ? record.quantity
+          : int.tryParse('${pending['previousQuantity'] ?? record.quantity}') ??
+              record.quantity,
+      binLocation: shouldRetry
+          ? record.binLocation
+          : (pending['previousBinLocation'] ?? record.binLocation).toString(),
+      metadata: metadata,
+      errorMessage: message,
+    ));
+    return shouldRetry;
+  }
+
   Future<SyncResult> _syncPendingBatch({required bool includeFailed}) async {
     if (!await hasNetwork) {
       return SyncResult(false, 'Offline', synced: 0, serverReached: false);
@@ -179,14 +227,61 @@ class SyncService {
 
     var corrected = 0;
     var correctionRetryPending = false;
+    var correctionDeferred = false;
+    var correctionRetryMessage = '';
     var correctionFailureMessage = '';
     var correctionServerReached = false;
-    for (final record in await database.pendingCorrections()) {
+    for (final queuedRecord
+        in await database.pendingCorrections(includeFailed: includeFailed)) {
+      var record = queuedRecord;
       final pending = Map<String, dynamic>.from(
           record.metadata['pendingCorrection'] as Map);
+      final explicitRetry = record.status == 'Failed' && includeFailed;
+      if (!explicitRetry &&
+          !CorrectionRetryPolicy.isDue(pending['nextAttemptAt'])) {
+        correctionDeferred = true;
+        continue;
+      }
+      if (explicitRetry) {
+        pending
+          ..['retryCount'] = 0
+          ..['nextAttemptAt'] = '';
+        record = record.copyWith(
+          status: 'Correction Pending',
+          quantity: pending['quantity'] == null
+              ? record.quantity
+              : int.tryParse('${pending['quantity']}') ?? record.quantity,
+          binLocation:
+              (pending['binLocation'] ?? record.binLocation).toString(),
+          metadata: {
+            ...record.metadata,
+            'pendingCorrection': pending,
+          },
+          errorMessage: '',
+        );
+        await database.updateResolvedScan(record);
+      }
       try {
         final response = await ApiClient(settings).correctScan(
-          scanId: record.localId,
+          scanId: record.serverRecordId,
+          scanIds: {
+            record.serverRecordId,
+            record.localId,
+            ...record.metadata.entries
+                .where((entry) => const {
+                      'serverRecordId',
+                      'id',
+                      '_id',
+                      'uniqueScanId',
+                      'scanId',
+                      'syncKey',
+                      'clientScanId',
+                      'clientSyncKey',
+                      'localSyncKey',
+                      'mobileScanId',
+                    }.contains(entry.key))
+                .map((entry) => entry.value.toString()),
+          }.map((id) => id.trim()).where((id) => id.isNotEmpty).toList(),
           dealerCode: record.dealerCode,
           deviceId: record.deviceId,
           correctionId: (pending['correctionId'] ?? '').toString(),
@@ -196,12 +291,19 @@ class SyncService {
               : int.tryParse('${pending['quantity']}'),
           binLocation: pending['binLocation']?.toString(),
           expectedUpdatedAt: (pending['expectedUpdatedAt'] ?? '').toString(),
+          expectedPreviousBinLocation:
+              (pending['previousBinLocation'] ?? '').toString(),
+          expectedPreviousQuantity: pending['previousQuantity'] == null
+              ? null
+              : int.tryParse('${pending['previousQuantity']}'),
         );
         correctionServerReached = true;
-        final serverScan = response['scan'] is Map
-            ? ScanRecord.fromServerMap(
-                Map<String, dynamic>.from(response['scan'] as Map))
-            : record;
+        if (response['success'] != true || response['scan'] is! Map) {
+          throw ApiException('Correction confirmation missing from server',
+              retryable: true);
+        }
+        final serverScan = ScanRecord.fromServerMap(
+            Map<String, dynamic>.from(response['scan'] as Map));
         final metadata = Map<String, dynamic>.from(record.metadata)
           ..remove('pendingCorrection');
         metadata.addAll(serverScan.metadata);
@@ -219,29 +321,37 @@ class SyncService {
         corrected++;
       } on ApiException catch (error) {
         if (error.statusCode != null) correctionServerReached = true;
-        if (error.statusCode != null &&
-            error.statusCode! >= 400 &&
-            error.statusCode! < 500) {
-          final metadata = Map<String, dynamic>.from(record.metadata)
-            ..remove('pendingCorrection');
-          final previousQuantity = int.tryParse(
-                  '${pending['previousQuantity'] ?? record.quantity}') ??
-              record.quantity;
-          final previousBin =
-              (pending['previousBinLocation'] ?? record.binLocation).toString();
-          await database.updateResolvedScan(record.copyWith(
-            status: 'Failed',
-            quantity: previousQuantity,
-            binLocation: previousBin,
-            metadata: metadata,
-            errorMessage: error.message,
-          ));
-          correctionFailureMessage = error.message;
-        } else {
+        final status = error.statusCode;
+        if (error.statusCode == 401) await settings.clearSession();
+        final missingRoute = status == 404 &&
+            error.message.toLowerCase().contains('api endpoint not found');
+        final retryable = status == 404
+            ? missingRoute
+            : status == 401
+                ? false
+                : error.retryable || status == 408 || status == 429;
+        final retry = await _saveCorrectionFailure(
+          record,
+          pending,
+          error.message,
+          retryable: retryable,
+        );
+        if (retry) {
           correctionRetryPending = true;
+          correctionRetryMessage = error.message;
+        } else {
+          correctionFailureMessage = error.message;
         }
-      } catch (_) {
-        correctionRetryPending = true;
+      } catch (error) {
+        final retry = await _saveCorrectionFailure(
+            record, pending, error.toString(),
+            retryable: true);
+        if (retry) {
+          correctionRetryPending = true;
+          correctionRetryMessage = error.toString();
+        } else {
+          correctionFailureMessage = error.toString();
+        }
       }
     }
 
@@ -265,7 +375,16 @@ class SyncService {
             synced: corrected, serverReached: true);
       }
       if (correctionRetryPending) {
-        return SyncResult(false, 'Correction sync is still pending',
+        return SyncResult(
+            false,
+            correctionRetryMessage.isEmpty
+                ? 'Correction pending - retry scheduled'
+                : 'Correction pending - retry scheduled: $correctionRetryMessage',
+            synced: corrected,
+            serverReached: correctionServerReached);
+      }
+      if (correctionDeferred) {
+        return SyncResult(false, 'Correction pending - retry scheduled',
             synced: corrected, serverReached: correctionServerReached);
       }
       try {
@@ -346,6 +465,7 @@ class SyncService {
       var synced = 0;
       final completedKeys = <String>{};
       final duplicateByKey = <String, String>{};
+      final serverAckByKey = <String, Map<String, dynamic>>{};
       final duplicateRecords = <ScanRecord>[];
       final failedByKey = <String, String>{};
       final touchedLocalIds = <String>{};
@@ -367,6 +487,12 @@ class SyncService {
               status == 'synced' ||
               status == 'duplicate') {
             completedKeys.addAll(keys);
+            if (status != 'duplicate' &&
+                _successfulServerAck([log], keys) != null) {
+              for (final key in keys) {
+                serverAckByKey[key] = log;
+              }
+            }
             if (status == 'duplicate') {
               final message = (log['errorMessage'] ??
                       log['reason'] ??
@@ -418,8 +544,18 @@ class SyncService {
             continue;
           }
           if (_intersects(keys, completedKeys)) {
-            await database.updateStatus(record.localId, 'Synced',
-                serverSyncId: completedAt);
+            Map<String, dynamic>? serverAck;
+            for (final key in keys) {
+              serverAck = serverAckByKey[key];
+              if (serverAck != null) break;
+            }
+            if (serverAck != null) {
+              await database.updateResolvedScan(
+                  record.withServerAcknowledgement(serverAck, completedAt));
+            } else {
+              await database.updateStatus(record.localId, 'Synced',
+                  serverSyncId: completedAt);
+            }
             touchedLocalIds.add(record.localId);
             synced += 1;
           }
@@ -441,16 +577,21 @@ class SyncService {
         }
       }
 
-      final correctionOk =
-          correctionFailureMessage.isEmpty && !correctionRetryPending;
+      final correctionOk = correctionFailureMessage.isEmpty &&
+          !correctionRetryPending &&
+          !correctionDeferred;
       return SyncResult(
           correctionOk,
           correctionFailureMessage.isNotEmpty
               ? correctionFailureMessage
               : correctionRetryPending
-                  ? 'Correction sync is still pending'
-                  : (data['message'] ?? 'Sync completed').toString(),
-          synced: synced,
+                  ? correctionRetryMessage.isEmpty
+                      ? 'Correction pending - retry scheduled'
+                      : 'Correction pending - retry scheduled: $correctionRetryMessage'
+                  : correctionDeferred
+                      ? 'Correction pending - retry scheduled'
+                      : (data['message'] ?? 'Sync completed').toString(),
+          synced: synced + corrected,
           serverReached: true,
           hasClockSkew: hasClockSkew,
           duplicateRecords: duplicateRecords);
@@ -504,3 +645,4 @@ class SyncResult {
   final bool hasClockSkew;
   final List<ScanRecord> duplicateRecords;
 }
+

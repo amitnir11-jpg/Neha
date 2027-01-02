@@ -394,6 +394,18 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     }
     if (!_online) {
       rows = await _database.lastScans(limit: 20);
+    } else {
+      // Keep queued edits visible even if a socket/poll refresh returns the
+      // old server row while its correction is still awaiting confirmation.
+      final corrections = (await _database.pendingCorrections())
+          .where((record) => record.dealerCode == _dealerCode)
+          .toList();
+      final pendingIds = corrections.map((row) => row.localId).toSet();
+      rows = [
+        ...corrections,
+        ...rows.where((row) => !pendingIds.contains(row.localId)),
+      ];
+      rows.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     }
     if (!mounted) return;
     setState(() {
@@ -1603,7 +1615,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
   String _scanSecondaryLine(ScanRecord scan) {
     if (scan.metadata['pendingCorrection'] is Map) {
-      return 'Correction saved locally. Pending server sync.';
+      if (scan.errorMessage.isNotEmpty) return scan.errorMessage;
+      return _online
+          ? 'Correction pending - retry scheduled'
+          : 'Pending - Offline';
     }
     if (scan.status == 'Duplicate') {
       return scan.serverSyncId.isNotEmpty ? 'Synced' : 'Duplicate';
@@ -1813,14 +1828,24 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       if (editBin) 'binLocation': correctedBin,
     };
     final metadata = Map<String, dynamic>.from(scan.metadata);
-    if (scan.status == 'Synced') metadata['pendingCorrection'] = pending;
+    final serverBacked =
+        scan.status == 'Synced' || scan.serverSyncId.isNotEmpty;
+    if (serverBacked) metadata['pendingCorrection'] = pending;
     final updated = scan.copyWith(
-        status: scan.status == 'Synced' ? 'Correction Pending' : scan.status,
+        status: serverBacked ? 'Correction Pending' : scan.status,
+        serverSyncId: serverBacked && scan.serverSyncId.isEmpty
+            ? scan.localId
+            : scan.serverSyncId,
         quantity: correctedQuantity,
         binLocation: correctedBin,
         metadata: metadata,
         errorMessage: '');
-    await _database.updateResolvedScan(updated);
+    _setStatus('Saving correction...', Colors.blue);
+    if (serverBacked) {
+      await _database.saveCorrection(updated);
+    } else {
+      await _database.updateResolvedScan(updated);
+    }
     if (mounted) {
       setState(() {
         _lastScans = _lastScans
@@ -1828,16 +1853,16 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             .toList();
       });
     }
-    if (scan.status == 'Synced') {
+    if (serverBacked) {
       final online = await _syncService.hasNetwork;
       if (online) {
         await _syncPending(silent: true);
-        final latest = await _database.lastScans(limit: 20);
-        final corrected = latest.where((row) => row.localId == scan.localId);
-        if (corrected.isNotEmpty && mounted) {
-          final serverResult = corrected.first;
+        final serverResult = await _database.scanById(scan.localId);
+        if (serverResult != null && mounted) {
           setState(() {
-            _lastScans = latest;
+            _lastScans = _lastScans
+                .map((row) => row.localId == scan.localId ? serverResult : row)
+                .toList();
           });
           if (serverResult.status == 'Synced') {
             _setStatus(
@@ -1854,7 +1879,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                     : serverResult.errorMessage,
                 Colors.red);
           } else {
-            _setStatus('Correction saved locally. Pending server sync.',
+            _setStatus(
+                serverResult.errorMessage.isNotEmpty
+                    ? 'Correction pending - retry scheduled: ${serverResult.errorMessage}'
+                    : _online
+                        ? 'Correction pending - retry scheduled'
+                        : 'Pending - Offline',
                 Colors.orange);
           }
           return;
@@ -1863,8 +1893,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       if (mounted) {
         _setStatus(
             online
-                ? 'Correction is waiting for server confirmation.'
-                : 'Correction saved locally. Pending server sync.',
+                ? 'Correction pending - retry scheduled'
+                : 'Pending - Offline',
             Colors.orange);
       }
     } else if (mounted) {
@@ -2278,7 +2308,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                                 ),
                                 if (scan.partNumber.isNotEmpty &&
                                     (scan.status == 'Synced' ||
-                                        scan.status == 'Pending')) ...[
+                                        scan.status == 'Pending' ||
+                                        (scan.status == 'Failed' &&
+                                            scan.serverSyncId.isNotEmpty))) ...[
                                   const SizedBox(width: 8),
                                   SizedBox(
                                     width: 40,

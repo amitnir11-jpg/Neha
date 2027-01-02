@@ -39,6 +39,18 @@ class ScanRecord {
   final String errorMessage;
   final Map<String, dynamic> metadata;
 
+  String get serverRecordId {
+    for (final value in [
+      metadata['serverRecordId'],
+      metadata['id'],
+      metadata['_id'],
+    ]) {
+      final id = _string(value);
+      if (id.isNotEmpty) return id;
+    }
+    return localId;
+  }
+
   ScanRecord copyWith(
       {String? status,
       String? partNumber,
@@ -68,6 +80,28 @@ class ScanRecord {
     );
   }
 
+  ScanRecord withServerAcknowledgement(
+      Map<String, dynamic> acknowledgement, String completedAt) {
+    final serverId = _string(acknowledgement['serverRecordId'] ??
+        acknowledgement['id'] ??
+        acknowledgement['_id']);
+    final updatedAt = _string(
+        acknowledgement['serverUpdatedAt'] ?? acknowledgement['updatedAt']);
+    final nextMetadata = Map<String, dynamic>.from(metadata);
+    if (serverId.isNotEmpty) nextMetadata['serverRecordId'] = serverId;
+    if (updatedAt.isNotEmpty) nextMetadata['updatedAt'] = updatedAt;
+    final ackBin = _string(acknowledgement['binLocation']);
+    return copyWith(
+      status: 'Synced',
+      quantity:
+          _int(acknowledgement['quantity'] ?? acknowledgement['qty'], quantity),
+      binLocation: ackBin.isEmpty ? binLocation : ackBin,
+      serverSyncId: completedAt,
+      errorMessage: '',
+      metadata: nextMetadata,
+    );
+  }
+
   Map<String, Object?> toMap() => {
         'localId': localId,
         'rawValue': rawValue,
@@ -86,6 +120,7 @@ class ScanRecord {
         'serverSyncId': serverSyncId,
         'errorMessage': errorMessage,
         'metadata': jsonEncode(metadata),
+        'hasPendingCorrection': metadata['pendingCorrection'] is Map ? 1 : 0,
       };
 
   factory ScanRecord.fromMap(Map<String, Object?> map) {
@@ -223,6 +258,17 @@ Map<String, dynamic> _serverMetadata(Map<String, dynamic> map) {
   final metadata = <String, dynamic>{};
   final direct = _metadataMap(map['metadata']);
   metadata.addAll(direct);
+  final serverRecordId =
+      _string(map['serverRecordId']).isNotEmpty
+          ? _string(map['serverRecordId'])
+          : _string(map['id']).isNotEmpty
+              ? _string(map['id'])
+              : _string(map['_id']).isNotEmpty
+                  ? _string(map['_id'])
+                  : _string(metadata['serverRecordId']);
+  if (serverRecordId.isNotEmpty) {
+    metadata['serverRecordId'] = serverRecordId;
+  }
   for (final key in [
     'moq',
     'mrp',
@@ -273,3 +319,4 @@ String _serverStatus(Map<String, dynamic> map) {
   if (map['synced'] == true || map['isSynced'] == true) return 'Synced';
   return 'Synced';
 }
+

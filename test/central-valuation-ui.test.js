@@ -26,7 +26,7 @@ test('reconciliation rows keep missing DLC pending instead of substituting MRP',
     dmsMrpValue:200,actualStockValue:null,actualMrpValue:100,dmsStock:10,actualStock:5}],reconPageSize:50},
     $:selector=>selector==='#reconRows'?body:null,setText(){},partLink:String,escapeHtml:String,
     reconciliationValue:(...values)=>values.find(value=>value!==null&&value!==undefined)||0,
-    reconciliationStatusClass:()=>'',wholeNumber:String,money2:n=>Number(n).toFixed(2)};
+    reconciliationStatusClass:()=>'',wholeNumber:String,stockQuantityText:String,enhanceDataTable(){},money2:n=>Number(n).toFixed(2)};
   vm.createContext(context);const start=source.indexOf('  function renderReconciliationRows()');
   vm.runInContext(source.slice(start,source.indexOf('  async function loadReconciliation(',start)),context);
   context.renderReconciliationRows();assert.equal((body.innerHTML.match(/Pending/g)||[]).length,3);

@@ -7,8 +7,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 
-function cachedReportHarness() {
-  const fixture = { rows: [{
+function cachedReportHarness(fixtureRows) {
+  const fixture = { rows: fixtureRows || [{
     partNum: 'PART1', productCategory: 'Parts', systemQty: 4,
     physicalQty: 2, totalDealerStockQty: 2, dlc: 10,
     physicalValueOnDlc: 20, systemValueOnDlc: 40, varianceOnDlc: -20,
@@ -67,6 +67,34 @@ test('cached stock and category builders do not treat cache metadata as report r
   assert.equal(category.grandTotal.sumPhysicalValueOnDLC, 20);
   const reconciliation = await reports.validateValuationReports(query);
   assert.equal(reconciliation.totals.partwise, 20);
+});
+
+test('category variance report keeps shortage and excess separate and calculates category totals', async () => {
+  const { reports } = cachedReportHarness([
+    {
+      partNum: 'SHORT1', partNumber: 'SHORT1', productCategory: 'Parts', systemQty: 4,
+      physicalQty: 2, totalDealerStockQty: 2, differenceQty: -2, varianceQty: 2,
+      dlc: 10, mrp: 20, physicalValueOnDlc: 20, systemValueOnDlc: 40,
+      varianceOnDlc: -20, status: 'Short'
+    },
+    {
+      partNum: 'EXCESS1', partNumber: 'EXCESS1', productCategory: 'Parts', systemQty: 0,
+      physicalQty: 3, totalDealerStockQty: 3, differenceQty: 3, varianceQty: 3,
+      dlc: 4, mrp: 8, physicalValueOnDlc: 12, systemValueOnDlc: 0,
+      varianceOnDlc: 12, status: 'Excess'
+    }
+  ]);
+  const category = await reports.buildCategoryWiseVarianceSummary({ dealerCode: 'D01', auditId: 'AUD1' });
+  const short = category.rows.find(row => row.action === 'Short');
+  const excess = category.rows.find(row => row.action === 'Excess');
+  const subtotal = category.rows.find(row => row.rowType === 'subtotal');
+  assert.equal(short.sumVarianceOnDLC, -20);
+  assert.equal(excess.sumVarianceOnDLC, 12);
+  assert.equal(subtotal.productCategory, 'HHML Parts TOTAL');
+  assert.equal(subtotal.sumPhysicalValueOnDLC, 32);
+  assert.equal(subtotal.sumDmsValueOnDLC, 40);
+  assert.equal(subtotal.sumVarianceOnDLC, -8);
+  assert.equal(category.grandTotal.sumVarianceOnDLC, -8);
 });
 
 test('Raw UPI report loads rows and exports Excel through cached reconciliation', async () => {

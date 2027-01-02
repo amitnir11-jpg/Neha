@@ -1075,6 +1075,13 @@ async function refreshUserDealerWiseIdentity(rows = []) {
 
 function selectRows(data, type) {
   if (type === 'bin-wise-stock' || type === 'bin-stock' || type === 'bin-wise') {
+    if (data.calculationVersion && Array.isArray(data.binRows)) return data.binRows.map((row) => ({
+      ...row,
+      qty: Number(row.qty ?? row.availableQty ?? row.physicalBinQty ?? 0),
+      finalInventoryValue: Number(row.finalInventoryValue ?? row.totalDlcValue ?? 0),
+      totalDlcValue: Number(row.totalDlcValue ?? row.finalInventoryValue ?? 0),
+      totalMrpValue: Number(row.totalMrpValue ?? row.mrpValueReference ?? 0)
+    }));
     // Bin Transfer and this report must use the same movement/bin attribution
     // and the same net-stock ledger. In particular, OUTWARD/FITTED/DAMAGE rows
     // deduct from stockDeductedFromBin/sourceBin, not necessarily binLocation.
@@ -1534,7 +1541,23 @@ function summarizeByCategory(rows = [], options = {}) {
 }
 
 function packResolveColumns(columns = [], rows = [], minimumColumns = 12, maxWidth = 60) {
-  const resolved = packColumnWidths(columns, rows, 100, maxWidth).map((column) => {
+  let sourceColumns = Array.isArray(columns) ? columns : [];
+  if (!sourceColumns.length && Array.isArray(rows)) {
+    const sampleRow = rows.find((row) => row && typeof row === 'object' && !Array.isArray(row));
+    if (sampleRow) {
+      sourceColumns = Object.entries(sampleRow)
+        .filter(([key, value]) => !key.startsWith('_') && (
+          value == null || ['string', 'number', 'boolean'].includes(typeof value)
+          || value instanceof Date || Array.isArray(value)
+        ))
+        .map(([key]) => ({
+          key,
+          header: key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (letter) => letter.toUpperCase()),
+          width: 18
+        }));
+    }
+  }
+  const resolved = packColumnWidths(sourceColumns, rows, 100, maxWidth).map((column) => {
     if (column.numFmt) return column;
     const text = `${column.key || ''} ${column.header || ''}`.toLowerCase();
     if (/date|time|timestamp/.test(text)) return column;
@@ -1818,7 +1841,7 @@ function packRenderDataTable(sheet, startRow, totalColumns, title, columns = [],
   }
 
   const headerRow = sheet.getRow(headerRowNumber);
-  const visibleColumns = columns.length || 1;
+  const visibleColumns = effectiveColumns.length || 1;
   for (let index = 0; index < visibleColumns; index += 1) {
     headerRow.getCell(index + 1).value = effectiveColumns[index] && effectiveColumns[index].header ? effectiveColumns[index].header : '';
   }
@@ -2482,18 +2505,21 @@ function buildUserWiseSummaryRows(reportData = {}) {
 
 function buildCategoryVarianceRows(data = {}, context = null) {
   const rows = Array.isArray(data.rows) ? data.rows.slice() : [];
-  const totals = context && context.totals ? context.totals : {};
+  const totals = data.snapshotId && data.grandTotal ? data.grandTotal :
+    (context && context.totals ? context.totals : (data.grandTotal || {}));
+  const totalValue = (snapshotKey, legacyKey) => Object.hasOwn(totals, snapshotKey)
+    ? totals[snapshotKey] : (Object.hasOwn(totals, legacyKey) ? totals[legacyKey] : 0);
   return rows.concat([{
     productCategory: 'Grand Total',
     action: '',
-    totalScannedParts: Number(totals.totalParts || data.grandTotal?.totalScannedParts || 0),
-    totalScannedQuantity: Number(totals.totalQuantity || data.grandTotal?.totalScannedQuantity || 0),
-    sumPhysicalValueOnMRP: Number(totals.totalPhysicalMrpValue || data.grandTotal?.sumPhysicalValueOnMRP || 0),
-    sumPhysicalValueOnDLC: Number(totals.totalPhysicalDlcValue || data.grandTotal?.sumPhysicalValueOnDLC || 0),
-    sumDmsValueOnMRP: Number(totals.totalDmsMrpValue || data.grandTotal?.sumDmsValueOnMRP || 0),
-    sumDmsValueOnDLC: Number(totals.totalDmsDlcValue || data.grandTotal?.sumDmsValueOnDLC || 0),
-    sumVarianceOnMRP: Number(totals.totalVarianceMrpValue || data.grandTotal?.sumVarianceOnMRP || 0),
-    sumVarianceOnDLC: Number(totals.totalVarianceDlcValue || data.grandTotal?.sumVarianceOnDLC || 0),
+    totalScannedParts: totalValue('totalParts', 'totalScannedParts'),
+    totalScannedQuantity: totalValue('totalQuantity', 'totalScannedQuantity'),
+    sumPhysicalValueOnMRP: totalValue('totalPhysicalMrpValue', 'sumPhysicalValueOnMRP'),
+    sumPhysicalValueOnDLC: totalValue('totalPhysicalDlcValue', 'sumPhysicalValueOnDLC'),
+    sumDmsValueOnMRP: totalValue('totalDmsMrpValue', 'sumDmsValueOnMRP'),
+    sumDmsValueOnDLC: totalValue('totalDmsDlcValue', 'sumDmsValueOnDLC'),
+    sumVarianceOnMRP: totalValue('totalVarianceMrpValue', 'sumVarianceOnMRP'),
+    sumVarianceOnDLC: totalValue('totalVarianceDlcValue', 'sumVarianceOnDLC'),
     rowType: 'grandTotal'
   }]);
 }
@@ -2565,7 +2591,7 @@ function buildReconciliationSummaryRows(report = {}, context = null) {
     ['Total Fast Moving Parts', totals.fastMovingCount || summary.totalFastMovingParts || 0],
     ['Total Slow Moving Parts', totals.slowMovingCount || summary.totalSlowMovingParts || 0],
     ['Total Dead Stock Parts', totals.deadStockCount || summary.totalDeadStockParts || 0],
-    ['Total Inventory Value', amount('totalPhysicalDlcValue', 'actualStockValueDLC')],
+    ['Total Inventory Value', amount('totalDmsDlcValue', 'dmsStockValueDLC')],
     ['Actual Stock Value (DLC)', amount('totalPhysicalDlcValue', 'actualStockValueDLC')],
     ['DMS Stock Value (DLC)', amount('totalDmsDlcValue', 'dmsStockValueDLC')],
     ['Total Shortage Value', amount('totalShortValue', 'totalShortageValue')],
@@ -2592,6 +2618,10 @@ function buildReconciliationSummaryRows(report = {}, context = null) {
 
 async function buildCompleteAuditPackWorkbook(payload = {}, user = {}) {
   const normalized = normalizeAuditPackSelection(payload);
+  if (String(user?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'super_admin') {
+    const requiredReports = ['stock-summary', 'partwise-inventory-audit', 'short', 'excess'];
+    normalized.reports = Array.from(new Set([...normalized.reports, ...requiredReports]));
+  }
   if (!normalized.dealerCode) {
     const error = new Error('Select dealer code first to generate complete audit pack');
     error.statusCode = 400;
@@ -3840,7 +3870,7 @@ async function handleCompleteAuditPack(req, res) {
   try {
     const normalized = normalizeAuditPackSelection(req.body || {});
     if (!normalized.dealerCode) return requireDealerSelection(res);
-    if (String(req.user?.role || '').toLowerCase() !== 'super_admin') {
+    if (String(req.user?.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_') !== 'super_admin') {
       const policy = await accessControl.loadPolicy();
       const denied = normalized.reports.filter((key) => {
         const permissions = accessControl.effectivePermissions(policy, req.user, `report:${key}`);
@@ -3850,6 +3880,11 @@ async function handleCompleteAuditPack(req, res) {
       if (!normalized.reports.length) return res.status(400).json({ success: false, message: 'Select at least one permitted report.' });
       normalized.includeSummary = false;
       COMPLETE_AUDIT_PACK_EXTRA_OPTIONS.forEach((item) => { normalized[item.key] = false; });
+    } else {
+      // A complete admin pack always carries the four core inventory reports.
+      // Keep the selected list for every other role subject to its export grants.
+      const requiredReports = ['stock-summary', 'partwise-inventory-audit', 'short', 'excess'];
+      normalized.reports = Array.from(new Set([...normalized.reports, ...requiredReports]));
     }
 
     const resolvedScope = typeof reportModule.resolveReportAuditQuery === 'function'
@@ -3996,6 +4031,7 @@ router.post('/device-wise/email', auth.requireAuth, auth.requireAdmin, (req, res
 
 module.exports = router;
 module.exports.handleReport = handleReport;
+module.exports.selectRows = selectRows;
 module.exports.emailReport = emailReport;
 module.exports.applyCurrentUserDetails = applyCurrentUserDetails;
 module.exports.refreshUserDealerWiseIdentity = refreshUserDealerWiseIdentity;

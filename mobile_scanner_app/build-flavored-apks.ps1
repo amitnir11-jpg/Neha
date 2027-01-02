@@ -4,7 +4,12 @@ param()
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path $PSScriptRoot).Path
 $workspaceRoot = (Resolve-Path (Join-Path $projectRoot '..')).Path
-$flutterRoot = 'C:\flutter\flutter'
+$workspaceFlutterRoot = Join-Path $workspaceRoot '.flutter-sdk'
+$flutterRoot = if (Test-Path (Join-Path $workspaceFlutterRoot 'bin\cache\dart-sdk\bin\dart.exe')) {
+  $workspaceFlutterRoot
+} else {
+  'C:\flutter\flutter'
+}
 $dart = Join-Path $flutterRoot 'bin\cache\dart-sdk\bin\dart.exe'
 $flutterTools = Join-Path $flutterRoot 'bin\cache\flutter_tools.snapshot'
 $androidSdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
@@ -24,6 +29,7 @@ $env:FLUTTER_ROOT = $flutterRoot
 $env:JAVA_HOME = $javaRoot
 $env:ANDROID_HOME = $androidSdk
 $env:ANDROID_SDK_ROOT = $androidSdk
+$env:DAKSH_ANDROID_DEBUG_KEYSTORE = Join-Path $env:USERPROFILE '.android\debug.keystore'
 $env:Path = "$javaRoot\bin;$flutterRoot\bin;$env:Path"
 
 $pubspec = Get-Content -LiteralPath (Join-Path $projectRoot 'pubspec.yaml') -Raw
@@ -31,7 +37,7 @@ $versionMatch = [regex]::Match($pubspec, '(?m)^version:\s*(\d+\.\d+\.\d+)\+(\d+)
 if (-not $versionMatch.Success) { throw 'pubspec.yaml must contain a version in name+build format.' }
 $versionName = $versionMatch.Groups[1].Value
 $versionCode = [int]$versionMatch.Groups[2].Value
-$minimumUpgradeCode = 2050
+$minimumUpgradeCode = 2060
 if ($versionCode -le $minimumUpgradeCode) {
   throw "APK versionCode $versionCode must be greater than the currently served Production APK versionCode $minimumUpgradeCode."
 }
@@ -161,3 +167,4 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
   } | Format-List
 }
 Pop-Location
+

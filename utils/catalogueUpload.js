@@ -875,10 +875,11 @@ function summaryFrom(validation, successfulRows, persistenceFailures, existingSe
   const duplicateRowsCount = validation.duplicateRows.length;
   const modeSkippedRowsCount = modeSkippedRows.length;
   const skippedRowsCount = validation.skippedRows.length + modeSkippedRowsCount;
-  const validationFailedRows = validation.failedRows.concat(validation.skippedRows);
-  const failedRows = validationFailedRows.concat(databaseFailedRows);
-  const nonImportedRows = failedRows.concat(modeSkippedRows).concat(validation.duplicateRows);
-  const failureReasons = failureReasonCounts(nonImportedRows);
+  const failedRows = validation.failedRows.concat(databaseFailedRows);
+  const skippedRows = validation.skippedRows.concat(modeSkippedRows);
+  const nonImportedRows = failedRows.concat(skippedRows).concat(validation.duplicateRows);
+  const failureReasons = failureReasonCounts(failedRows);
+  const skippedReasons = failureReasonCounts(skippedRows);
   const missingPartNumberCount = Number(failureReasons['Missing Part Number'] || 0);
   const blankMandatoryFieldsCount = Number(failureReasons['Blank mandatory fields'] || 0);
   const invalidMrpDlcCount = Number(failureReasons['Invalid MRP/DLC'] || 0);
@@ -886,7 +887,7 @@ function summaryFrom(validation, successfulRows, persistenceFailures, existingSe
   const duplicateConflictCount = Number(failureReasons['Duplicate conflict'] || 0);
   const databaseInsertErrorCount = Number(failureReasons['Database insert error'] || 0);
   const missingMandatoryFieldsCount = missingPartNumberCount + blankMandatoryFieldsCount;
-  const accountedRowsCount = importedRowsCount + duplicateRowsCount + failedRows.length + modeSkippedRowsCount;
+  const accountedRowsCount = importedRowsCount + duplicateRowsCount + failedRows.length + skippedRows.length;
   const accountingGapCount = fileRowsCount - accountedRowsCount;
   return {
     fileRowsCount,
@@ -923,9 +924,10 @@ function summaryFrom(validation, successfulRows, persistenceFailures, existingSe
     nonImportedRows,
     nonImportedRowsCount: nonImportedRows.length,
     failureReasons,
+    skippedReasons,
     accountedRowsCount,
     accountingGapCount,
-    rowCountMismatch: fileRowsCount !== importedRowsCount
+    rowCountMismatch: fileRowsCount !== accountedRowsCount
   };
 }
 
@@ -935,6 +937,57 @@ function failureReasonCounts(rows = []) {
     counts[reason] = (counts[reason] || 0) + 1;
     return counts;
   }, {});
+}
+
+function uploadRowResults(validation, successfulRows = [], failedRows = [], modeSkippedRows = [], existingRows = [], importMode = '') {
+  const existingByPart = new Map(existingRows.map((row) => [normalizePartNumber(row.normalizedPartNumber || row.partNumber), row]));
+  const results = new Map();
+  const mark = (row, status, reason = '', duplicateOfRow = null) => {
+    if (!row) return;
+    const values = row.mapped || row.values || {};
+    const partNumber = normalizePartNumber(values.normalizedPartNumber || values.partNumber || values.partNo || '');
+    const existing = existingByPart.get(partNumber) || {};
+    const rowNumber = Number(row.rowNumber) || 0;
+    if (!rowNumber) return;
+    results.set(rowNumber, {
+      excelRowNumber: rowNumber,
+      partNumber: values.partNumber || values.partNo || partNumber,
+      description: values.partDescription || values.description || values.partName || '',
+      productCategory: values.productCategory || values.category || '',
+      productGroup: values.productGroup || '',
+      partSubGroup: values.partSubGroup || values.productSubGroup || '',
+      model: values.model || '',
+      manufacturingYear: values.manufacturingYear || values.year || '',
+      uploadedValues: {
+        mrp: values.mrp ?? null, dlc: values.dlc ?? values.dlp ?? null, moq: values.moq ?? null,
+        productCategory: values.productCategory || values.category || '', productGroup: values.productGroup || '',
+        partSubGroup: values.partSubGroup || values.productSubGroup || '', model: values.model || '',
+        manufacturingYear: values.manufacturingYear || values.year || ''
+      },
+      existingValues: existing.normalizedPartNumber ? {
+        mrp: existing.mrp ?? null, dlc: existing.dlc ?? null, moq: existing.moq ?? null,
+        productCategory: existing.productCategory || existing.category || '', productGroup: existing.productGroup || '',
+        partSubGroup: existing.partSubGroup || existing.productSubGroup || '', model: existing.model || '',
+        manufacturingYear: existing.manufacturingYear || existing.year || ''
+      } : {},
+      status,
+      reason: reason || '',
+      duplicateOfRow: duplicateOfRow || row.duplicateOfRowNumber || null
+    });
+  };
+  (validation.rows || []).forEach((row) => mark(row, 'SKIPPED', 'Blank or ignored row'));
+  (validation.failedRows || []).forEach((row) => mark(row, 'FAILED', row.reason || 'Invalid record'));
+  (validation.skippedRows || []).forEach((row) => mark(row, 'SKIPPED', row.reason || 'Skipped'));
+  (validation.duplicateRows || []).forEach((row) => mark(row, 'DUPLICATE', row.reason || 'Duplicate within uploaded file'));
+  (modeSkippedRows || []).forEach((row) => mark(row, 'SKIPPED', row.reason || 'Skipped by upload mode'));
+  (successfulRows || []).forEach((row) => {
+    const partNumber = normalizePartNumber(row?.mapped?.normalizedPartNumber || row?.mapped?.partNumber);
+    const updatedExisting = importMode === 'price-only' || importMode === 'moq-only'
+      || (importMode !== 'add-missing' && existingByPart.has(partNumber));
+    mark(row, updatedExisting ? 'UPDATED' : 'INSERTED');
+  });
+  (failedRows || []).forEach(({ row, reason }) => mark(row, 'FAILED', reason || 'Database validation failure'));
+  return [...results.values()].sort((left, right) => left.excelRowNumber - right.excelRowNumber);
 }
 
 async function importCatalogue(file, options = {}) {
@@ -974,6 +1027,7 @@ async function importCatalogue(file, options = {}) {
     const currentMasterRecordCount = await MasterCatalogue.countDocuments({});
     const summary = summaryFrom(validation, [], [], new Set(), 0, 0, currentMasterRecordCount);
     summary.importMode = importMode;
+    summary.uploadRowResults = uploadRowResults(validation, [], [], [], [], importMode);
     summary.failureDownloadId = await createFailedRowsWorkbook(validation, summary.nonImportedRows);
     delete summary.nonImportedRows;
     summary.blocked = true;
@@ -992,7 +1046,8 @@ async function importCatalogue(file, options = {}) {
       event: 'catalogue-upload-blocked',
       sourceFileName,
       ...summary,
-      failureReasons: failureReasonCounts(validation.failedRows.concat(validation.duplicateRows))
+      failureReasons: failureReasonCounts(validation.failedRows),
+      skippedReasons: failureReasonCounts(validation.skippedRows)
     });
     return summary;
   }
@@ -1003,7 +1058,7 @@ async function importCatalogue(file, options = {}) {
   // are protected only when the incoming field is unavailable (zero/blank).
   const existingPriceRows = partNumbers.length
     ? await MasterCatalogue.find({ normalizedPartNumber: { $in: partNumbers } })
-      .select('normalizedPartNumber partNumber mrp dlc').lean()
+      .select('normalizedPartNumber partNumber partDescription productCategory productGroup partSubGroup productSubGroup model manufacturingYear year mrp dlc moq').lean()
     : [];
   const protectedPriceFieldsCount = preserveVerifiedPrices(validation.acceptedRows, existingPriceRows);
   // Replacement uploads first remove the catalogue. Capture established MOQ
@@ -1139,14 +1194,43 @@ async function importCatalogue(file, options = {}) {
     completeMessage: importMode === 'price-only' ? 'MRP/DLC rows saved' : (importMode === 'moq-only' ? 'MOQ rows saved' : 'Master rows saved')
   });
   const successfulPartSet = new Set(masterResult.successfulRows.map((row) => row.mapped.normalizedPartNumber));
-  const priceRows = importMode === 'moq-only' ? [] : masterResult.successfulRows.map((row) => ({
+  const existingPriceByPart = new Map(existingPriceRows.map((row) => [
+    normalizePartNumber(row.normalizedPartNumber || row.partNumber), row
+  ]));
+  const priceTimestamp = new Date();
+  const successfulPriceRows = importMode === 'moq-only' ? [] : masterResult.successfulRows.filter((row) => {
+    const prior = existingPriceByPart.get(row.mapped.normalizedPartNumber);
+    return !prior || Number(prior.mrp || 0) !== Number(row.mapped.mrp || 0) || Number(prior.dlc || 0) !== Number(row.mapped.dlc || 0);
+  });
+  const currentHistoryRows = successfulPriceRows.length
+    ? await PartPriceHistory.find({ normalizedPartNumber: { $in: successfulPriceRows.map((row) => row.mapped.normalizedPartNumber) }, isCurrentPrice: true }).lean()
+    : [];
+  const changedPriceSet = new Set(successfulPriceRows.map((row) => row.mapped.normalizedPartNumber));
+  const historyCloseResult = currentHistoryRows.length
+    ? await writeRowsInChunks(PartPriceHistory, currentHistoryRows.filter((row) => changedPriceSet.has(normalizePartNumber(row.normalizedPartNumber || row.partNumber))), (row) => ({
+      updateOne: {
+        filter: { _id: row._id },
+        update: { $set: { effectiveTo: new Date(priceTimestamp.getTime() - 1), isCurrentPrice: false } },
+        upsert: false
+      }
+    }), {
+      onProgress: options.onProgress,
+      stage: 'closing-price-history',
+      label: 'prior price periods',
+      progressStart: 81,
+      progressSpan: 1,
+      startMessage: 'Closing prior price periods...',
+      completeMessage: 'Prior price periods preserved'
+    })
+    : { successfulRows: [], failedRows: [] };
+  const priceRows = successfulPriceRows.map((row) => ({
     ...row,
     price: {
       partNumber: row.mapped.partNumber,
       normalizedPartNumber: row.mapped.normalizedPartNumber,
       mrp: row.mapped.mrp,
       dlc: row.mapped.dlc,
-      effectiveFrom: null,
+      effectiveFrom: priceTimestamp,
       effectiveTo: null,
       isCurrentPrice: true,
       sourceFileName,
@@ -1167,7 +1251,7 @@ async function importCatalogue(file, options = {}) {
 
   const priceResult = await writeRowsInChunks(PartPriceHistory, priceRows, (row) => ({
     updateOne: {
-      filter: { normalizedPartNumber: row.price.normalizedPartNumber, effectiveFrom: null, effectiveTo: null },
+      filter: { normalizedPartNumber: row.price.normalizedPartNumber, effectiveFrom: priceTimestamp },
       update: { $set: row.price },
       upsert: true
     }
@@ -1198,11 +1282,19 @@ async function importCatalogue(file, options = {}) {
     masterResult.failedRows,
     existingSet,
     priceResult.successfulRows.filter((row) => successfulPartSet.has(row.mapped.normalizedPartNumber)).length,
-    priceResult.failedRows.length,
+    priceResult.failedRows.length + historyCloseResult.failedRows.length,
     currentMasterRecordCount,
     modeSkippedRows
   );
   const nonImportedRows = summary.nonImportedRows;
+  summary.uploadRowResults = uploadRowResults(
+    validation,
+    masterResult.successfulRows,
+    masterResult.failedRows.concat(priceResult.failedRows, historyCloseResult.failedRows),
+    modeSkippedRows,
+    existingPriceRows,
+    importMode
+  );
   summary.failureDownloadId = await createFailedRowsWorkbook(validation, summary.nonImportedRows);
   delete summary.nonImportedRows;
   summary.importMode = importMode;
@@ -1234,7 +1326,8 @@ async function importCatalogue(file, options = {}) {
     sourceSheetName: validation.sourceSheetName,
     ...summary,
     protectedPriceFieldsCount,
-    failureReasons: failureReasonCounts(nonImportedRows),
+    failureReasons: summary.failureReasons,
+    skippedReasons: summary.skippedReasons,
     priceHistoryFailureReasons: failureReasonCounts(priceResult.failedRows.map(({ row, reason }) => ({ ...row, reason })))
   });
   summary.protectedPriceFieldsCount = protectedPriceFieldsCount;
@@ -1255,6 +1348,8 @@ module.exports = {
   failureFilePath,
   importCatalogue,
   purgeFailureFiles,
+  summaryFrom,
+  uploadRowResults,
   parseCatalogueUpload,
   preserveVerifiedPrices,
   validateCatalogueRows

@@ -73,6 +73,43 @@ test('confirmed quantity addition and bin/part edits persist with the audit user
   }
 });
 
+test('scan update applies the correction id and version predicate atomically', async () => {
+  const original = {
+    update: Inventory.findOneAndUpdate,
+    audit: ScanAuditLog.create,
+    transaction: prisma.$transaction
+  };
+  let updateFilter;
+  try {
+    prisma.$transaction = async work => work({});
+    Inventory.findOneAndUpdate = (filter, update) => ({
+      async lean() {
+        updateFilter = filter;
+        return { ...scan, ...update.$set };
+      }
+    });
+    ScanAuditLog.create = async row => row;
+    await updateScan(
+      { ...scan, updatedAt: new Date('2026-01-01T00:00:00.000Z') },
+      { $set: { qty: 2, quantity: 2, lastCorrectionId: 'correction-1' } },
+      req,
+      {
+        filter: {
+          lastCorrectionId: { $ne: 'correction-1' },
+          updatedAt: new Date('2026-01-01T00:00:00.000Z')
+        }
+      }
+    );
+    assert.equal(updateFilter._id, scan._id);
+    assert.deepEqual(updateFilter.lastCorrectionId, { $ne: 'correction-1' });
+    assert.equal(updateFilter.updatedAt.toISOString(), '2026-01-01T00:00:00.000Z');
+  } finally {
+    Inventory.findOneAndUpdate = original.update;
+    ScanAuditLog.create = original.audit;
+    prisma.$transaction = original.transaction;
+  }
+});
+
 test('mixed-dealer deletion is rejected before any row is changed', async () => {
   const original = { find: Inventory.find, transaction: prisma.$transaction };
   try {

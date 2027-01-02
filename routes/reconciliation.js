@@ -22,7 +22,7 @@ const { applyMovementCountRules, signedScanQuantity } = require('../utils/report
 const { resolvePartPricing } = require('../utils/partPricing');
 const { summarizeAuditValuation, priceValue, decimalSum } = require('../utils/auditValuation');
 const { aggregateDealerStockRows } = require('../utils/dmsStockAggregation');
-const { getPricesFromPartMaster, savedAuditPrice } = require('../utils/partMasterPrice');
+const { getPricesFromPartMaster, auditPartPrice } = require('../utils/partMasterPrice');
 const { resolveCategoryFromMaster } = require('../utils/categoryResolver');
 const { applyCacheHeaders, getCachedResponse, invalidateCache } = require('../utils/safeCache');
 const { withDatabaseTransaction, getPrismaClient } = require('../services/prisma');
@@ -608,7 +608,7 @@ async function rowsToStockRecords(rows, selectedDealerCode, auditId, userName, o
 }
 
 function publicStock(row, pricing = null) {
-  pricing = savedAuditPrice(row, pricing) || pricing;
+  pricing = auditPartPrice([], row, pricing) || pricing;
   const hasMasterRecord = Boolean(pricing && (pricing.partNumber || pricing.normalizedPartNumber || pricing.description || pricing.partDescription || pricing.partName || pricing.productGroup || pricing.productCategory || pricing.category));
   const hasValidMrp = Boolean(Number(pricing && pricing.mrp || 0) > 0);
   const hasValidDlc = Boolean(Number(pricing && (pricing.dlc ?? pricing.dlp) || 0) > 0);
@@ -674,7 +674,7 @@ function pricedDealerStockRows(rows = [], priceByPart = new Map()) {
     const masterPrice = invalidDealerStockPartReason(partNumber) ? null : (priceByPart.get(partNumber) || null);
     const priced = publicStock(row, resolvePartPricing({
       partNumber,
-      partMasterPrice: masterPrice ? savedAuditPrice(row, masterPrice) : null,
+      partMasterPrice: masterPrice ? auditPartPrice([], row, masterPrice) : null,
       actualQty: 0,
       dmsQty: Number(row.dmsStock || row.systemQty || 0)
     }));
@@ -874,7 +874,7 @@ async function physicalRows(scope, filters = {}) {
   return Array.from(groups.values())
     .filter((row) => row.actualStock !== 0 && row._id)
     .map((row) => {
-      const pricing = savedAuditPrice(row.priceSnapshot, prices.get(row.partNumber) || null);
+      const pricing = auditPartPrice([], row.priceSnapshot, prices.get(row.partNumber) || null);
       const hasMasterRecord = Boolean(pricing && (pricing.partNumber || pricing.normalizedPartNumber || pricing.description || pricing.partDescription || pricing.partName || pricing.productGroup || pricing.productCategory || pricing.category));
       const hasValidPrice = Boolean(Number(pricing && pricing.mrp || 0) > 0 && Number(pricing && (pricing.dlc ?? pricing.dlp) || 0) > 0);
       const mrp = hasValidPrice ? Number(pricing.mrp || 0) : 0;
@@ -911,6 +911,13 @@ function stockFilter(row, filters = {}) {
   if (filters.status && upper(row.status) !== upper(filters.status)) return false;
   if (filters.movement && !upper(`${row.movementType} ${row.movementStatus}`).includes(upper(filters.movement))) return false;
   return true;
+}
+
+function reconciliationReportRowScopes(rows = [], filters = {}) {
+  const summaryRows = rows.filter((row) => stockFilter(row, filters));
+  const dealerStockOnly = ['1', 'true', 'yes'].includes(clean(filters.dealerStockOnly).toLowerCase());
+  const reportRows = summaryRows.filter((row) => !dealerStockOnly || !row.notInDms);
+  return { summaryRows, reportRows };
 }
 
 function codeTokens(value) {
@@ -1124,6 +1131,13 @@ async function buildReconciliationReport(query = {}) {
   if (!scope.auditId) {
     return { scope, summary: {}, rows: [], stockCount: 0, message: 'Active Audit ID is required for reconciliation report' };
   }
+  if (require('../services/CentralValuationService').enabled()) {
+    const projection = await require('../services/ValuationReportProjection').project(
+      { ...query, ...scope }, 'reconciliation'
+    );
+    return { ...projection, scope, stockCount: projection.rows.length,
+      summary: { ...projection.summary, totalRows: projection.rows.length } };
+  }
   const cacheQuery = { ...compactParams(query), dealerCode: scope.dealerCode, auditId: scope.auditId };
   const cached = await getCachedResponse('reconciliation-report', cacheQuery, async (normalizedQuery) => {
     const filters = compactParams(normalizedQuery);
@@ -1151,7 +1165,7 @@ async function buildReconciliationReport(query = {}) {
       const masterPrice = invalidDealerStockPartReason(key) ? null : (priceByPart.get(key) || null);
       const pricing = resolvePartPricing({
         partNumber: key,
-        partMasterPrice: masterPrice ? savedAuditPrice(stock, masterPrice) : null,
+        partMasterPrice: masterPrice ? auditPartPrice([], stock, masterPrice) : null,
         actualQty: physical ? Number(physical.actualStock || 0) : 0,
         dmsQty: Number(stock.dmsStock || stock.systemQty || 0)
       });
@@ -1163,7 +1177,7 @@ async function buildReconciliationReport(query = {}) {
       if (usedPhysicalKeys.has(key)) return null;
       const pricing = resolvePartPricing({
         partNumber: key,
-        partMasterPrice: savedAuditPrice(physical.priceSnapshot, priceByPart.get(key) || null),
+        partMasterPrice: auditPartPrice([], physical.priceSnapshot, priceByPart.get(key) || null),
         actualQty: Number(physical.actualStock || 0),
         dmsQty: 0
       });
@@ -1171,42 +1185,44 @@ async function buildReconciliationReport(query = {}) {
     });
     const rows = stockRowsWithPricing.concat(physicalOnlyRows.filter(Boolean));
 
-    const dealerStockOnly = ['1', 'true', 'yes'].includes(clean(filters.dealerStockOnly).toLowerCase());
-    const filteredRows = rows.filter((row) => stockFilter(row, filters) && (!dealerStockOnly || !row.notInDms));
+    const { summaryRows, reportRows: filteredRows } = reconciliationReportRowScopes(rows, filters);
     filteredRows.sort((a, b) => String(a.partNumber || '').localeCompare(String(b.partNumber || ''), undefined, { numeric: true, sensitivity: 'base' }));
     const stockOnlyRows = filteredRows.filter((row) => !row.notInDms);
-    const valuationSummary = summarizeAuditValuation(filteredRows, { stockUploadPresent: stockRows.length > 0 });
+    // The table may be limited to uploaded DMS rows, but the audit summary
+    // must still include physical-only scans so its totals match the dashboard
+    // and the union-based partwise report.
+    const valuationSummary = summarizeAuditValuation(summaryRows, { stockUploadPresent: stockRows.length > 0 });
     const totalInventoryValue = money(stockRowsWithPricing.reduce((sum, row) => sum + Number(row.stockValue || 0), 0));
     const summary = {
       dealerCode: scope.dealerCode,
       auditId: scope.auditId,
-      totalPartsUploaded: stockRows.length,
-      totalDmsStockQty: stockRows.reduce((sum, row) => sum + Number(row.dmsStock || row.systemQty || 0), 0),
-      totalActualScannedQty: filteredRows.reduce((sum, row) => sum + Number(row.actualStock || 0), 0),
+      totalPartsUploaded: summaryRows.filter((row) => !row.notInDms).length,
+      totalDmsStockQty: valuationSummary.totalSystemQty,
+      totalActualScannedQty: valuationSummary.totalPhysicalQty,
       totalMatchedParts: stockOnlyRows.filter((row) => row.status === 'Matched').length,
       totalShortageParts: stockOnlyRows.filter((row) => row.status === 'Shortage').length,
-      totalExcessParts: filteredRows.filter((row) => Number(row.variance || 0) > 0).length,
+      totalExcessParts: summaryRows.filter((row) => Number(row.variance || 0) > 0).length,
       totalFastMovingParts: stockOnlyRows.filter((row) => row.movementStatus === 'Fast Moving').length,
       totalSlowMovingParts: stockOnlyRows.filter((row) => row.movementStatus === 'Slow Moving').length,
       totalDeadStockParts: stockOnlyRows.filter((row) => row.movementStatus === 'Dead Stock').length,
       totalInventoryValue,
-      actualStockValueDLC: money(filteredRows.reduce((sum, row) => sum + Number(row.actualStockValue || 0), 0)),
-      dmsStockValueDLC: money(filteredRows.reduce((sum, row) => sum + Number(row.dmsStockValue || 0), 0)),
-      actualStockValueMRP: money(filteredRows.reduce((sum, row) => sum + Number(row.actualMrpValue || 0), 0)),
-      dmsStockValueMRP: money(filteredRows.reduce((sum, row) => sum + Number(row.dmsMrpValue || 0), 0)),
+      actualStockValueDLC: valuationSummary.totalPhysicalDlcValue,
+      dmsStockValueDLC: valuationSummary.totalDmsDlcValue,
+      actualStockValueMRP: valuationSummary.totalPhysicalMrpValue,
+      dmsStockValueMRP: valuationSummary.totalDmsMrpValue,
       valuationBasis: 'DLC',
       totalShortageValue: money(filteredRows.reduce((sum, row) => sum + Number(row.shortageValue || 0), 0)),
       totalExcessValue: money(filteredRows.reduce((sum, row) => sum + Number(row.excessValue || 0), 0)),
-      totalScannedButNotInDms: filteredRows.filter((row) => row.notInDms).length,
-      dmsStock: stockRows.reduce((sum, row) => sum + Number(row.dmsStock || row.systemQty || 0), 0),
-      physicalStock: filteredRows.reduce((sum, row) => sum + Number(row.actualStock || 0), 0),
-      actualStock: filteredRows.reduce((sum, row) => sum + Number(row.actualStock || 0), 0),
-      excess: filteredRows.reduce((sum, row) => sum + Number(row.excessQty || row.excess || 0), 0),
-      short: filteredRows.reduce((sum, row) => sum + Number(row.shortageQty || row.short || 0), 0),
-      netDifference: filteredRows.reduce((sum, row) => sum + Number(row.variance || 0), 0),
-      varianceMrp: money(filteredRows.reduce((sum, row) => sum + Number(row.varianceMrp || 0), 0)),
-      varianceDlc: money(filteredRows.reduce((sum, row) => sum + Number(row.varianceDlc || 0), 0)),
-      mismatchCount: filteredRows.filter((row) => Number(row.variance || 0) !== 0).length,
+      totalScannedButNotInDms: summaryRows.filter((row) => row.notInDms).length,
+      dmsStock: valuationSummary.totalSystemQty,
+      physicalStock: valuationSummary.totalPhysicalQty,
+      actualStock: valuationSummary.totalPhysicalQty,
+      excess: valuationSummary.totalExcessQty,
+      short: valuationSummary.totalShortQty,
+      netDifference: valuationSummary.totalVarianceQty,
+      varianceMrp: valuationSummary.totalVarianceMrpValue,
+      varianceDlc: valuationSummary.totalVarianceDlcValue,
+      mismatchCount: summaryRows.filter((row) => Number(row.variance || 0) !== 0).length,
       valuationSummary,
       valuationComplete: valuationSummary.valuationComplete,
       reconciliationComplete: valuationSummary.reconciliationComplete,
@@ -2212,3 +2228,4 @@ module.exports.buildReconciliationReport = buildReconciliationReport;
 module.exports.buildMovementAnalysisReport = buildMovementAnalysisReport;
 module.exports.rowsToStockRecords = rowsToStockRecords;
 module.exports.readUploadedRows = readUploadedRows;
+module.exports.reconciliationReportRowScopes = reconciliationReportRowScopes;
