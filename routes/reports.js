@@ -1541,7 +1541,23 @@ function summarizeByCategory(rows = [], options = {}) {
 }
 
 function packResolveColumns(columns = [], rows = [], minimumColumns = 12, maxWidth = 60) {
-  const resolved = packColumnWidths(columns, rows, 100, maxWidth).map((column) => {
+  let sourceColumns = Array.isArray(columns) ? columns : [];
+  if (!sourceColumns.length && Array.isArray(rows)) {
+    const sampleRow = rows.find((row) => row && typeof row === 'object' && !Array.isArray(row));
+    if (sampleRow) {
+      sourceColumns = Object.entries(sampleRow)
+        .filter(([key, value]) => !key.startsWith('_') && (
+          value == null || ['string', 'number', 'boolean'].includes(typeof value)
+          || value instanceof Date || Array.isArray(value)
+        ))
+        .map(([key]) => ({
+          key,
+          header: key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (letter) => letter.toUpperCase()),
+          width: 18
+        }));
+    }
+  }
+  const resolved = packColumnWidths(sourceColumns, rows, 100, maxWidth).map((column) => {
     if (column.numFmt) return column;
     const text = `${column.key || ''} ${column.header || ''}`.toLowerCase();
     if (/date|time|timestamp/.test(text)) return column;
@@ -1825,7 +1841,7 @@ function packRenderDataTable(sheet, startRow, totalColumns, title, columns = [],
   }
 
   const headerRow = sheet.getRow(headerRowNumber);
-  const visibleColumns = columns.length || 1;
+  const visibleColumns = effectiveColumns.length || 1;
   for (let index = 0; index < visibleColumns; index += 1) {
     headerRow.getCell(index + 1).value = effectiveColumns[index] && effectiveColumns[index].header ? effectiveColumns[index].header : '';
   }
