@@ -17,12 +17,14 @@ test('existing scans use durable correction queue and not new-scan uploads', () 
   const sync = read('mobile_scanner_app/lib/services/sync_service.dart');
   assert.match(db, /COALESCE\(serverSyncId, ''\) = ''/);
   assert.match(db, /Future<void> saveCorrection\(ScanRecord record\)[\s\S]*?db\.transaction/);
-  assert.match(db, /whereArgs: \['Correction Pending'\]/);
+  assert.match(db, /hasPendingCorrection = 1 AND status = \?/);
+  assert.match(db, /whereArgs: includeFailed\s*\?\s*\['Correction Pending', 'Failed'\]\s*:\s*\['Correction Pending'\]/);
   assert.match(screen, /await _database\.saveCorrection\(updated\)/);
   assert.match(screen, /await _database\.scanById\(scan\.localId\)/);
   assert.match(sync, /response\['success'\] != true \|\| response\['scan'\] is! Map/);
   assert.match(sync, /api endpoint not found/);
-  assert.match(sync, /status: 'Correction Pending', errorMessage: error\.message/);
+  assert.match(sync, /Future<bool> _saveCorrectionFailure/);
+  assert.match(sync, /status: shouldRetry \? 'Correction Pending' : 'Failed'/);
 });
 
 test('recent server scan rows provide a version for stale-edit protection', () => {
